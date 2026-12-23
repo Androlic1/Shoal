@@ -25,6 +25,27 @@ contract RoundsStub {
     }
 }
 
+/// A Shoal that cannot be read: one call fails, the other answers with too little.
+contract BrokenRounds {
+    bool public failBuying;
+
+    function setFailBuying(bool on) external {
+        failBuying = on;
+    }
+
+    function buying() external view returns (uint256) {
+        require(!failBuying, "down");
+        return 1;
+    }
+
+    function openerOf(uint256) external pure {
+        assembly {
+            mstore(0, 1)
+            return(0, 0x20) // one word where two are expected
+        }
+    }
+}
+
 contract SealedOpeningTest is Test {
     SealedOpening impl;
     SealedOpening module;
@@ -38,10 +59,10 @@ contract SealedOpeningTest is Test {
 
     function setUp() public {
         vm.warp(1_800_000_000);
-        impl = new SealedOpening();
         rounds = new RoundsStub();
+        impl = new SealedOpening(address(rounds));
         module = _copy();
-        module.init(TOKEN, CORE, _params(address(rounds), OPENER, SEALED_FOR), "1.0.0");
+        module.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1.0.0");
         rounds.set(1, TOKEN, OPENER);
         rounds.set(2, TOKEN, STRANGER);
         rounds.set(3, address(0xBEEF), OPENER);
@@ -59,8 +80,8 @@ contract SealedOpeningTest is Test {
         m = SealedOpening(a);
     }
 
-    function _params(address shoal, address opener, uint64 sealedFor) internal pure returns (bytes memory) {
-        return abi.encode(SealedOpening.Params(shoal, opener, sealedFor));
+    function _params(address opener, uint64 sealedFor) internal pure returns (bytes memory) {
+        return abi.encode(SealedOpening.Params(opener, sealedFor));
     }
 
     function _ctx(address trader, bool isBuy, uint256 raised)
@@ -91,29 +112,27 @@ contract SealedOpeningTest is Test {
         assertEq(module.shoal(), address(rounds));
         assertEq(module.opener(), OPENER);
         assertEq(module.sealedUntil(), block.timestamp + SEALED_FOR);
-        assertEq(module.getInitParams(), _params(address(rounds), OPENER, SEALED_FOR));
+        assertEq(module.getInitParams(), _params(OPENER, SEALED_FOR));
         vm.expectRevert("SealedOpening: initialized");
-        module.init(TOKEN, CORE, _params(address(rounds), OPENER, SEALED_FOR), "1.0.0");
+        module.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1.0.0");
     }
 
     function test_the_implementation_cannot_be_initialized() public {
         vm.expectRevert("SealedOpening: initialized");
-        impl.init(TOKEN, CORE, _params(address(rounds), OPENER, SEALED_FOR), "1.0.0");
+        impl.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1.0.0");
     }
 
     function test_init_refuses_bad_settings() public {
         SealedOpening m = _copy();
-        vm.expectRevert("SealedOpening: shoal is not a contract");
-        m.init(TOKEN, CORE, _params(address(0x1234), OPENER, SEALED_FOR), "1");
         vm.expectRevert("SealedOpening: zero opener");
-        m.init(TOKEN, CORE, _params(address(rounds), address(0), SEALED_FOR), "1");
+        m.init(TOKEN, CORE, _params(address(0), SEALED_FOR), "1");
         vm.expectRevert("SealedOpening: bad sealed time");
-        m.init(TOKEN, CORE, _params(address(rounds), OPENER, 0), "1");
+        m.init(TOKEN, CORE, _params(OPENER, 0), "1");
         vm.expectRevert("SealedOpening: bad sealed time");
-        m.init(TOKEN, CORE, _params(address(rounds), OPENER, 14 days + 1), "1");
+        m.init(TOKEN, CORE, _params(OPENER, 14 days + 1), "1");
         vm.expectRevert("SealedOpening: zero address");
-        m.init(TOKEN, address(0), _params(address(rounds), OPENER, SEALED_FOR), "1");
-        m.init(TOKEN, CORE, _params(address(rounds), OPENER, 14 days), "1");
+        m.init(TOKEN, address(0), _params(OPENER, SEALED_FOR), "1");
+        m.init(TOKEN, CORE, _params(OPENER, 14 days), "1");
     }
 
     function test_descriptor_is_stable() public view {
@@ -126,14 +145,12 @@ contract SealedOpeningTest is Test {
     function test_schema_matches_the_params() public view {
         ModuleEncodeSchema memory s = module.moduleEncodeSchema();
         assertEq(s.kind, "trade");
-        assertEq(s.params.length, 3);
+        assertEq(s.params.length, 2);
         assertEq(s.params[0].abiType, "address");
-        assertEq(s.params[1].abiType, "address");
-        assertEq(s.params[2].abiType, "uint64");
+        assertEq(s.params[1].abiType, "uint64");
         // Encoded as one tuple of those types, the way OpenFour's tools do, it decodes to the params.
-        bytes memory raw = abi.encode(address(rounds), OPENER, SEALED_FOR);
+        bytes memory raw = abi.encode(OPENER, SEALED_FOR);
         SealedOpening.Params memory p = abi.decode(raw, (SealedOpening.Params));
-        assertEq(p.shoal, address(rounds));
         assertEq(p.opener, OPENER);
         assertEq(p.sealedFor, SEALED_FOR);
     }
@@ -184,10 +201,6 @@ contract SealedOpeningTest is Test {
         assertTrue(module.evaluate(_ctx(STRANGER, true, 0)).allowed);
     }
 
-    function test_selling_is_never_blocked() public view {
-        assertTrue(module.evaluate(_ctx(STRANGER, false, 0)).allowed);
-    }
-
     function testFuzz_only_the_opening_round_passes_the_seal(address trader, uint256 buying, uint64 elapsed) public {
         elapsed = uint64(bound(elapsed, 0, SEALED_FOR - 1));
         buying = bound(buying, 0, 4);
@@ -195,5 +208,67 @@ contract SealedOpeningTest is Test {
         vm.warp(block.timestamp + elapsed);
         bool allowed = module.evaluate(_ctx(trader, true, 0)).allowed;
         assertEq(allowed, trader == address(rounds) && buying == 1);
+    }
+
+    function test_the_module_is_tied_to_one_shoal() public {
+        assertEq(module.shoal(), address(rounds));
+        assertEq(impl.shoal(), address(rounds));
+        vm.expectRevert("SealedOpening: shoal is not a contract");
+        new SealedOpening(address(0x1234));
+        // Another contract that says "my round is buying" is just another trader.
+        RoundsStub lookalike = new RoundsStub();
+        lookalike.set(1, TOKEN, OPENER);
+        lookalike.setBuying(1);
+        _refused(module.evaluate(_ctx(address(lookalike), true, 0)));
+    }
+
+    function test_nobody_sells_while_sealed() public {
+        _refused(module.evaluate(_ctx(STRANGER, false, 0)));
+        _refused(module.evaluate(_ctx(OPENER, false, 0)));
+        rounds.setBuying(1);
+        // Not even Shoal in the middle of the opening buy: only its buy passes.
+        _refused(module.evaluate(_ctx(address(rounds), false, 0)));
+        // Once the round has bought, or the time is out, sells pass like buys.
+        assertTrue(module.evaluate(_ctx(STRANGER, false, 1)).allowed);
+        vm.warp(block.timestamp + SEALED_FOR);
+        assertTrue(module.evaluate(_ctx(STRANGER, false, 0)).allowed);
+    }
+
+    function test_a_shoal_that_cannot_be_read_opens_nothing() public {
+        BrokenRounds broken = new BrokenRounds();
+        impl = new SealedOpening(address(broken));
+        SealedOpening m = _copy();
+        m.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1");
+
+        // A malformed answer about the round fails the trade.
+        vm.expectRevert();
+        m.evaluate(_ctx(address(broken), true, 0));
+        // A failing call fails the trade.
+        broken.setFailBuying(true);
+        vm.expectRevert(bytes("down"));
+        m.evaluate(_ctx(address(broken), true, 0));
+        // Everyone else is refused as usual, without asking Shoal.
+        OpenFourTypes.TradeResult memory r = m.evaluate(_ctx(STRANGER, true, 0));
+        assertFalse(r.allowed);
+        // The launch cannot stay shut: when the time is out, Shoal is not asked at all.
+        vm.warp(block.timestamp + SEALED_FOR);
+        assertTrue(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
+        assertTrue(m.evaluate(_ctx(address(broken), true, 0)).allowed);
+    }
+
+    function testFuzz_only_the_opening_buy_passes_a_sealed_launch(
+        address trader,
+        bool isBuy,
+        uint256 buyingId,
+        uint256 raised,
+        uint64 elapsed
+    ) public {
+        buyingId = bound(buyingId, 0, 4);
+        elapsed = uint64(bound(elapsed, 0, 30 days));
+        rounds.setBuying(buyingId);
+        vm.warp(block.timestamp + elapsed);
+        bool isSealed = raised == 0 && elapsed < SEALED_FOR;
+        bool openingBuy = isBuy && trader == address(rounds) && buyingId == 1;
+        assertEq(module.evaluate(_ctx(trader, isBuy, raised)).allowed, !isSealed || openingBuy);
     }
 }

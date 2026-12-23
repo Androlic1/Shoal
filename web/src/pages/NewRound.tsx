@@ -44,6 +44,7 @@ export function NewRound() {
   /// What tickets are paid in: the native coin, or the token's quote asset.
   const [pay, setPay] = useState<{ symbol: string; decimals: number }>({ symbol: network.currency, decimals: 18 })
   const [perWallet, setPerWallet] = useState('')
+  const [walletsText, setWalletsText] = useState('')
   const [checking, setChecking] = useState(false)
   const [sizeText, setSizeText] = useState('0.002')
   const [minTickets, setMinTickets] = useState('3')
@@ -69,6 +70,9 @@ export function NewRound() {
   const countsOk = min >= 2 && max >= min && max <= MAX_TICKETS
   const cap = perWallet.trim() === '' ? 0 : /^\d+$/.test(perWallet.trim()) ? Number(perWallet.trim()) : NaN
   const capOk = cap === 0 || (cap >= 1 && cap <= MAX_TICKETS)
+  const floor = walletsText.trim() === '' ? 0 : /^\d+$/.test(walletsText.trim()) ? Number(walletsText.trim()) : NaN
+  // More wallets than tickets could never be reached.
+  const floorOk = floor === 0 || (floor >= 2 && floor <= max)
 
   // What OpenFour says about the token.
   useEffect(() => {
@@ -132,7 +136,7 @@ export function NewRound() {
     }
   }, [limitText, suggested, decimals])
 
-  const ready = token !== null && of?.tradable === true && size !== null && countsOk && capOk && limit !== null && limit > 0n
+  const ready = token !== null && of?.tradable === true && size !== null && countsOk && capOk && floorOk && limit !== null && limit > 0n
 
   const create = async () => {
     if (!session || !ready || !token || !size || !limit) return
@@ -142,7 +146,7 @@ export function NewRound() {
       const commitEnd = now + BigInt(commit)
       const { id, hash } = await actions.createRound(
         { publicClient, wallet: session.wallet, shoal: network.shoal },
-        { token, ticketSize: size, minTokensPerTicket: limit, minTickets: min, maxTickets: max, commitEnd, executeEnd: commitEnd + 3600n, maxPerWallet: cap },
+        { token, ticketSize: size, minTokensPerTicket: limit, minTickets: min, maxTickets: max, commitEnd, executeEnd: commitEnd + 3600n, maxPerWallet: cap, minWallets: floor },
       )
       toast({ kind: 'good', text: `Round ${id} is open.`, hash })
       window.location.hash = `#/round/${id}`
@@ -237,6 +241,22 @@ export function NewRound() {
               data-testid="per-wallet"
             />
             <div className="hint">Stops one wallet from taking most of the round. Someone with many wallets can still take more, at the cost of funding each one.</div>
+          </label>
+          <label className="field">
+            <span>Fewest wallets (optional)</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={walletsText}
+              onChange={(e) => setWalletsText(e.target.value)}
+              placeholder="no rule"
+              className={floorOk ? '' : 'bad'}
+              data-testid="min-wallets"
+            />
+            <div className="hint">
+              The buy is made only if at least this many different wallets took tickets; otherwise everyone is paid back. A claim hides among the round's buyers, so this sets the
+              smallest crowd a holder accepts.
+            </div>
           </label>
         </div>
 

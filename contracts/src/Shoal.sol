@@ -44,6 +44,8 @@ contract Shoal {
         uint32 minTickets;
         uint32 maxTickets;
         uint32 maxPerWallet; // the most tickets one wallet may buy; zero for no limit
+        uint32 minWallets; // the buy is made only if at least this many wallets took tickets
+        uint32 wallets; // how many different wallets have taken tickets
         uint32 tickets;
         uint32 spent; // tickets claimed or paid back
         bool bought;
@@ -123,7 +125,8 @@ contract Shoal {
         uint64 commitEnd,
         uint64 executeEnd,
         address quote,
-        uint32 maxPerWallet
+        uint32 maxPerWallet,
+        uint32 minWallets
     );
     event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer);
     event Bought(
@@ -201,6 +204,10 @@ contract Shoal {
     ///        and tickets are paid back in full.
     /// @param maxPerWallet the most tickets one wallet may buy, zero for no
     ///        limit. It makes taking a large part of a round cost many wallets.
+    /// @param minWallets the fewest different wallets that must take tickets
+    ///        for the buy to be made, zero for no rule. A claim hides among the
+    ///        round's tickets, so a round few wallets paid into hides little;
+    ///        below this number the round fails and tickets are paid back.
     function createRound(
         address token,
         uint256 ticketSize,
@@ -209,13 +216,16 @@ contract Shoal {
         uint32 maxTickets,
         uint64 commitEnd,
         uint64 executeEnd,
-        uint32 maxPerWallet
+        uint32 maxPerWallet,
+        uint32 minWallets
     ) external returns (uint256 id) {
         address core = registry.openFourCore();
         address quote = _requireTradable(core, token);
         if (ticketSize == 0 || minTokensPerTicket == 0) revert BadTicketSize();
         // A Semaphore tree needs two leaves, and one ticket alone hides nothing.
         if (minTickets < 2 || maxTickets < minTickets || maxTickets > MAX_TICKETS) revert BadTicketCount();
+        // More wallets than tickets could never be reached.
+        if (minWallets > maxTickets) revert BadTicketCount();
         if (commitEnd <= block.timestamp || commitEnd > block.timestamp + MAX_COMMIT_TIME) revert BadTimes();
         if (executeEnd < commitEnd + MIN_EXECUTE_TIME || executeEnd > commitEnd + MAX_EXECUTE_TIME) revert BadTimes();
 
@@ -225,6 +235,7 @@ contract Shoal {
         r.core = core;
         r.quote = quote;
         r.maxPerWallet = maxPerWallet;
+        r.minWallets = minWallets;
         r.creator = msg.sender;
         r.commitEnd = commitEnd;
         r.executeEnd = executeEnd;
@@ -245,7 +256,8 @@ contract Shoal {
             commitEnd,
             executeEnd,
             quote,
-            maxPerWallet
+            maxPerWallet,
+            minWallets
         );
     }
 
@@ -258,11 +270,11 @@ contract Shoal {
         uint256 n = commitments.length;
         if (n == 0 || n > MAX_TICKETS_PER_CALL) revert TooManyTickets();
         if (uint256(r.tickets) + n > r.maxTickets) revert RoundFull();
-        if (r.maxPerWallet != 0) {
-            uint256 mine = uint256(_boughtBy[id][msg.sender]) + n;
-            if (mine > r.maxPerWallet) revert WalletLimit();
-            _boughtBy[id][msg.sender] = uint32(mine);
-        }
+        uint256 mine = _boughtBy[id][msg.sender];
+        if (mine == 0) r.wallets += 1;
+        mine += n;
+        if (r.maxPerWallet != 0 && mine > r.maxPerWallet) revert WalletLimit();
+        _boughtBy[id][msg.sender] = uint32(mine);
         if (r.quote == address(0)) {
             if (msg.value != n * r.ticketSize) revert WrongValue();
         } else {
@@ -416,7 +428,7 @@ contract Shoal {
         return (r.token, r.creator);
     }
 
-    /// How many tickets of a round a wallet has bought; counted only in rounds with a per-wallet limit.
+    /// How many tickets of a round a wallet has bought.
     function boughtBy(uint256 id, address wallet) external view returns (uint32) {
         return _boughtBy[id][wallet];
     }
@@ -484,7 +496,7 @@ contract Shoal {
         if (r.token == address(0)) return State.None;
         if (r.bought) return State.Bought;
         if (block.timestamp < r.commitEnd) return State.Open;
-        if (r.tickets < r.minTickets) return State.Failed;
+        if (r.tickets < r.minTickets || r.wallets < r.minWallets) return State.Failed;
         if (block.timestamp < r.executeEnd) return State.Ready;
         return State.Failed;
     }

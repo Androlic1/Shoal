@@ -128,6 +128,7 @@ if (process.env.SEED !== '0') {
     commitEnd: t + 1800n,
     executeEnd: t + 1800n + 3600n,
     maxPerWallet: 2,
+    minWallets: 2,
   })
   await sdk.buyTickets(ctx(keys.demo[2]!), id, sdk.nextCommitments(await vaultOf(keys.demo[2]!), id, [], 1), DOLLARS, dollar)
   tokens.push({ address: priced, note: 'A token priced in test dollars' })

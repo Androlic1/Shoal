@@ -236,6 +236,9 @@ try {
   await page.getByTestId('per-wallet').fill('x')
   check('A wallet limit that is not a number is refused', await page.getByTestId('create').isDisabled())
   await page.getByTestId('per-wallet').fill('1')
+  await page.getByTestId('min-wallets').fill('500')
+  check('More wallets than the round has tickets is refused', await page.getByTestId('create').isDisabled())
+  await page.getByTestId('min-wallets').fill('2')
   await page.getByRole('button', { name: '2 min' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="limit"]')?.value?.length > 0)
   await shot('new')
@@ -244,6 +247,7 @@ try {
   await page.getByTestId('buy-panel').waitFor()
   check('A new round opens and its page shows', true)
   check('The new round carries its wallet limit', (await page.getByTestId('wallet-limit').innerText()).includes('at most 1 ticket'))
+  check('The new round shows the fewest wallets it needs', (await page.getByTestId('wallet-floor').innerText()).includes('at least 2 wallets (0 so far)'))
 
   // ---- the whole story on one button
   await go('/demo')

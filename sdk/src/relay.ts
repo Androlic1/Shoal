@@ -28,6 +28,9 @@ export type RelayInfo = {
   feeBps: number
   /// The most native coin the relayer will add to a claim, in wei.
   gift: string
+  /// Whether the relayer makes a round's buy when asked, and whether it sends that buy through a private endpoint.
+  runsBuys?: boolean
+  privateBuys?: boolean
 }
 
 /// What a relayer asks for one spend, and the gift it will add.
@@ -241,6 +244,15 @@ export class RelayerClient {
     const body = (await r.json().catch(() => ({}))) as { fee?: string; gift?: string; error?: string }
     if (!r.ok || typeof body.fee !== 'string' || typeof body.gift !== 'string') throw new Error(body.error ?? `The relayer answered ${r.status}.`)
     return { fee: BigInt(body.fee), gift: BigInt(body.gift) }
+  }
+
+  /// Asks the relayer to make a round's buy. Anyone may make it; a relayer with
+  /// a private endpoint makes it without showing it in the public mempool.
+  async run(round: bigint): Promise<Hash> {
+    const r = await fetch(`${this.base}/run`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ round: round.toString() }) })
+    const body = (await r.json().catch(() => ({}))) as { hash?: Hash; error?: string }
+    if (!r.ok || !body.hash) throw new Error(body.error ?? `The relayer answered ${r.status}.`)
+    return body.hash
   }
 
   async send(req: RelayRequest): Promise<Hash> {

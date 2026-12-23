@@ -105,6 +105,12 @@ export function RoundPage({ id }: { id: bigint }) {
             <div className="row between small muted" style={{ marginTop: 6 }}>
               <span>
                 Needs {round.minTickets} tickets{round.tickets >= round.minTickets ? ' (reached)' : `, ${round.minTickets - round.tickets} to go`}
+                {round.minWallets > 0 && (
+                  <span data-testid="wallet-floor">
+                    {' '}
+                    from at least {round.minWallets} wallets ({round.wallets} so far)
+                  </span>
+                )}
               </span>
               <span>Room for {round.maxTickets}</span>
             </div>
@@ -423,6 +429,34 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const quote = useQuote(round, round.tickets)
+  // A relayer service may offer to make the buy, and to keep it out of the public mempool.
+  const [offer, setOffer] = useState<{ private: boolean } | null>(null)
+  useEffect(() => {
+    const relayer = getRelayer()
+    if (!relayer?.run) return
+    let live = true
+    relayer.info().then(
+      (i) => live && i.runsBuys && setOffer({ private: i.privateBuys === true }),
+      () => undefined,
+    )
+    return () => {
+      live = false
+    }
+  }, [])
+  const viaRelayer = async () => {
+    const relayer = getRelayer()
+    if (!relayer?.run) return
+    setBusy(true)
+    try {
+      const hash = await relayer.run(round.id)
+      toast({ kind: 'good', text: 'The buy is made. Every ticket can claim its share.', hash })
+      reload()
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
   const run = async () => {
     if (!session) return
     setBusy(true)
@@ -450,6 +484,19 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
         </button>
       ) : (
         <NeedWallet what="make the buy" />
+      )}
+      {offer && (
+        <>
+          <button type="button" className="btn wide" onClick={() => void viaRelayer()} disabled={busy} data-testid="run-relayer">
+            {offer.private ? 'Let the relayer make it, out of the public mempool' : 'Let the relayer make it'}
+          </button>
+          {offer.private && (
+            <p className="hint">
+              A buy that waits in the public mempool can be stepped in front of, up to the price limit. The relayer hands this one straight to block builders, so it is first seen
+              inside its block.
+            </p>
+          )}
+        </>
       )}
     </div>
   )
@@ -603,6 +650,11 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
         </p>
       ) : (
         <p className="muted">
+          {round.wallets < round.minWallets ? (
+            <span data-testid="too-few-wallets">
+              Only {round.wallets} wallet{round.wallets === 1 ? '' : 's'} took tickets and this round needed {round.minWallets}.{' '}
+            </span>
+          ) : null}
           The buy was not made, so every ticket gets its{' '}
           <b className="num" style={{ color: 'var(--text)' }}>
             {amount(round.ticketSize, round.pay.decimals)} {round.pay.symbol}
@@ -858,7 +910,8 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
       <h3>What the chain shows</h3>
       {state === 'Bought' && (
         <div className="note">
-          A claim hides among <b>{round.tickets}</b> tickets. <b>{round.spent}</b> claimed so far, <b>{left}</b> to go.{' '}
+          A claim hides among <b>{round.tickets}</b> tickets, paid for by <b>{round.wallets}</b> wallet{round.wallets === 1 ? '' : 's'}. <b>{round.spent}</b> claimed so far,{' '}
+          <b>{left}</b> to go.{' '}
           {round.tickets < 5 ? 'With so few tickets there is little to hide in.' : round.spent === 0 ? 'The first claims stand out in time; there is no hurry.' : ''}
         </div>
       )}

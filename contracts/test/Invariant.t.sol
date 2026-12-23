@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {Shoal} from "../src/Shoal.sol";
+import {IOpenFourRegistry} from "../src/interfaces/IOpenFour.sol";
+import {ISemaphoreVerifier} from "@semaphore-protocol/contracts/interfaces/ISemaphoreVerifier.sol";
+import {MockCore, MockRegistry, MockToken, MockVerifier} from "./mocks/Mocks.sol";
+
+/// Makes the calls a crowd of strangers could make, in any order: opens
+/// rounds of every kind, buys tickets, moves time, moves the price, runs
+/// buys, claims, takes refunds, and throws stray coin and tokens at the
+/// contract. Proofs are stood in for, so each ticket is spent at most once
+/// here by count; the real proofs are checked in Proofs.t.sol.
+contract Crowd is Test {
+    Shoal public immutable shoal;
+    MockCore public immutable core;
+    MockToken public immutable token;
+    MockToken public immutable usd;
+
+    address[5] public actors;
+    uint256 public rounds;
+    mapping(uint256 => uint256) public spends; // round => tickets spent through this crowd
+    uint256 private _commitment = 1_000;
+    uint256 private _nullifier = 1;
+    uint256 private _recipient = 0x100000;
+
+    uint256 public buys;
+    uint256 public claims;
+    uint256 public refunds;
+    uint256 public failedRounds;
+    uint256 public boughtRounds;
+
+    constructor(Shoal shoal_, MockCore core_) {
+        shoal = shoal_;
+        core = core_;
+        token = core_.token();
+        usd = new MockToken();
+        for (uint256 i; i < actors.length; ++i) {
+            address a = address(uint160(0xA11CE000 + i));
+            actors[i] = a;
+            vm.deal(a, 10_000 ether);
+            usd.mint(a, 1_000_000 ether);
+            vm.prank(a);
+            usd.approve(address(shoal), type(uint256).max);
+        }
+        vm.deal(address(this), 10_000 ether);
+    }
+
+    /// A round in the wanted state if there is one, starting the search at a random round.
+    function _pick(uint256 seed, Shoal.State want) private view returns (uint256) {
+        for (uint256 i; i < rounds; ++i) {
+            uint256 id = 1 + ((seed % rounds + i) % rounds);
+            if (
+                shoal.stateOf(id) == want
+                    && (want == Shoal.State.Open || want == Shoal.State.Ready || spends[id] < shoal.roundOf(id).tickets)
+            ) {
+                return id;
+            }
+        }
+        return 0;
+    }
+
+    function _proof(uint256 id, uint256 message) private returns (Shoal.Proof memory p) {
+        (uint256 root, uint256 depth,) = shoal.treeOf(id);
+        p.merkleTreeDepth = depth;
+        p.merkleTreeRoot = root;
+        p.nullifier = _nullifier++;
+        p.message = message;
+        p.scope = shoal.spendScope(id);
+    }
+
+    function open(uint256 seed, bool quoted) external {
+        if (rounds >= 6) return;
+        core.setQuote(quoted ? address(usd) : core.wrappedNative());
+        uint32 minT = uint32(2 + (seed % 5));
+        uint32 maxT = minT + uint32((seed >> 8) % 30);
+        uint32 perWallet = uint32((seed >> 16) % 6);
+        uint32 minWallets = uint32((seed >> 24) % 5);
+        if (minWallets > maxT) minWallets = maxT;
+        uint256 size = 0.001 ether * (1 + ((seed >> 32) % 20));
+        uint64 end = uint64(block.timestamp + 10 minutes + ((seed >> 40) % 30 minutes));
+        vm.prank(actors[seed % actors.length]);
+        // Mostly a price limit the market meets; now and then one it may not.
+        uint256 minOut = (seed >> 60) % 4 == 0 ? (size * 1e18) / 1e12 : 1;
+        shoal.createRound(address(token), size, minOut, minT, maxT, end, end + 1 hours, perWallet, minWallets);
+        rounds += 1;
+    }
+
+    /// One to three wallets take tickets in a round that is open.
+    function buy(uint256 roundSeed, uint256 actorSeed, uint256 n) external {
+        uint256 id = _pick(roundSeed, Shoal.State.Open);
+        if (id == 0) return;
+        Shoal.Round memory r = shoal.roundOf(id);
+        uint256 wallets = 1 + ((n >> 8) % 3);
+        n = 1 + (n % 4);
+        for (uint256 w; w < wallets; ++w) {
+            uint256[] memory c = new uint256[](n);
+            for (uint256 i; i < n; ++i) {
+                c[i] = _commitment++;
+            }
+            vm.prank(actors[(actorSeed % actors.length + w) % actors.length]);
+            try shoal.buyTickets{value: r.quote == address(0) ? n * r.ticketSize : 0}(id, c) {
+                buys += 1;
+            } catch {}
+        }
+    }
+
+    function pass(uint256 time) external {
+        vm.warp(block.timestamp + (time % 6 minutes));
+    }
+
+    function market(uint256 price, uint256 stock) external {
+        core.setPrice(5e11 + (price % 3e12));
+        // Sometimes there is little left to buy, so a buy leaves coin unspent.
+        core.setStock(stock % 3 == 0 ? (stock % 500_000e18) : type(uint256).max);
+    }
+
+    function run(uint256 roundSeed) external {
+        uint256 id = _pick(roundSeed, Shoal.State.Ready);
+        if (id == 0) return;
+        Shoal.Round memory r = shoal.roundOf(id);
+        core.setQuote(r.quote == address(0) ? core.wrappedNative() : r.quote);
+        try shoal.execute(id) {
+            boughtRounds += 1;
+        } catch {}
+    }
+
+    function claim(uint256 roundSeed, bool relayed, uint256 feeSeed, uint256 gift) external {
+        uint256 id = _pick(roundSeed, Shoal.State.Bought);
+        if (id == 0) return;
+        Shoal.Round memory r = shoal.roundOf(id);
+        address to = address(uint160(_recipient++));
+        address rel = relayed ? actors[feeSeed % actors.length] : address(0);
+        uint256 fee = relayed ? feeSeed % (r.tokensPerTicket / 10 + 1) : 0;
+        gift = gift % 3 == 0 ? gift % 0.001 ether : 0;
+        Shoal.Proof memory p = _proof(id, shoal.messageFor(1, to, rel, fee, gift));
+        spends[id] += 1;
+        claims += 1;
+        // A ticket of a bought round can always be claimed: a failure here fails the run.
+        shoal.claim{value: gift}(id, p, to, rel, fee, gift);
+    }
+
+    function refund(uint256 roundSeed, bool relayed, uint256 feeSeed) external {
+        uint256 id = _pick(roundSeed, Shoal.State.Failed);
+        if (id == 0) return;
+        Shoal.Round memory r = shoal.roundOf(id);
+        address to = address(uint160(_recipient++));
+        address rel = relayed ? actors[feeSeed % actors.length] : address(0);
+        uint256 fee = relayed ? feeSeed % (r.ticketSize / 10 + 1) : 0;
+        Shoal.Proof memory p = _proof(id, shoal.messageFor(2, to, rel, fee, 0));
+        spends[id] += 1;
+        refunds += 1;
+        // A ticket of a failed round can always be paid back.
+        shoal.refund(id, p, to, rel, fee);
+    }
+
+    /// Coin and tokens nobody asked for.
+    function stray(uint256 amount, uint8 kind) external {
+        amount = amount % 1 ether;
+        if (kind % 3 == 0) {
+            (bool ok,) = address(shoal).call{value: amount}("");
+            ok;
+        } else if (kind % 3 == 1) {
+            deal(address(token), address(shoal), token.balanceOf(address(shoal)) + amount + 1);
+        } else {
+            usd.mint(address(shoal), amount + 1);
+        }
+    }
+
+    /// Everything still owed is taken out, to show nothing is stuck.
+    function drain() external {
+        vm.warp(block.timestamp + 40 days);
+        for (uint256 id = 1; id <= rounds; ++id) {
+            Shoal.Round memory r = shoal.roundOf(id);
+            Shoal.State s = shoal.stateOf(id);
+            if (s == Shoal.State.Failed) failedRounds += 1;
+            while (spends[id] < r.tickets) {
+                address to = address(uint160(_recipient++));
+                spends[id] += 1;
+                if (s == Shoal.State.Bought) {
+                    shoal.claim(id, _proof(id, shoal.messageFor(1, to, address(0), 0, 0)), to, address(0), 0, 0);
+                } else {
+                    shoal.refund(id, _proof(id, shoal.messageFor(2, to, address(0), 0, 0)), to, address(0), 0);
+                }
+            }
+        }
+    }
+}
+
+/// What must hold after every call, whatever the order of calls.
+contract ShoalInvariantTest is Test {
+    Shoal shoal;
+    MockCore core;
+    MockToken token;
+    MockToken usd;
+    Crowd crowd;
+
+    function setUp() public {
+        vm.warp(1_800_000_000);
+        core = new MockCore();
+        token = core.token();
+        shoal = new Shoal(
+            IOpenFourRegistry(address(new MockRegistry(address(core)))), ISemaphoreVerifier(address(new MockVerifier()))
+        );
+        crowd = new Crowd(shoal, core);
+        usd = crowd.usd();
+        targetContract(address(crowd));
+        bytes4[] memory calls = new bytes4[](8);
+        calls[0] = Crowd.open.selector;
+        calls[1] = Crowd.buy.selector;
+        calls[2] = Crowd.pass.selector;
+        calls[3] = Crowd.market.selector;
+        calls[4] = Crowd.run.selector;
+        calls[5] = Crowd.claim.selector;
+        calls[6] = Crowd.refund.selector;
+        calls[7] = Crowd.stray.selector;
+        targetSelector(FuzzSelector(address(crowd), calls));
+    }
+
+    /// What the contract owes its unspent tickets, in coin, in the quote asset and in the token.
+    function _owed() internal view returns (uint256 coin, uint256 quote, uint256 tokens) {
+        uint256 n = shoal.roundCount();
+        for (uint256 id = 1; id <= n; ++id) {
+            Shoal.Round memory r = shoal.roundOf(id);
+            uint256 left = r.tickets - r.spent;
+            uint256 each = r.bought ? r.backPerTicket : r.ticketSize;
+            if (r.quote == address(0)) coin += left * each;
+            else quote += left * each;
+            if (r.bought) tokens += left * r.tokensPerTicket;
+        }
+    }
+
+    function invariant_the_contract_holds_what_it_owes() public view {
+        (uint256 coin, uint256 quote, uint256 tokens) = _owed();
+        assertGe(address(shoal).balance, coin, "coin");
+        assertGe(usd.balanceOf(address(shoal)), quote, "quote asset");
+        assertGe(token.balanceOf(address(shoal)), tokens, "tokens");
+    }
+
+    function invariant_counts_stay_within_their_rules() public view {
+        uint256 n = shoal.roundCount();
+        assertEq(shoal.buying(), 0);
+        for (uint256 id = 1; id <= n; ++id) {
+            Shoal.Round memory r = shoal.roundOf(id);
+            (,, uint256 size) = shoal.treeOf(id);
+            assertEq(size, uint256(r.tickets) + 1, "one leaf per ticket and the empty first leaf");
+            assertLe(r.tickets, r.maxTickets);
+            assertLe(r.spent, r.tickets);
+            assertLe(r.wallets, r.tickets);
+            assertEq(r.spent, crowd.spends(id));
+            if (r.bought) {
+                assertGe(r.tickets, r.minTickets, "bought with too few tickets");
+                assertGe(r.wallets, r.minWallets, "bought with too few wallets");
+                assertGe(r.tokensPerTicket, r.minTokensPerTicket, "bought under the price limit");
+                assertLe(r.backPerTicket, r.ticketSize + 1 ether, "leftover");
+            }
+            if (r.maxPerWallet != 0) {
+                for (uint256 i; i < 5; ++i) {
+                    assertLe(shoal.boughtBy(id, crowd.actors(i)), r.maxPerWallet, "wallet limit");
+                }
+            }
+        }
+    }
+
+    /// At the end of every run each remaining ticket is claimed or paid back, and nothing is owed.
+    function afterInvariant() public {
+        crowd.drain();
+        (uint256 coin, uint256 quote, uint256 tokens) = _owed();
+        assertEq(coin + quote + tokens, 0, "something is still owed");
+        uint256 n = shoal.roundCount();
+        for (uint256 id = 1; id <= n; ++id) {
+            Shoal.Round memory r = shoal.roundOf(id);
+            assertEq(r.spent, r.tickets, "a ticket could not be spent");
+        }
+        if (vm.envOr("SHOW_CROWD", false)) {
+            emit log_named_uint("rounds", n);
+            emit log_named_uint("ticket purchases", crowd.buys());
+            emit log_named_uint("claims before the end", crowd.claims());
+            emit log_named_uint("refunds before the end", crowd.refunds());
+            emit log_named_uint("bought rounds", crowd.boughtRounds());
+            emit log_named_uint("failed rounds", crowd.failedRounds());
+        }
+    }
+}

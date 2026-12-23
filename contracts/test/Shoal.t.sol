@@ -46,6 +46,7 @@ contract ShoalTest is Test {
             maxT,
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
+            0,
             0
         );
     }
@@ -212,6 +213,7 @@ contract ShoalTest is Test {
             100,
             uint64(vm.getBlockTimestamp() + 1 hours),
             uint64(vm.getBlockTimestamp() + 2 hours),
+            0,
             0
         );
         _buyQuoted(alice, failing, 1);
@@ -272,7 +274,8 @@ contract ShoalTest is Test {
             100,
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
-            3
+            3,
+            0
         );
         assertEq(shoal.roundOf(id).maxPerWallet, 3);
         _buy(alice, id, 2);
@@ -286,6 +289,68 @@ contract ShoalTest is Test {
         _buy(alice, id, 1);
         _buy(bob, id, 3);
         assertEq(shoal.roundOf(id).tickets, 6);
+    }
+
+    function _createWithWallets(uint32 minT, uint32 minWallets) internal returns (uint256) {
+        return shoal.createRound(
+            address(token),
+            SIZE,
+            MIN_OUT,
+            minT,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0,
+            minWallets
+        );
+    }
+
+    function test_too_few_wallets_fails_the_round_and_pays_back() public {
+        uint256 id = _createWithWallets(2, 3);
+        assertEq(shoal.roundOf(id).minWallets, 3);
+        // Plenty of tickets, but from two wallets only.
+        _buy(alice, id, 10);
+        _buy(bob, id, 10);
+        _buy(alice, id, 5);
+        assertEq(shoal.roundOf(id).wallets, 2);
+        vm.warp(block.timestamp + 1 hours);
+        assertEq(uint256(shoal.stateOf(id)), uint256(Shoal.State.Failed));
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
+        shoal.execute(id);
+        // Every ticket is paid back in full.
+        address to = makeAddr("back");
+        shoal.refund(id, _proof(id, 777, _refundMsg(to, address(0), 0)), to, address(0), 0);
+        assertEq(to.balance, SIZE);
+    }
+
+    function test_enough_wallets_lets_the_buy_through() public {
+        uint256 id = _createWithWallets(2, 3);
+        _buy(alice, id, 1);
+        _buy(bob, id, 1);
+        _buy(alice, id, 1);
+        address carol = makeAddr("carol");
+        vm.deal(carol, 1 ether);
+        _buy(carol, id, 1);
+        assertEq(shoal.roundOf(id).wallets, 3);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        assertTrue(shoal.roundOf(id).bought);
+    }
+
+    function test_a_wallet_is_counted_once_however_often_it_buys() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 3);
+        _buy(alice, id, 4);
+        _buy(bob, id, 1);
+        assertEq(shoal.roundOf(id).wallets, 2);
+        assertEq(shoal.boughtBy(id, alice), 7);
+    }
+
+    function test_create_refuses_more_wallets_than_tickets() public {
+        uint64 t = uint64(block.timestamp);
+        vm.expectRevert(Shoal.BadTicketCount.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 11);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 10);
     }
 
     function test_no_wallet_limit_when_it_is_zero() public {
@@ -310,23 +375,23 @@ contract ShoalTest is Test {
     function test_create_refuses_bad_sizes_counts_and_times() public {
         uint64 t = uint64(block.timestamp);
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0);
+        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 0);
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0);
+        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0, 0);
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0, 0);
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0, 0);
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes, 0, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days, 0, 0);
     }
 
     // -------------------------------------------------------------- buyTickets

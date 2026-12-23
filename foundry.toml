@@ -22,5 +22,10 @@ remappings = [
 [fuzz]
 runs = 256
 
+[invariant]
+runs = 256
+depth = 200
+fail_on_revert = true
+
 [lint]
 lint_on_build = false

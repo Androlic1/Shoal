@@ -279,6 +279,11 @@ export const shoalAbi = [
         "name": "maxPerWallet",
         "type": "uint32",
         "internalType": "uint32"
+      },
+      {
+        "name": "minWallets",
+        "type": "uint32",
+        "internalType": "uint32"
       }
     ],
     "outputs": [
@@ -647,6 +652,16 @@ export const shoalAbi = [
             "internalType": "uint32"
           },
           {
+            "name": "minWallets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "wallets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
             "name": "tickets",
             "type": "uint32",
             "internalType": "uint32"
@@ -1002,6 +1017,12 @@ export const shoalAbi = [
       },
       {
         "name": "maxPerWallet",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
+      },
+      {
+        "name": "minWallets",
         "type": "uint32",
         "indexed": false,
         "internalType": "uint32"

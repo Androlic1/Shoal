@@ -190,6 +190,16 @@ export function How() {
           pays back in it; your wallet first allows Shoal to take exactly the price of your tickets. A round can also cap how many tickets one wallet may take, so that a launch is
           not mostly one buyer. The cap counts paying wallets, not people: it makes taking a round cost more, and each further wallet is seen buying.
         </p>
+        <h3>The smallest crowd</h3>
+        <p>
+          A claim hides among the wallets that paid into its round, so a round few wallets paid into hides little. Whoever opens a round can set the fewest different wallets that
+          must take tickets. The contract counts them, and below that number it does not buy: the round fails and every ticket is paid back. It counts wallets, not people, like the
+          cap above; what it gives a buyer is a number known before paying, kept by the contract and not by a promise.
+        </p>
+        <p>
+          A sealed launch also refuses sells until its opening round has bought, and it works with this Shoal contract only: the address is fixed in the module's code, so a launch
+          cannot be pointed at a look-alike that lets a chosen wallet in first.
+        </p>
       </div>
     </div>
   )

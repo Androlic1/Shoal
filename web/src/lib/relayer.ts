@@ -13,6 +13,8 @@ export type Relayer = {
   /// What one spend of this round costs, with or without coin for the new address.
   quote: (round: Round, action: 'claim' | 'refund', wantGift: boolean) => Promise<RelayQuote>
   send: (req: RelayRequest) => Promise<Hash>
+  /// Asks the relayer to make a round's buy; only a relayer service that says it does.
+  run?: (round: bigint) => Promise<Hash>
 }
 
 let queue: Promise<unknown> = Promise.resolve()
@@ -20,7 +22,7 @@ let queue: Promise<unknown> = Promise.resolve()
 export function getRelayer(): Relayer | null {
   if (network.relayerUrl) {
     const client = new RelayerClient(network.relayerUrl)
-    return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift) => client.quote(round.id, action, wantGift), send: (req) => client.send(req) }
+    return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift) => client.quote(round.id, action, wantGift), send: (req) => client.send(req), run: (round) => client.run(round) }
   }
   if (network.test && network.demo) {
     // The demo relayer's coin is free test coin, so its fee does not have to pay for gas.

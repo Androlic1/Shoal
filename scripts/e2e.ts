@@ -272,6 +272,21 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   check('The pass checks off-chain too', await sdk.verifyOffchain(sdk.proofFromJson(parsed.proof)))
 }
 
+// A round that fails for another reason: enough tickets, from too few wallets.
+{
+  const t0 = (await publicClient.getBlock()).timestamp
+  const r3 = await sdk.createRound(
+    { publicClient, wallet: creator, shoal },
+    { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 50, commitEnd: t0 + 60n, executeEnd: t0 + 60n + 3600n, minWallets: 3 },
+  )
+  await sdk.buyTickets({ publicClient, wallet: buyers[0]!, shoal }, r3.id, sdk.nextCommitments(vaults[0]!, r3.id, [], 3), SIZE)
+  await sdk.buyTickets({ publicClient, wallet: buyers[1]!, shoal }, r3.id, sdk.nextCommitments(vaults[1]!, r3.id, [], 2), SIZE)
+  await test.increaseTime({ seconds: 61 })
+  await test.mine({ blocks: 1 })
+  const r = await sdk.readRound(publicClient, shoal, r3.id)
+  check('A round that too few wallets paid into fails, however many tickets it sold', r.state === 'Failed' && r.tickets === 5 && r.wallets === 2 && r.minWallets === 3)
+}
+
 // A second round that fails: too few tickets. Refund through the relayer.
 {
   const t0 = (await publicClient.getBlock()).timestamp

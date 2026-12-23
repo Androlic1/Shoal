@@ -2,7 +2,11 @@
 // address has no coin for gas, and is paid the fee the proof names.
 //
 //   RPC_URL=...  SHOAL=0x...  REGISTRY=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [GIFT_WEI=20000000000000] [COVER_GAS=1] [GAS_PRICE_WEI=...]
-//   [PORT=8787] [ORIGIN=*]  npx tsx relayer/server.ts
+//   [PORT=8787] [ORIGIN=*] [RUN_BUYS=1] [PRIVATE_RPC_URL=...]  npx tsx relayer/server.ts
+//
+// With RUN_BUYS it also makes a round's one buy when asked (POST /run), and
+// with PRIVATE_RPC_URL it hands that buy only to a private transaction
+// endpoint, so that it is not seen in the public mempool before its block.
 //
 // It never learns which ticket a request spends, and cannot change where the
 // money goes. It does see the address of whoever connects to it; see README.
@@ -11,6 +15,7 @@ import { createPublicClient, createWalletClient, http as transport, isAddress, t
 import { privateKeyToAccount } from 'viem/accounts'
 import { quoteSpend, relay, RelayRefused, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
 import { readRound } from '../sdk/src/round.js'
+import { execute, executePrivately } from '../sdk/src/actions.js'
 
 export type RelayerOptions = {
   rpcUrl: string
@@ -27,6 +32,10 @@ export type RelayerOptions = {
   origin: string
   /// Requests one address may make per minute.
   perMinute: number
+  /// Make a round's buy when asked. The relayer pays the gas; it is paid by that round's claims.
+  runBuys?: boolean
+  /// Where to hand that buy, if not to the public node.
+  privateRpcUrl?: string
 }
 
 const MAX_BODY = 16_384
@@ -37,7 +46,15 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
   const chainId = await publicClient.getChainId()
   const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: { default: { http: [o.rpcUrl] } } }
   const wallet = createWalletClient({ account, chain, transport: transport(o.rpcUrl) })
-  const info: RelayInfo = { chainId, shoal: o.shoal, relayer: account.address, feeBps: o.feeBps, gift: o.gift.toString() }
+  const info: RelayInfo = {
+    chainId,
+    shoal: o.shoal,
+    relayer: account.address,
+    feeBps: o.feeBps,
+    gift: o.gift.toString(),
+    runsBuys: o.runBuys === true,
+    privateBuys: o.runBuys === true && !!o.privateRpcUrl,
+  }
   const ctx = {
     publicClient: createPublicClient({ chain, transport: transport(o.rpcUrl) }),
     wallet,
@@ -58,6 +75,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     return next
   }
 
+  const tried = new Map<string, number>()
   const seen = new Map<string, number[]>()
   const allowed = (who: string): boolean => {
     const now = Date.now()
@@ -104,7 +122,8 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         )
       return
     }
-    if (req.method !== 'POST' || path !== '/relay') return reply(404, { error: 'Not found.' })
+    const wantsRun = path === '/run' && o.runBuys === true
+    if (req.method !== 'POST' || (path !== '/relay' && !wantsRun)) return reply(404, { error: 'Not found.' })
     if (!allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
 
     let size = 0
@@ -125,6 +144,29 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as RelayRequest
       } catch {
         return reply(400, { error: 'The request is not JSON.' })
+      }
+      if (wantsRun) {
+        const round = (body as unknown as { round?: unknown }).round
+        if (typeof round !== 'string' || !/^\d{1,30}$/.test(round)) return reply(400, { error: 'Bad request.' })
+        const id = BigInt(round)
+        // A buy that failed is not tried again at once, so that the relayer's coin cannot be burnt on one round.
+        const last = tried.get(round) ?? 0
+        if (Date.now() - last < 60_000) return reply(429, { error: 'This buy was just tried. Try again in a minute.' })
+        inOrder(async () => {
+          const r = await readRound(ctx.publicClient, o.shoal, id)
+          if (r.state !== 'Ready') throw new RelayRefused('This round is not waiting for its buy.')
+          tried.set(round, Date.now())
+          const c = { publicClient: ctx.publicClient, wallet, shoal: o.shoal }
+          return o.privateRpcUrl ? executePrivately(c, id, o.privateRpcUrl) : execute(c, id)
+        }).then(
+          (hash) => reply(200, { hash }),
+          (e: unknown) => {
+            if (e instanceof RelayRefused) return reply(400, { error: e.message })
+            console.error('buy failed:', (e as Error).message)
+            reply(502, { error: 'The relayer could not make the buy.' })
+          },
+        )
+        return
       }
       inOrder(() => relay(ctx, body)).then(
         (hash) => reply(200, { hash }),
@@ -187,8 +229,12 @@ if (isMain) {
       gasPrice: /^\d{1,30}$/.test(process.env.GAS_PRICE_WEI ?? '') ? BigInt(process.env.GAS_PRICE_WEI!) : undefined,
       origin: process.env.ORIGIN ?? '*',
       perMinute: Number(process.env.PER_MINUTE ?? 20),
+      runBuys: process.env.RUN_BUYS === '1',
+      privateRpcUrl: process.env.PRIVATE_RPC_URL || undefined,
     },
     port,
   )
-  console.log(`Shoal relayer ${info.relayer} on chain ${info.chainId}, fee ${info.feeBps / 100}%, gift up to ${info.gift} wei, port ${port}`)
+  console.log(
+    `Shoal relayer ${info.relayer} on chain ${info.chainId}, fee ${info.feeBps / 100}%, gift up to ${info.gift} wei, port ${port}${info.runsBuys ? `, makes buys${info.privateBuys ? ' through a private endpoint' : ''}` : ''}`,
+  )
 }

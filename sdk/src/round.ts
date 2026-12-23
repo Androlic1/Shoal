@@ -11,6 +11,10 @@ export type Round = {
   quote: Address | null
   /// The most tickets one wallet may buy; zero for no limit.
   maxPerWallet: number
+  /// The buy is made only if at least this many different wallets took tickets; zero for no rule.
+  minWallets: number
+  /// How many different wallets have taken tickets so far.
+  wallets: number
   commitEnd: bigint
   executeEnd: bigint
   minTickets: number
@@ -43,6 +47,8 @@ export async function readRound(client: PublicClient, shoal: Address, id: bigint
     creator: r.creator,
     quote: r.quote === zeroAddress ? null : r.quote,
     maxPerWallet: r.maxPerWallet,
+    minWallets: r.minWallets,
+    wallets: r.wallets,
     commitEnd: r.commitEnd,
     executeEnd: r.executeEnd,
     minTickets: r.minTickets,

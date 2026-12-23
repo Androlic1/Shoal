@@ -34,14 +34,12 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     error SealedUntilTheOpeningRound(uint64 sealedUntil);
 
     struct Params {
-        address shoal; // the Shoal contract whose round opens the launch
-        address opener; // who may open that round
+        address opener; // who may open the round on Shoal
         uint64 sealedFor; // seconds from creation after which the token opens anyway
     }
 
     address public boundToken;
     address public fourCore;
-    address public shoal;
     address public opener;
     uint64 public sealedUntil;
 
@@ -49,8 +47,16 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     bytes private _initParams;
     string private _moduleVersion;
 
+    /// The Shoal contract whose rounds open launches. It is fixed in the
+    /// module's code and is the same for every copy, so a creator cannot
+    /// point a launch at a look-alike that lets a chosen wallet in first: a
+    /// token that carries this module is sealed by this Shoal and no other.
+    address public immutable shoal;
+
     /// The implementation itself is never a module; only its copies are.
-    constructor() {
+    constructor(address shoal_) {
+        require(shoal_.code.length != 0, "SealedOpening: shoal is not a contract");
+        shoal = shoal_;
         _initialized = true;
     }
 
@@ -62,13 +68,11 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
         _initialized = true;
         require(token != address(0) && fourCore_ != address(0), "SealedOpening: zero address");
         Params memory p = abi.decode(params, (Params));
-        require(p.shoal.code.length != 0, "SealedOpening: shoal is not a contract");
         require(p.opener != address(0), "SealedOpening: zero opener");
         require(p.sealedFor != 0 && p.sealedFor <= MAX_SEALED_TIME, "SealedOpening: bad sealed time");
 
         boundToken = token;
         fourCore = fourCore_;
-        shoal = p.shoal;
         opener = p.opener;
         sealedUntil = uint64(block.timestamp) + p.sealedFor;
         _initParams = params;
@@ -96,7 +100,11 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
         require(fourCore != address(0), "SealedOpening: not initialized");
         require(ctx.token == boundToken, "SealedOpening: wrong token");
 
-        if (ctx.isBuy && isSealed(ctx.totalRaised, ctx.timestamp) && !_isOpeningRound(ctx.trader)) {
+        // While the launch is sealed the only trade let through is the
+        // opening round's buy. Sells are refused too: nothing has been sold
+        // yet, so a sell could only come from tokens that reached a wallet
+        // some other way, ahead of the round.
+        if (isSealed(ctx.totalRaised, ctx.timestamp) && !(ctx.isBuy && _isOpeningRound(ctx.trader))) {
             return OpenFourTypes.TradeResult({
                 allowed: false,
                 minAmount: 0,
@@ -115,7 +123,9 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     }
 
     /// The buyer is Shoal, in the middle of the buy of a round for this token
-    /// that the opener created.
+    /// that the opener created. If Shoal cannot be read, this call fails and
+    /// the trade with it: an unreadable answer never opens the launch. The
+    /// seal still ends by time, because this is not asked once it has.
     function _isOpeningRound(address trader) private view returns (bool) {
         if (trader != shoal) return false;
         uint256 id = IShoalRounds(shoal).buying();
@@ -125,19 +135,8 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     }
 
     function moduleEncodeSchema() external pure override returns (ModuleEncodeSchema memory) {
-        ParamDescriptor[] memory p = new ParamDescriptor[](3);
+        ParamDescriptor[] memory p = new ParamDescriptor[](2);
         p[0] = ParamDescriptor({
-            name: "shoal",
-            abiType: "address",
-            decimals: 0,
-            optional: false,
-            title: "Shoal contract",
-            defaultValue: "",
-            hint: "The Shoal contract whose round makes the first buy.",
-            minValue: "",
-            maxValue: ""
-        });
-        p[1] = ParamDescriptor({
             name: "opener",
             abiType: "address",
             decimals: 0,
@@ -148,7 +147,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
             minValue: "",
             maxValue: ""
         });
-        p[2] = ParamDescriptor({
+        p[1] = ParamDescriptor({
             name: "sealedFor",
             abiType: "uint64",
             decimals: 0,
@@ -159,7 +158,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
             minValue: "1",
             maxValue: "1209600"
         });
-        return ModuleEncodeSchema("trade", 1, p);
+        return ModuleEncodeSchema("trade", 2, p);
     }
 
     function getInitParams() external view override returns (bytes memory) {

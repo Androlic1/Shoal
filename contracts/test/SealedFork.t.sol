@@ -127,7 +127,11 @@ contract SealedForkTest is Test {
         p.createEnabled = true;
         vm.startPrank(registry.owner());
         registry.upsertModule(
-            KEY, address(new SealedOpening()), 3, ModuleMeta(KEY, "1.0.0", "SealedOpening", "", address(this), 0), true
+            KEY,
+            address(new SealedOpening(address(shoal))),
+            3,
+            ModuleMeta(KEY, "1.0.0", "SealedOpening", "", address(this), 0),
+            true
         );
         registry.upsertPreset(p);
         vm.stopPrank();
@@ -144,7 +148,7 @@ contract SealedForkTest is Test {
         init.saleAmount = saleAmount;
         init.raiseAmount = raiseAmount;
         init.quoteAsset = IOpenFourCore(address(core)).wrappedNative();
-        init.tradeParams = abi.encode(SealedOpening.Params(address(shoal), opener, 1 days));
+        init.tradeParams = abi.encode(SealedOpening.Params(opener, 1 days));
         bytes memory args =
             abi.encode(CreateArgs(block.timestamp, PRESET, block.timestamp + 1 hours, 0, 0, false, address(0), init));
         bytes32 digest = keccak256(abi.encodePacked("createOpenFourToken", block.chainid, opener, keccak256(args)));
@@ -162,7 +166,7 @@ contract SealedForkTest is Test {
     function _round(address who, uint256 tickets) internal returns (uint256 id) {
         vm.startPrank(who);
         id = shoal.createRound(
-            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0
+            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0
         );
         uint256[] memory c = new uint256[](tickets);
         for (uint256 i; i < tickets; ++i) {
@@ -319,7 +323,7 @@ contract QuotedForkTest is Test {
 
         uint256 n = 4;
         uint256 id = shoal.createRound(
-            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0
+            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0
         );
         assertEq(shoal.roundOf(id).quote, USDT);
         _tickets(id, n);
@@ -353,6 +357,7 @@ contract QuotedForkTest is Test {
             100,
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
+            0,
             0
         );
         _tickets(id, 3);

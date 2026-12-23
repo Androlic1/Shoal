@@ -139,7 +139,7 @@ if (!shoal) {
 
 // --- the module and its preset
 const a = artifact('SealedOpening')
-const implementation = (await mined(await opener.deployContract({ abi: a.abi, bytecode: a.bytecode.object as Hex, account: opener.account, chain } as never)))
+const implementation = (await mined(await opener.deployContract({ abi: a.abi, bytecode: a.bytecode.object as Hex, args: [shoal], account: opener.account, chain } as never)))
   .contractAddress as Address
 const TAG = 'module.trade.shoal_sealed_opening'
 const moduleKey = keccak256(toBytes(TAG))
@@ -154,7 +154,7 @@ await mined(
       3,
       {
         moduleId: moduleKey,
-        version: '1.0.0',
+        version: '2.0.0',
         name: 'SealedOpening',
         description: 'The first buy of the launch is a Shoal round; nobody buys before it.',
         author: me,
@@ -168,7 +168,7 @@ const ids = await publicClient.readContract({ address: REGISTRY, abi: registryAb
 const baseId = process.env.BASE_PRESET ? BigInt(process.env.BASE_PRESET) : ids[0]
 if (baseId === undefined) throw new Error('The Registry has no preset to start from.')
 const base = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPreset', args: [baseId] })
-const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v1'))) % 10n ** 12n
+const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v2'))) % 10n ** 12n
 await mined(
   await opener.writeContract({
     address: REGISTRY,
@@ -180,7 +180,7 @@ await mined(
         id: presetId,
         name: 'Shoal sealed opening',
         description: 'A bonding-curve launch that stays shut until a Shoal round has made the first buy.',
-        version: '1.0.0',
+        version: '2.0.0',
         active: true,
         createEnabled: true,
         tradeModuleId: moduleKey,
@@ -193,7 +193,7 @@ console.log(`module ${implementation}\npreset ${presetId} (from ${base.name}, ${
 
 // --- a token made with the preset
 const SEALED_FOR = 3600n
-const tradeParams = encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'address' }, { type: 'uint64' }] }], [[shoal, me, SEALED_FOR]])
+const tradeParams = encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'uint64' }] }], [[me, SEALED_FOR]])
 const wbnb = await publicClient.readContract({ address: core, abi: coreAbi, functionName: 'wrappedNative' })
 // OpenFour's Core takes a creation signed by its signer, which on a developer-owned set is the deployer.
 const token = await launchToken(publicClient, opener, opener, core, {

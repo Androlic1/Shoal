@@ -2,6 +2,7 @@
 // scripts/local.ts has set up (round 1 is bought; demo wallet 1 holds tickets).
 //   RPC=http://127.0.0.1:8547 npx tsx scripts/relayer-test.ts
 import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { createPublicClient, erc20Abi, http, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { startRelayer } from '../relayer/server.js'
@@ -100,6 +101,65 @@ try {
   const both = await Promise.all([post(JSON.stringify(r2)), post(JSON.stringify(r2))])
   const codes = both.map((r) => r.status).sort()
   check('The same request twice at once is sent once', codes[0] === 200 && codes[1] === 400, codes.join(','))
+
+  // ---- the round's buy, made by a relayer through a private endpoint
+  {
+    // Stands in for a private transaction endpoint: notes what it is handed and passes it to the chain.
+    const handed: string[] = []
+    const endpoint = createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on('data', (c: Buffer) => chunks.push(c))
+      req.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        handed.push((JSON.parse(text) as { method: string }).method)
+        void fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: text })
+          .then((r) => r.text())
+          .then((t) => res.writeHead(200, { 'content-type': 'application/json' }).end(t))
+      })
+    })
+    await new Promise<void>((ok) => endpoint.listen(8797, ok))
+    const plain = await startRelayer(
+      {
+        rpcUrl: RPC,
+        shoal: net.shoal,
+        registry: net.registry,
+        key: net.demo.relayerKey,
+        feeBps: 100,
+        gift: GIFT,
+        origin: '*',
+        perMinute: 30,
+        runBuys: true,
+        privateRpcUrl: 'http://127.0.0.1:8797',
+      },
+      8796,
+    )
+    try {
+      const runner = new sdk.RelayerClient('http://127.0.0.1:8796')
+      const told = await runner.info()
+      check('A relayer says whether it makes buys, and privately', told.runsBuys === true && told.privateBuys === true && got.runsBuys === false)
+      check('A relayer that does not make buys has no such door', (await fetch(`${base}/run`, { method: 'POST', body: '{"round":"3"}' })).status === 404)
+      const refused = await runner.run(1n).then(
+        () => null,
+        (e: Error) => e.message,
+      )
+      check('A round that is not waiting for its buy is refused', refused !== null && /not waiting/.test(refused), refused ?? 'accepted')
+      check('Round 3 is waiting for its buy', (await sdk.readRound(publicClient, net.shoal, 3n)).state === 'Ready')
+      const hash = await runner.run(3n)
+      const after = await sdk.readRound(publicClient, net.shoal, 3n)
+      check('The relayer makes the buy', after.state === 'Bought' && after.tokensPerTicket > 0n, hash)
+      const tx = await publicClient.getTransaction({ hash })
+      check('The buy was sent by the relayer', tx.from.toLowerCase() === told.relayer.toLowerCase())
+      check('It was handed to the private endpoint, once, and nothing else was', handed.length === 1 && handed[0] === 'eth_sendRawTransaction', handed.join(','))
+      const twice = await runner.run(3n).then(
+        () => null,
+        (e: Error) => e.message,
+      )
+      check('The same buy cannot be asked for twice', twice !== null, twice ?? 'accepted')
+    } finally {
+      plain.server.close()
+      endpoint.close()
+    }
+  }
 
   let limited = 0
   for (let i = 0; i < 40; i++) if ((await post('{}')).status === 429) limited++

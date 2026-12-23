@@ -82,6 +82,8 @@ export function DemoPage() {
         maxTickets: 50,
         commitEnd,
         executeEnd: commitEnd + 3600n,
+        // The buy is made only if all three wallets took part.
+        minWallets: 3,
       })
       const id = made.id
       add(0, made.hash)

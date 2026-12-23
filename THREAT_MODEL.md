@@ -45,7 +45,7 @@ A relayer pays gas for strangers. The attacks are requests that cost it more tha
 
 ### A trader who sees the round coming
 
-- **Buys before the round's buy and sells after it.** The buy is one public transaction, and the round's size is public before it. The price limit is the least every ticket accepts; past it the buy is not made and tickets are paid back in full. Inside the limit a sandwich is possible. A launch made with the SealedOpening module has no one in front: OpenFour refuses every buy before the opening round's.
+- **Buys before the round's buy and sells after it.** The buy is one public transaction, and the round's size is public before it. The price limit is the least every ticket accepts; past it the buy is not made and tickets are paid back in full. Inside the limit a sandwich is possible. A launch made with the SealedOpening module has no one in front: OpenFour refuses every buy before the opening round's. A relayer can also make the buy and hand it only to a private transaction endpoint, so that it is first seen inside its block; then there is nothing to step in front of, at the price of trusting that endpoint not to leak.
 - **Chooses the moment of the buy.** Anyone can make the buy, inside a window the round fixed. The limit holds whoever does.
 - **Makes the buy fail on purpose** by pushing the price past the limit for the whole window. Costs the attacker the price move for as long as it lasts; tickets are paid back in full.
 
@@ -58,6 +58,8 @@ A relayer pays gas for strangers. The attacks are requests that cost it more tha
 - **Sets terms that hurt buyers.** Terms are fixed and public before anyone pays. The site shows the price limit against OpenFour's quote at that moment.
 - **Opens a round that cannot succeed.** Tickets are paid back in full.
 - **Takes most of a round under one wallet.** A round can set a per-wallet limit. It raises the cost, since each further wallet has to be funded and is seen buying, and it does not prove one person.
+- **Fills a round alone, under a few wallets, so that the one honest buyer has nobody to hide among.** A round can set the fewest different wallets that must take tickets, and the contract does not buy below it. Each wallet the attacker adds must be funded, is seen buying, and still holds only its own tickets: the attacker learns which claims are not theirs, so a round where an attacker holds all tickets but one hides nothing for that one. The floor makes this cost wallets and coin; it cannot make it impossible.
+- **Launches a token that looks sealed and is not.** A creator could write a module of their own that lets a chosen wallet in first. SealedOpening cannot be pointed at another contract: the Shoal it obeys is fixed in its code, so a token whose trade module is the registered SealedOpening is sealed by this Shoal. The site says "sealed" only for that module.
 
 ### A hostile token, or a hostile asset it is priced in
 
@@ -79,7 +81,7 @@ Which ticket a claim used is hidden by a hash and by the zero-knowledge property
 
 A claim hides among the tickets of its round, and no better than that.
 
-- **A small or lopsided round.** If one wallet took nine of ten tickets, nine of ten claims are that wallet's. With `n` tickets of which a wallet took `k`, a claim is that wallet's with chance `k/n` before anything else is known. Every round page shows the two numbers.
+- **A small or lopsided round.** If one wallet took nine of ten tickets, nine of ten claims are that wallet's. With `n` tickets of which a wallet took `k`, a claim is that wallet's with chance `k/n` before anything else is known. Every round page shows the two numbers. The opener can set both a cap per wallet and a least number of wallets, and the contract keeps to them.
 - **Timing.** A claim minutes after a purchase, or the first claim after the buy, stands out.
 - **What the new address does next.** Tokens sent to the paying wallet, or coin received from it, restore the link. Several tickets claimed to one address are seen to belong together.
 - **Sending the claim from the paying wallet.** The sender is public. The site warns before it.
