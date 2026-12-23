@@ -17,4 +17,5 @@ fi
 step 'contract against live OpenFour'; forge test --match-contract ForkTest | tail -1
 step 'end to end';        scripts/e2e.sh | tail -1
 step 'relayer service';   scripts/relayer-test.sh | tail -1
+step 'observer against a crowd'; scripts/observer-test.sh | tail -1
 step 'site in a browser'; scripts/ui-test.sh | tail -1

@@ -81,6 +81,7 @@ try {
   await go('/round/1')
   await page.getByTestId('spend-panel').waitFor()
   await page.getByTestId('ticket-status').waitFor()
+  check('A bought round says how many wallets were in it', /wallets? took this round's \d+ tickets/.test(await page.getByTestId('wallet-count').innerText()))
   check('Demo wallet 1 holds three unclaimed tickets in round 1', /3 ticket.*3 still/s.test(await page.getByTestId('ticket-status').innerText()))
   check('Claiming is blocked until a destination is set', await page.getByTestId('spend').isDisabled())
   await page.getByTestId('make-fresh').click()
@@ -134,6 +135,14 @@ try {
   // ---- the audit, in the browser
   await page.getByTestId('audit').click()
   await page.getByTestId('audit-result').waitFor()
+  await page.getByTestId('observe').click()
+  await page.getByTestId('observe-result').waitFor({ timeout: 120_000 })
+  const observed = await page.getByTestId('observe-result').innerText()
+  check(
+    'The observer ties the directly sent claim to its wallet, and not the relayed ones',
+    /^1 of \d+ receiving address(es)? is tied/.test(observed) && observed.includes('the paying wallet sent the claim itself'),
+    observed.slice(0, 90),
+  )
   check('The round passes its checks in the browser', (await page.getByTestId('audit-result').innerText()).startsWith('All '))
   await shot('round-audit')
 

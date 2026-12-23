@@ -1,0 +1,332 @@
+{
+  "round": {
+    "id": "1",
+    "token": "0xBAa810E59a711160cDfE55656efD007CBcCADf6b",
+    "core": "0xebe7b6C1089D9F72aD07f34E36d898e44E5e27f3",
+    "creator": "0xfa33715ea23173E305734c930fF8302083d35B1c",
+    "runner": null,
+    "quote": null,
+    "maxPerWallet": 3,
+    "minWallets": 20,
+    "wallets": 30,
+    "commitEnd": "1798061470",
+    "executeEnd": "1798065070",
+    "minTickets": 2,
+    "maxTickets": 200,
+    "tickets": 60,
+    "spent": 18,
+    "bought": true,
+    "ticketSize": "1000000000000000",
+    "minTokensPerTicket": "1",
+    "tokensPerTicket": "173495156293872921291351",
+    "backPerTicket": "143956245",
+    "state": "Bought"
+  },
+  "payers": [
+    {
+      "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x94824bd0Bd7cFfFed4a2AB2Ae950c758C063Ba1D",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x0Cb11D3b5f1BC34542B4202D4a8Ae000E4b9560b",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x3A7EdecDd6189f4E4A2731d5766c96Be098C4B04",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x5817a6dFa0407A9a6722874d972df5e7CAa16395",
+      "tickets": 3
+    },
+    {
+      "wallet": "0xE617CdD42FA156edfe80b48823b7611d80d9495f",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x9C1f2c9B525991D414fC542005c0442a9bE8A16D",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x0a4fd42649850DcA9AB1e6FD0021842Cba0826E9",
+      "tickets": 3
+    },
+    {
+      "wallet": "0xbA95D62C7A340E05ab8e210E95010222B43B27D4",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x0917BF7113099C6245669B22eEA6CA8A828d7772",
+      "tickets": 3
+    },
+    {
+      "wallet": "0x37E5472EA3EeAb044A85ea94e3D8086229bFFc6c",
+      "tickets": 2
+    },
+    {
+      "wallet": "0xaB56dCE56D84296eca66E7D0Df7B316a92288c4e",
+      "tickets": 2
+    },
+    {
+      "wallet": "0x37806e26202c879Fa76d2bbb9AaCb6b3cc9b4292",
+      "tickets": 2
+    },
+    {
+      "wallet": "0xA212d8399E02F13d0040e395899c04b12749B440",
+      "tickets": 2
+    },
+    {
+      "wallet": "0xb8BeAaB6bFfB8747A709d5a0F973b6478DEbf0d6",
+      "tickets": 2
+    },
+    {
+      "wallet": "0x0F4B255DbE6bb6428e17FEeacFDf116eA983A436",
+      "tickets": 2
+    },
+    {
+      "wallet": "0x8C4673303C0CDe965962aF8B0576175691ffc89f",
+      "tickets": 2
+    },
+    {
+      "wallet": "0x7518eBD75184B464896A406a74D12d48C5691F37",
+      "tickets": 2
+    },
+    {
+      "wallet": "0xd078B19D4C556483780B0aD9f62F8623c2d7e859",
+      "tickets": 2
+    },
+    {
+      "wallet": "0x2FC075510Ed5f44431347ca1f43f89AFd007a380",
+      "tickets": 2
+    },
+    {
+      "wallet": "0x82E256e816A0809fCaA5A9E4e103037f07dc1b38",
+      "tickets": 1
+    },
+    {
+      "wallet": "0xed8Ac95DFb40A39f9718AEA0bd80BEA6a298D8B0",
+      "tickets": 1
+    },
+    {
+      "wallet": "0xa46a34589e671FFf45c7C8B77F94fdF8049DA594",
+      "tickets": 1
+    },
+    {
+      "wallet": "0x7F867e4AFBBbf2C34f08dAF43Ee28e0A158A8DE4",
+      "tickets": 1
+    },
+    {
+      "wallet": "0x0CA8f7Da5FAF02d7Dbe2Fa047C3F6316EfDbF56C",
+      "tickets": 1
+    },
+    {
+      "wallet": "0x33a9cbcE7ca5f023B1b2Cbe1106196AcbD28a804",
+      "tickets": 1
+    },
+    {
+      "wallet": "0x9D2634f764A97C4cAc0973D4Af29b5d5AC72C6Dc",
+      "tickets": 1
+    },
+    {
+      "wallet": "0xfA5E8347Ce9FA252B7d4cBF1C21fdA4c2E0e0369",
+      "tickets": 1
+    },
+    {
+      "wallet": "0x6f2f853a191987ac5563fbB37638621cbe961f35",
+      "tickets": 1
+    },
+    {
+      "wallet": "0x011435A0Feb0F3CA769D493e7710Efd81E2ADe59",
+      "tickets": 1
+    }
+  ],
+  "receivers": [
+    {
+      "address": "0x0973382bac3FEb77c711D43A2B7afD90B3B2ec73",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "first-payout"
+        }
+      ],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x340F83e41D52E6518604A59D841F29b6DC568E71",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x61201Bf6a0134F5480C9b12630AB4143f3E28188",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x7248990D381484AbDFf80992B4f404d08125b86B",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x3089d0E2651625fD2C895D268CC4f8B61A132852",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x8C3B39B6A567753c5E425106C51099BEBc139E84",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0xdeB87a841A16caAb23D78750162dfd6d4fA3fbC5",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x0d47F796A364318230D65F0ea9c7d14348f9Bfa2",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0xbE576B6E1a961971390Cc6f4ec65f10a660F7ACc",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x10B53F7Ae6287c723e0376ef64C20808b0Fc1063",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0x49A2c492d82dc852427F0786fD6D43D599CD11F7",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0xef0E9852Fab76Daa5B565010326B73ed232ca679",
+      "tickets": 1,
+      "linkedTo": null,
+      "clues": [],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.05263157894736842
+      }
+    },
+    {
+      "address": "0xf882c080cDa1F8E5FBb88D2B469E8335b08DD680",
+      "tickets": 1,
+      "linkedTo": "0x0CA8f7Da5FAF02d7Dbe2Fa047C3F6316EfDbF56C",
+      "clues": [
+        {
+          "kind": "sent-by-a-payer",
+          "wallet": "0x0CA8f7Da5FAF02d7Dbe2Fa047C3F6316EfDbF56C"
+        }
+      ],
+      "guess": null
+    },
+    {
+      "address": "0xb8BeAaB6bFfB8747A709d5a0F973b6478DEbf0d6",
+      "tickets": 1,
+      "linkedTo": "0xb8BeAaB6bFfB8747A709d5a0F973b6478DEbf0d6",
+      "clues": [
+        {
+          "kind": "paid-to-a-payer",
+          "wallet": "0xb8BeAaB6bFfB8747A709d5a0F973b6478DEbf0d6"
+        }
+      ],
+      "guess": null
+    },
+    {
+      "address": "0x201b65863Db292010c9c7ef9897983C9e6525ce7",
+      "tickets": 1,
+      "linkedTo": "0x5817a6dFa0407A9a6722874d972df5e7CAa16395",
+      "clues": [
+        {
+          "kind": "token-moved",
+          "wallet": "0x5817a6dFa0407A9a6722874d972df5e7CAa16395",
+          "tx": "0xd804144ea6c5ed9e9ce9979aafd70e7a642e86d188c174205b74a6591fbc379f"
+        }
+      ],
+      "guess": null
+    },
+    {
+      "address": "0x85543467c878651649F54819B54502Bc1EdA8574",
+      "tickets": 3,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "several-tickets",
+          "tickets": 3,
+          "walletsThatFit": 9
+        }
+      ],
+      "guess": {
+        "wallet": "0x059eeC0Ec0EaBB96977725399fEB4d02b89F442b",
+        "chance": 0.1111111111111111
+      }
+    }
+  ],
+  "paidOut": 18,
+  "linked": 3,
+  "bestGuess": 0.1111111111111111,
+  "notChecked": [
+    "Coin sent to a receiving address inside another contract call: that needs a tracing node. A plain transfer of coin from a paying wallet would show in an explorer."
+  ]
+}

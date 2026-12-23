@@ -23,6 +23,8 @@
     "dollar-round": "tsx scripts/dollar-round.ts",
     "runner-round": "tsx scripts/runner-round.ts",
     "presets": "scripts/presets.sh",
+    "observer": "tsx scripts/observer.ts",
+    "test:observer": "scripts/observer-test.sh",
     "measure": "tsx scripts/measure.ts"
   },
   "license": "MIT",

@@ -356,5 +356,19 @@ for (const rid of [1n, 2n]) {
   for (const c of checks) check(`Audit of round ${rid}: ${c.name}`, c.ok, c.detail)
 }
 
+// What a holder's page reads to learn which tickets are paid out: the round's public events, not one question per ticket.
+for (const rid of [1n, 2n]) {
+  const r = await sdk.readRound(publicClient, shoal, rid)
+  const paid = await sdk.readPayouts(publicClient, shoal, r)
+  const same = await Promise.all(
+    [...paid].map(async ([n, to]) => (await publicClient.readContract({ address: shoal, abi: sdk.shoalAbi, functionName: 'paidTo', args: [rid, n] })) === to),
+  )
+  check(
+    `Round ${rid}: its events name every paid-out ticket and where it went`,
+    paid.size === r.spent && (rid !== 1n || r.spent > 0) && same.every(Boolean),
+    `${paid.size} of ${r.spent}`,
+  )
+}
+
 console.log(failures === 0 ? '\nall checks passed' : `\n${failures} check(s) FAILED`)
 process.exit(failures === 0 ? 0 : 1)

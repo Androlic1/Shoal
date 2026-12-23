@@ -1,4 +1,4 @@
-import { erc20Abi, zeroAddress, type Address, type PublicClient } from 'viem'
+import { erc20Abi, zeroAddress, type Address, type Hash, type PublicClient } from 'viem'
 import { shoalAbi } from './abi.js'
 import { STATES, type StateName } from './constants.js'
 
@@ -114,8 +114,83 @@ export async function readToken(client: PublicClient, token: Address): Promise<T
   return info
 }
 
+/// Asks the node about one ticket's mark. The question itself tells the node
+/// which ticket the asker cares about, so a holder's own page must not use it
+/// for its own tickets: see readPayouts.
 export async function isSpent(client: PublicClient, shoal: Address, id: bigint, nullifier: bigint): Promise<boolean> {
   return client.readContract({ address: shoal, abi: shoalAbi, functionName: 'nullifierUsed', args: [id, nullifier] })
+}
+
+export class HistoryUnavailable extends Error {}
+
+const payoutEvents = shoalAbi.filter((x) => x.type === 'event' && (x.name === 'Claimed' || x.name === 'Refunded'))
+export type Payout = { nullifier: bigint; to: Address; relayer: Address; block: bigint; tx: Hash; kind: 'claim' | 'refund' }
+const payoutCache = new Map<string, Payout[]>()
+
+/// Every ticket of a round that has been paid out, by its mark, with where the
+/// payout went: read from the round's public events, so the request is the
+/// same whoever makes it and says nothing about which tickets are the
+/// reader's. `spent` is the round's own count of paid-out tickets; the search
+/// goes back from the newest block and stops when it has found that many.
+/// Throws HistoryUnavailable if the node will not serve the events.
+export async function readPayouts(client: PublicClient, shoal: Address, round: Pick<Round, 'id' | 'spent' | 'commitEnd'>, chunk = 5000n): Promise<Map<bigint, Address>> {
+  return new Map((await readPayoutEvents(client, shoal, round, chunk)).map((p) => [p.nullifier, p.to]))
+}
+
+/// The same, with each payout's relayer, block and transaction.
+export async function readPayoutEvents(client: PublicClient, shoal: Address, round: Pick<Round, 'id' | 'spent' | 'commitEnd'>, chunk = 5000n): Promise<Payout[]> {
+  const found = new Map<bigint, Payout>()
+  if (round.spent === 0) return []
+  const key = `${shoal.toLowerCase()}:${round.id}:${round.spent}`
+  const hit = payoutCache.get(key)
+  if (hit) return hit
+  try {
+    const latest = await client.getBlock()
+    // Nothing is paid out before the sale closes: no need to look further back than that, with room for uneven block times.
+    const span = 20_000n
+    const older = latest.number > span ? await client.getBlock({ blockNumber: latest.number - span }) : null
+    const perBlockMs = older ? Number(((latest.timestamp - older.timestamp) * 1000n) / span) || 1 : 1000
+    const age = latest.timestamp > round.commitEnd ? latest.timestamp - round.commitEnd : 0n
+    const back = (age * 1000n * 13n) / (BigInt(perBlockMs) * 10n) + 2n * chunk
+    const floor = latest.number > back ? latest.number - back : 0n
+    let to = latest.number
+    while (found.size < round.spent && to >= floor) {
+      // The newest blocks first and alone: most payouts are recent, and a node serves those most readily.
+      const first = to === latest.number
+      const size = first ? (chunk < 500n ? chunk : 500n) : chunk
+      const ranges: [bigint, bigint][] = []
+      for (let k = 0; k < (first ? 1 : 6) && to >= floor; k++) {
+        const from = to >= size ? to - size + 1n : 0n
+        ranges.push([from, to])
+        if (from === 0n) {
+          to = -1n
+          break
+        }
+        to = from - 1n
+      }
+      const pages = await Promise.all(ranges.map(([fromBlock, toBlock]) => client.getContractEvents({ address: shoal, abi: payoutEvents, fromBlock, toBlock })))
+      for (const log of pages.flat()) {
+        const l = log as unknown as { eventName: string; blockNumber: bigint; transactionHash: Hash; args: { id?: bigint; nullifier?: bigint; to?: Address; relayer?: Address } }
+        const a = l.args
+        if (a.id === round.id && a.nullifier !== undefined && a.to)
+          found.set(a.nullifier, {
+            nullifier: a.nullifier,
+            to: a.to,
+            relayer: a.relayer ?? zeroAddress,
+            block: l.blockNumber,
+            tx: l.transactionHash,
+            kind: l.eventName === 'Refunded' ? 'refund' : 'claim',
+          })
+      }
+      if (to < 0n) break
+    }
+  } catch (e) {
+    throw new HistoryUnavailable(`The node did not serve this round's events: ${(e as Error).message.split('\n')[0]}`)
+  }
+  if (found.size < round.spent) throw new HistoryUnavailable("The node's events do not reach back to all of this round's payouts.")
+  const all = [...found.values()]
+  payoutCache.set(key, all)
+  return all
 }
 
 /// The largest fee a relayer may take from one spend of this round.

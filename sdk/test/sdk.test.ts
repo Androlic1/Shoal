@@ -116,6 +116,39 @@ describe('proofs', () => {
     expect(sdk.proofFromJson(JSON.parse(JSON.stringify(sdk.proofToJson(p))))).toEqual(p)
   }, 60_000)
 
+  // The privacy claim as a test: the same request made with two different tickets, of two different wallets,
+  // leaves the same public record but for the mark and the proof itself, and neither of those is among,
+  // or computed from, anything the round has published.
+  it('shows the same public record whichever ticket makes the claim', async () => {
+    const theirs = sdk.findTickets(other, 1n, tickets)
+    const req = { chainId: 56, shoal: SHOAL, round: 1n, action: sdk.ACTION_CLAIM, to: TO, relayer: RELAYER, fee: 3n, gift: 2n } as const
+    const [a, b] = await Promise.all([sdk.proveSpend(mine[0]!.identity, tickets, req, ARTIFACTS), sdk.proveSpend(theirs[1]!.identity, tickets, req, ARTIFACTS)])
+    expect(await sdk.verifyOffchain(a)).toBe(true)
+    expect(await sdk.verifyOffchain(b)).toBe(true)
+    // What a watcher gets besides the mark and the proof points is identical.
+    const open = (p: sdk.Proof) => ({ depth: p.merkleTreeDepth, root: p.merkleTreeRoot, message: p.message, scope: p.scope })
+    expect(open(a)).toEqual(open(b))
+    expect(a.nullifier).not.toBe(b.nullifier)
+    // Neither mark is one of the round's published tickets, and the request for a relay names no ticket.
+    expect(tickets).not.toContain(a.nullifier)
+    expect(tickets).not.toContain(b.nullifier)
+    const wire = (p: sdk.Proof) => JSON.stringify(sdk.relayRequest(56, SHOAL, 1n, 'claim', TO, RELAYER, { fee: 3n, gift: 2n }, p))
+    for (const t of tickets) {
+      expect(wire(a)).not.toContain(t.toString())
+      expect(wire(b)).not.toContain(t.toString())
+    }
+    // Take the proofs' own fields away and the two requests are the same text.
+    const bare = (p: sdk.Proof) => {
+      const r = sdk.relayRequest(56, SHOAL, 1n, 'claim', TO, RELAYER, { fee: 3n, gift: 2n }, p)
+      return JSON.stringify({ ...r, proof: { ...r.proof, nullifier: '', points: [] } })
+    }
+    expect(bare(a)).toBe(bare(b))
+    // The same ticket proving twice gives different proof points and the same mark: the points carry no fingerprint of the ticket.
+    const again = await sdk.proveSpend(mine[0]!.identity, tickets, req, ARTIFACTS)
+    expect(again.nullifier).toBe(a.nullifier)
+    expect(again.points).not.toEqual(a.points)
+  }, 120_000)
+
   it('gives two tickets of one wallet unrelated nullifiers', () => {
     expect(sdk.spendNullifier(mine[0]!.identity, 56, SHOAL, 1n)).not.toBe(sdk.spendNullifier(mine[1]!.identity, 56, SHOAL, 1n))
   })

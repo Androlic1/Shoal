@@ -8,7 +8,8 @@ import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../.
 import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
 import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
 import { relayRequest, type Held, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
-import { isSpent } from '../../../sdk/src/round'
+import { readPayouts } from '../../../sdk/src/round'
+import { observe, type Observation } from '../../../sdk/src/observer'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
 import { ARTIFACTS, network } from '../config'
@@ -123,6 +124,12 @@ export function RoundPage({ id }: { id: bigint }) {
           </b>
           . Otherwise every ticket is paid back in full. Token <Addr address={round.token} />.
         </p>
+        {(state === 'Bought' || state === 'Failed') && round.wallets > 0 && (
+          <p className="small muted" data-testid="wallet-count">
+            {round.wallets} wallet{round.wallets === 1 ? '' : 's'} took this round's {round.tickets} ticket{round.tickets === 1 ? '' : 's'}
+            {round.minWallets > 0 ? `; it would not have bought with fewer than ${round.minWallets} wallets.` : '.'}
+          </p>
+        )}
         {round.runner && (
           <p className="small muted" data-testid="runner-line">
             The buy: for the first five minutes after the sale closes only this round's runner, <Addr address={round.runner} />, may make it; after that, anyone.
@@ -199,13 +206,32 @@ function useMine(round: RoundView, tickets: bigint[], session: Session | null) {
   const mine = useMemo<OwnedTicket[]>(() => (vault ? findTickets(vault, round.id, tickets) : []), [vault, round.id, tickets])
   const settled = round.state === 'Bought' || round.state === 'Failed'
   const key = mine.map((t) => t.index).join(',')
+  // Which of them are paid out is worked out here, from the round's public events. Asking the node
+  // about each ticket's mark would show it which marks belong to this wallet, before they are ever used.
+  const [unknown, setUnknown] = useState(false)
+  const remembered = `shoal.spent.${network.chainId}.${network.shoal.toLowerCase()}.${(address ?? '').toLowerCase()}.${round.id}`
   useEffect(() => {
     if (!settled || mine.length === 0) return
     let live = true
-    void Promise.all(mine.map((t) => isSpent(publicClient, network.shoal, round.id, spendNullifier(t.identity, network.chainId, network.shoal, round.id)))).then((flags) => {
-      if (!live) return
-      setSpent(Object.fromEntries(mine.map((t, i) => [t.index, flags[i] ?? false])))
-    })
+    void readPayouts(publicClient, network.shoal, round).then(
+      (paid) => {
+        if (!live) return
+        setUnknown(false)
+        setSpent(Object.fromEntries(mine.map((t) => [t.index, paid.has(spendNullifier(t.identity, network.chainId, network.shoal, round.id))])))
+      },
+      () => {
+        if (!live) return
+        // The node keeps no history: go by what this browser itself paid out.
+        let here: number[] = []
+        try {
+          here = JSON.parse(localStorage.getItem(remembered) ?? '[]') as number[]
+        } catch {
+          here = []
+        }
+        setUnknown(true)
+        setSpent((s) => ({ ...Object.fromEntries(here.map((i) => [i, true])), ...s }))
+      },
+    )
     return () => {
       live = false
     }
@@ -215,7 +241,20 @@ function useMine(round: RoundView, tickets: bigint[], session: Session | null) {
     if (!session) return null
     return obtainVault(session)
   }, [session])
-  return { vault, mine, spent, unlock, markSpent: (index: number) => setSpent((s) => ({ ...s, [index]: true })) }
+  const markSpent = useCallback(
+    (index: number) => {
+      setSpent((s) => ({ ...s, [index]: true }))
+      try {
+        const here = new Set(JSON.parse(localStorage.getItem(remembered) ?? '[]') as number[])
+        here.add(index)
+        localStorage.setItem(remembered, JSON.stringify([...here]))
+      } catch {
+        // Without storage the page still knows for as long as it is open.
+      }
+    },
+    [remembered],
+  )
+  return { vault, mine, spent, unknown, unlock, markSpent }
 }
 
 function UnlockTickets({ unlock }: { unlock: () => Promise<unknown> }) {
@@ -537,7 +576,7 @@ const DELAYS: [number, string][] = [
 function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tickets: bigint[]; action: 'claim' | 'refund'; reload: () => void }) {
   const { session } = useWallet()
   const toast = useToast()
-  const { vault, mine, spent, unlock, markSpent } = useMine(round, tickets, session)
+  const { vault, mine, spent, unknown, unlock, markSpent } = useMine(round, tickets, session)
   const relayer = useMemo(() => getRelayer(), [])
   const [info, setInfo] = useState<RelayInfo | null>(null)
   const [dest, setDest] = useState<Destination>(action === 'claim' ? 'fresh' : 'self')
@@ -748,6 +787,12 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
           <div className="note" data-testid="ticket-status">
             You hold <b>{mine.length}</b> ticket{mine.length === 1 ? '' : 's'} here; <b>{unspent.length}</b> still to {action === 'claim' ? 'claim' : 'be paid back'}.
           </div>
+          {unknown && round.spent > 0 && (
+            <p className="hint" data-testid="spent-unknown">
+              This network node does not serve the round's history, so the page cannot tell which of your tickets were paid out from another device. It does not ask the node about
+              your tickets one by one: that question would show the node which tickets are yours. A ticket that is already paid out is refused when you try it.
+            </p>
+          )}
 
           {unspent.length > 0 && (
             <>
@@ -1051,9 +1096,78 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
           </tbody>
         </table>
       </div>
+      {(state === 'Bought' || state === 'Failed') && round.spent > 0 && <ObserverView round={round} />}
       <p className="small muted">
         <a href="#/how">The full privacy model</a>, with what can still give you away.
       </p>
+    </div>
+  )
+}
+
+/// The attacker's side: what someone who only watches the chain can work out about this round, worked out here.
+function ObserverView({ round }: { round: RoundView }) {
+  const [busy, setBusy] = useState(false)
+  const [seen, setSeen] = useState<Observation | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const run = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      setSeen(await observe(publicClient, network.shoal, round.id))
+    } catch (e) {
+      setError(reason(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const pct = (x: number) => `${(x * 100).toFixed(1)}%`
+  const tied = seen?.receivers.filter((r) => r.linkedTo) ?? []
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <button type="button" className="btn small" onClick={() => void run()} disabled={busy} data-testid="observe">
+        <Busy busy={busy}>Try to join the two lists</Busy>
+      </button>
+      <p className="hint">
+        Plays the observer against this round, with public data only: who sent each claim, where it went, what the receiving addresses did with the token, how many tickets each
+        took.
+      </p>
+      {error && <p className="bad small">{error}</p>}
+      {seen && (
+        <div className="note" data-testid="observe-result">
+          <b>{seen.linked}</b> of <b>{seen.receivers.length}</b> receiving address{seen.receivers.length === 1 ? '' : 'es'} {seen.linked === 1 ? 'is' : 'are'} tied to a paying
+          wallet by the chain itself.
+          {seen.bestGuess !== null && (
+            <>
+              {' '}
+              For the rest, the best guess is right <b>{pct(seen.bestGuess)}</b> of the time; a blind guess among the {seen.payers.length} paying wallets would be right{' '}
+              {pct(1 / Math.max(1, seen.payers.length))}.
+            </>
+          )}
+          {tied.length > 0 && (
+            <ul className="small" style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+              {tied.map((r) => (
+                <li key={r.address}>
+                  <Addr address={r.address} /> is <Addr address={r.linkedTo!} />:{' '}
+                  {r.clues
+                    .filter((c) => c.kind === 'paid-to-a-payer' || c.kind === 'sent-by-a-payer' || c.kind === 'token-moved')
+                    .map((c) =>
+                      c.kind === 'paid-to-a-payer'
+                        ? 'paid to a wallet that bought tickets'
+                        : c.kind === 'sent-by-a-payer'
+                          ? 'the paying wallet sent the claim itself'
+                          : 'the token was later moved between the two',
+                    )
+                    .join('; ')}
+                  .
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="small muted" style={{ margin: '8px 0 0' }}>
+            Not looked at: coin sent to a receiving address from inside another contract call, and anything off the chain.
+          </p>
+        </div>
+      )}
     </div>
   )
 }

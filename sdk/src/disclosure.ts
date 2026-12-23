@@ -37,10 +37,20 @@ export type DisclosureResult = {
 
 /// Opens one spent ticket of the vault. Refuses a ticket that is not paid out
 /// yet: its secret would let the reader take the payout.
-export async function disclose(client: PublicClient, chainId: number, shoal: Address, vault: Pick<Vault, 'master'>, round: bigint, n: number, note = ''): Promise<Disclosure> {
+/// With `payouts` (see readPayouts) nothing is asked of the node about this one ticket.
+export async function disclose(
+  client: PublicClient,
+  chainId: number,
+  shoal: Address,
+  vault: Pick<Vault, 'master'>,
+  round: bigint,
+  n: number,
+  note = '',
+  payouts?: ReadonlyMap<bigint, Address>,
+): Promise<Disclosure> {
   const seed = ticketSeed(vault, round, n)
   const nullifier = spendNullifier(identityFromSeed(seed), chainId, shoal, round)
-  const paidTo = await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [round, nullifier] })
+  const paidTo = payouts ? (payouts.get(nullifier) ?? zeroAddress) : await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [round, nullifier] })
   if (paidTo === zeroAddress) throw new Error('This ticket is not paid out yet. Disclosing it would hand its payout to the reader.')
   return { kind: 'shoal-disclosure', version: 1, chainId, shoal, round: round.toString(), ticketSecret: seed, note: note.slice(0, 200) }
 }

@@ -4,7 +4,7 @@ import { shoalAbi } from '../../../sdk/src/abi'
 import { checkDisclosure, disclose, parseDisclosure, type Disclosure, type DisclosureResult } from '../../../sdk/src/disclosure'
 import { findTickets, type OwnedTicket } from '../../../sdk/src/keys'
 import { spendNullifier } from '../../../sdk/src/proof'
-import { readRound, readTickets } from '../../../sdk/src/round'
+import { readPayouts, readRound, readTickets } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, useToast } from '../components/ui'
 import { network } from '../config'
@@ -44,6 +44,7 @@ function Make() {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [mine, setMine] = useState<Mine[] | null>(null)
+  const [payouts, setPayouts] = useState<Map<bigint, Address> | null>(null)
   const [made, setMade] = useState<Disclosure | null>(null)
   const round = /^\d{1,12}$/.test(roundText) && BigInt(roundText) > 0n ? BigInt(roundText) : null
   const address = session?.address
@@ -63,17 +64,10 @@ function Make() {
       setBusy('Getting your ticket key…')
       const vault = await obtainVault(session)
       const owned = findTickets(vault, round, tickets)
-      const paid = await Promise.all(
-        owned.map((t) =>
-          publicClient.readContract({
-            address: network.shoal,
-            abi: shoalAbi,
-            functionName: 'paidTo',
-            args: [round, spendNullifier(t.identity, network.chainId, network.shoal, round)],
-          }),
-        ),
-      )
-      setMine(owned.map((t, i) => ({ ...t, paidTo: paid[i] === ZERO ? null : paid[i]! })))
+      // From the round's public events, the same request anyone would make: not one question per ticket.
+      const paid = await readPayouts(publicClient, network.shoal, r)
+      setPayouts(paid)
+      setMine(owned.map((t) => ({ ...t, paidTo: paid.get(spendNullifier(t.identity, network.chainId, network.shoal, round)) ?? null })))
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
     } finally {
@@ -86,7 +80,7 @@ function Make() {
     try {
       setBusy('Opening the ticket…')
       const vault = await obtainVault(session)
-      setMade(await disclose(publicClient, network.chainId, network.shoal, vault, round, t.n, note.trim()))
+      setMade(await disclose(publicClient, network.chainId, network.shoal, vault, round, t.n, note.trim(), payouts ?? undefined))
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
     } finally {
