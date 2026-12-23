@@ -8,3 +8,4 @@ broadcast/
 dist-local/
 web/src/deployments/local.generated.json
 /lib/
+/cache/
