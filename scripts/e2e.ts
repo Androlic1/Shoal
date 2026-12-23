@@ -95,7 +95,7 @@ round = await sdk.readRound(publicClient, shoal, id)
 check(
   'One buy through OpenFour',
   round.state === 'Bought' && round.tokensPerTicket >= minPerTicket,
-  `${formatUnits(round.tokensPerTicket, token.decimals)} ${token.symbol} per ticket, ${formatEther(round.nativeBackPerTicket)} BNB back`,
+  `${formatUnits(round.tokensPerTicket, token.decimals)} ${token.symbol} per ticket, ${formatEther(round.backPerTicket)} BNB back`,
 )
 
 // Claims: through a relayer, to fresh addresses that have never held coin.
@@ -148,7 +148,7 @@ check(
 const coin = await Promise.all(gifted.map((a) => publicClient.getBalance({ address: a })))
 check(
   'Gifted addresses hold coin for fees, never having been funded by their owner',
-  coin.every((c) => c === GIFT + round.nativeBackPerTicket),
+  coin.every((c) => c === GIFT + round.backPerTicket),
 )
 check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt(plainTo.length) + withGift.fee * BigInt(gifted.length))
 {

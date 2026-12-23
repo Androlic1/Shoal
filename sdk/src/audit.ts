@@ -61,7 +61,7 @@ export async function auditRound(client: PublicClient, shoal: Address, id: bigin
   for (const r of all) {
     const left = BigInt(r.tickets - r.spent)
     if (r.bought) {
-      owedNative += left * r.nativeBackPerTicket
+      owedNative += left * r.backPerTicket
       if (r.token.toLowerCase() === round.token.toLowerCase()) owedToken += left * r.tokensPerTicket
     } else {
       owedNative += left * r.ticketSize

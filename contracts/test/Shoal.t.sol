@@ -45,7 +45,8 @@ contract ShoalTest is Test {
             minT,
             maxT,
             uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours)
+            uint64(block.timestamp + 2 hours),
+            0
         );
     }
 
@@ -104,10 +105,153 @@ contract ShoalTest is Test {
         _create(2, 100);
     }
 
-    function test_create_refuses_a_token_not_quoted_in_native() public {
-        core.setQuote(address(0x1234));
-        vm.expectRevert(Shoal.QuoteNotNative.selector);
-        _create(2, 100);
+    // ------------------------------------------- rounds paid in a quote asset
+
+    /// A token priced in another asset, as Stock Meme tokens are: tickets, the
+    /// buy, what is left over and refunds are all in that asset.
+    function _quoted() internal returns (MockToken usd) {
+        usd = new MockToken();
+        core.setQuote(address(usd));
+        usd.mint(alice, 1_000 ether);
+        usd.mint(bob, 1_000 ether);
+        vm.prank(alice);
+        usd.approve(address(shoal), type(uint256).max);
+        vm.prank(bob);
+        usd.approve(address(shoal), type(uint256).max);
+    }
+
+    function _buyQuoted(address who, uint256 id, uint256 n) internal {
+        uint256[] memory c = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            c[i] = nextCommitment++;
+        }
+        vm.prank(who);
+        shoal.buyTickets(id, c);
+    }
+
+    function test_quoted_round_takes_tickets_in_the_quote_asset() public {
+        MockToken usd = _quoted();
+        uint256 id = _create(2, 100);
+        assertEq(shoal.roundOf(id).quote, address(usd));
+        _buyQuoted(alice, id, 3);
+        assertEq(usd.balanceOf(address(shoal)), 3 * SIZE);
+        assertEq(usd.balanceOf(alice), 1_000 ether - 3 * SIZE);
+
+        // Native coin is refused for such a ticket.
+        uint256[] memory c = new uint256[](1);
+        c[0] = nextCommitment++;
+        vm.prank(alice);
+        vm.expectRevert(Shoal.WrongValue.selector);
+        shoal.buyTickets{value: SIZE}(id, c);
+    }
+
+    function test_quoted_round_buys_and_pays_out_with_what_was_left() public {
+        MockToken usd = _quoted();
+        // The stock runs out before the pot does, so part of it is left over.
+        core.setStock(25_000e18);
+        uint256 id = _create(2, 100);
+        _buyQuoted(alice, id, 3);
+        _buyQuoted(bob, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+
+        Shoal.Round memory r = shoal.roundOf(id);
+        assertTrue(r.bought);
+        assertEq(r.tokensPerTicket, 5_000e18);
+        assertEq(r.backPerTicket, SIZE / 2);
+        assertEq(usd.allowance(address(shoal), address(core)), 0);
+        assertEq(usd.balanceOf(address(shoal)), 5 * r.backPerTicket);
+
+        uint256 fee = r.tokensPerTicket / 100;
+        vm.deal(relayer, 1 ether);
+        vm.prank(relayer);
+        shoal.claim{value: 0.001 ether}(
+            id, _proof(id, 1, shoal.messageFor(1, fresh, relayer, fee, 0.001 ether)), fresh, relayer, fee, 0.001 ether
+        );
+        assertEq(token.balanceOf(fresh), r.tokensPerTicket - fee);
+        assertEq(token.balanceOf(relayer), fee);
+        assertEq(usd.balanceOf(fresh), r.backPerTicket);
+        assertEq(fresh.balance, 0.001 ether);
+
+        for (uint256 n = 2; n <= 5; ++n) {
+            shoal.claim(id, _proof(id, n, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
+        }
+        assertEq(usd.balanceOf(address(shoal)), 0);
+        assertEq(token.balanceOf(address(shoal)), 0);
+    }
+
+    function test_quoted_round_that_fails_pays_back_in_the_quote_asset() public {
+        MockToken usd = _quoted();
+        uint256 id = _create(5, 100);
+        _buyQuoted(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        uint256 fee = SIZE / 50;
+        shoal.refund(id, _proof(id, 1, _refundMsg(fresh, relayer, fee)), fresh, relayer, fee);
+        shoal.refund(id, _proof(id, 2, _refundMsg(fresh, address(0), 0)), fresh, address(0), 0);
+        assertEq(usd.balanceOf(fresh), 2 * SIZE - fee);
+        assertEq(usd.balanceOf(relayer), fee);
+        assertEq(usd.balanceOf(address(shoal)), 0);
+    }
+
+    function test_quoted_round_refuses_an_asset_that_delivers_less() public {
+        MockToken usd = _quoted();
+        uint256 id = _create(2, 100);
+        usd.setTax(100);
+        uint256[] memory c = new uint256[](1);
+        c[0] = nextCommitment++;
+        vm.prank(alice);
+        vm.expectRevert(Shoal.TransferFailed.selector);
+        shoal.buyTickets(id, c);
+    }
+
+    function test_native_and_quoted_rounds_do_not_touch_each_other() public {
+        uint256 nativeId = _create(2, 100);
+        _buy(alice, nativeId, 4);
+        MockToken usd = _quoted();
+        uint256 quotedId = _create(2, 100);
+        _buyQuoted(bob, quotedId, 3);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(quotedId);
+        assertEq(address(shoal).balance, 4 * SIZE);
+        assertEq(usd.balanceOf(address(shoal)), 0);
+        core.setQuote(core.wrappedNative());
+        shoal.execute(nativeId);
+        assertEq(address(shoal).balance, 0);
+        assertEq(token.balanceOf(address(shoal)), 7 * 10_000e18);
+    }
+
+    // ------------------------------------------------------ per-wallet limit
+
+    function test_wallet_limit_caps_what_one_wallet_buys() public {
+        uint256 id = shoal.createRound(
+            address(token),
+            SIZE,
+            MIN_OUT,
+            2,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            3
+        );
+        assertEq(shoal.roundOf(id).maxPerWallet, 3);
+        _buy(alice, id, 2);
+        assertEq(shoal.boughtBy(id, alice), 2);
+        uint256[] memory c = new uint256[](2);
+        c[0] = nextCommitment++;
+        c[1] = nextCommitment++;
+        vm.prank(alice);
+        vm.expectRevert(Shoal.WalletLimit.selector);
+        shoal.buyTickets{value: 2 * SIZE}(id, c);
+        _buy(alice, id, 1);
+        _buy(bob, id, 3);
+        assertEq(shoal.roundOf(id).tickets, 6);
+    }
+
+    function test_no_wallet_limit_when_it_is_zero() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 30);
+        _buy(alice, id, 30);
+        assertEq(shoal.roundOf(id).tickets, 60);
     }
 
     function test_create_refuses_a_paused_token() public {
@@ -125,23 +269,23 @@ contract ShoalTest is Test {
     function test_create_refuses_bad_sizes_counts_and_times() public {
         uint64 t = uint64(block.timestamp);
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours);
+        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0);
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours);
+        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0);
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0);
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0);
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes, 0);
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days, 0);
     }
 
     // -------------------------------------------------------------- buyTickets
@@ -269,7 +413,7 @@ contract ShoalTest is Test {
         Shoal.Round memory r = shoal.roundOf(id);
         assertTrue(r.bought);
         assertEq(r.tokensPerTicket, 10_000e18);
-        assertEq(r.nativeBackPerTicket, 0);
+        assertEq(r.backPerTicket, 0);
         assertEq(token.balanceOf(address(shoal)), 50_000e18);
         assertEq(address(shoal).balance, 0);
         assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Bought));
@@ -285,7 +429,7 @@ contract ShoalTest is Test {
         shoal.execute(id);
         Shoal.Round memory r = shoal.roundOf(id);
         assertEq(r.tokensPerTicket, 7_500e18);
-        assertEq(r.nativeBackPerTicket, SIZE / 4);
+        assertEq(r.backPerTicket, SIZE / 4);
         assertEq(address(shoal).balance, SIZE);
     }
 
@@ -628,14 +772,14 @@ contract ShoalTest is Test {
         Shoal.Round memory r = shoal.roundOf(id);
         uint256 n = a + b;
         assertGe(token.balanceOf(address(shoal)), r.tokensPerTicket * n);
-        assertGe(address(shoal).balance, r.nativeBackPerTicket * n);
+        assertGe(address(shoal).balance, r.backPerTicket * n);
         assertGe(r.tokensPerTicket, MIN_OUT);
         for (uint256 i; i < n; ++i) {
             address to = address(uint160(0x10000 + i));
             Shoal.Proof memory p = _proof(id, 7000 + i, _claimMsg(to, address(0), 0));
             shoal.claim(id, p, to, address(0), 0, 0);
             assertEq(token.balanceOf(to), r.tokensPerTicket);
-            assertEq(to.balance, r.nativeBackPerTicket);
+            assertEq(to.balance, r.backPerTicket);
         }
         // what is left is only rounding dust, under one unit per ticket
         assertLt(token.balanceOf(address(shoal)), n);

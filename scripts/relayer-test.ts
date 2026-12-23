@@ -83,7 +83,7 @@ try {
   const tokens = await publicClient.readContract({ address: round.token, abi: erc20Abi, functionName: 'balanceOf', args: [to] })
   check(
     'The new address holds its share and its coin',
-    tokens === round.tokensPerTicket - quote.fee && (await publicClient.getBalance({ address: to })) === GIFT + round.nativeBackPerTicket,
+    tokens === round.tokensPerTicket - quote.fee && (await publicClient.getBalance({ address: to })) === GIFT + round.backPerTicket,
   )
   const again = await post(JSON.stringify(req))
   check('The same request again is 400', again.status === 400, ((await again.json()) as { error: string }).error)

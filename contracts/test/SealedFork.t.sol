@@ -162,7 +162,7 @@ contract SealedForkTest is Test {
     function _round(address who, uint256 tickets) internal returns (uint256 id) {
         vm.startPrank(who);
         id = shoal.createRound(
-            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours)
+            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0
         );
         uint256[] memory c = new uint256[](tickets);
         for (uint256 i; i < tickets; ++i) {
@@ -237,5 +237,131 @@ contract SealedForkTest is Test {
         vm.warp(module.sealedUntil());
         vm.prank(stranger);
         IOpenFourCore(address(core)).buyByBudget{value: SIZE}(token, SIZE, 0, 0, "");
+    }
+}
+
+interface IERC20Min {
+    function balanceOf(address) external view returns (uint256);
+    function approve(address, uint256) external returns (bool);
+    function allowance(address, address) external view returns (uint256);
+}
+
+/// A round for a token that is priced in a stablecoin, not in BNB, as Stock
+/// Meme tokens are priced in another asset: on a local copy of BNB Chain the
+/// official Core launches such a token, and a round pays for its tickets, buys
+/// and pays out in that asset. Runs when BSC_RPC_URL is set.
+contract QuotedForkTest is Test {
+    address constant REGISTRY = 0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94;
+    /// Tether USD on BNB Chain.
+    address constant USDT = 0x55d398326f99059fF775485246999027B3197955;
+    uint256 constant SIZE = 5 ether; // five dollars a ticket
+
+    Shoal shoal;
+    ICoreAdmin core;
+    address token;
+    bool on;
+
+    address opener = makeAddr("opener");
+    address payer = makeAddr("payer");
+    address fresh = makeAddr("fresh");
+
+    function setUp() public {
+        string memory rpc = vm.envOr("BSC_RPC_URL", string(""));
+        if (bytes(rpc).length == 0) return;
+        on = true;
+        vm.createSelectFork(rpc);
+        address live = vm.envOr("FORK_TOKEN", vm.envOr("TOKEN", address(0)));
+        core = ICoreAdmin(IOpenFourRegistry(REGISTRY).openFourCore());
+        shoal = new Shoal(IOpenFourRegistry(REGISTRY), ISemaphoreVerifier(address(new SemaphoreVerifier())));
+
+        (,, uint256 preset,,,, uint256 maxSupply, uint256 saleAmount, uint256 raiseAmount,,,,,,,,,,,) =
+            IOpenFourCore(address(core)).tokens(live);
+        (address signer, uint256 signerKey) = makeAddrAndKey("signer");
+        vm.prank(core.owner());
+        core.setSigner(signer);
+
+        InitParams memory init;
+        init.name = "Dollar Meme";
+        init.symbol = "DMEME";
+        init.maxSupply = maxSupply;
+        init.saleAmount = saleAmount;
+        init.raiseAmount = raiseAmount * 600;
+        init.quoteAsset = USDT;
+        bytes memory args =
+            abi.encode(CreateArgs(block.timestamp, preset, block.timestamp + 1 hours, 0, 0, false, address(0), init));
+        bytes32 digest = keccak256(abi.encodePacked("createOpenFourToken", block.chainid, opener, keccak256(args)));
+        (uint8 v, bytes32 r, bytes32 s) =
+            vm.sign(signerKey, keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", digest)));
+        vm.prank(opener);
+        token = core.createToken(args, abi.encodePacked(r, s, v));
+
+        deal(USDT, payer, 1_000 ether);
+        vm.prank(payer);
+        IERC20Min(USDT).approve(address(shoal), type(uint256).max);
+    }
+
+    function _tickets(uint256 id, uint256 n) internal {
+        uint256[] memory c = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            c[i] = uint256(keccak256(abi.encode(id, i))) >> 8;
+        }
+        vm.prank(payer);
+        shoal.buyTickets(id, c);
+    }
+
+    function test_fork_a_round_for_a_token_priced_in_a_stablecoin() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        (,,,,,,,,, address quote,,,,,,,,,,) = IOpenFourCore(address(core)).tokens(token);
+        assertEq(quote, USDT);
+
+        uint256 n = 4;
+        uint256 id = shoal.createRound(
+            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0
+        );
+        assertEq(shoal.roundOf(id).quote, USDT);
+        _tickets(id, n);
+        assertEq(IERC20Min(USDT).balanceOf(address(shoal)), n * SIZE);
+
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        Shoal.Round memory r = shoal.roundOf(id);
+        assertTrue(r.bought);
+        assertGt(r.tokensPerTicket, 0);
+        // The Core's allowance is withdrawn, and what the buy left is what the round still holds.
+        assertEq(IERC20Min(USDT).allowance(address(shoal), address(core)), 0);
+        assertGe(IERC20Min(USDT).balanceOf(address(shoal)), n * r.backPerTicket);
+        assertGe(IERC20Min(token).balanceOf(address(shoal)), n * r.tokensPerTicket);
+        assertEq(address(shoal).balance, 0);
+        emit log_named_uint("tokens per ticket", r.tokensPerTicket);
+        emit log_named_uint("stablecoin back per ticket", r.backPerTicket);
+    }
+
+    function test_fork_a_failed_stablecoin_round_holds_every_ticket_in_full() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        // A price limit nothing can meet.
+        uint256 id = shoal.createRound(
+            token,
+            SIZE,
+            type(uint128).max,
+            2,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0
+        );
+        _tickets(id, 3);
+        vm.warp(block.timestamp + 1 hours);
+        vm.expectRevert();
+        shoal.execute(id);
+        vm.warp(block.timestamp + 2 hours);
+        assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Failed));
+        assertEq(IERC20Min(USDT).balanceOf(address(shoal)), 3 * SIZE);
+        assertEq(IERC20Min(USDT).allowance(address(shoal), address(core)), 0);
     }
 }

@@ -502,10 +502,10 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
           <b className="num" style={{ color: 'var(--text)' }}>
             {amount(round.tokensPerTicket, decimals)} {sym}
           </b>
-          {round.nativeBackPerTicket >= 10n ** 12n && (
+          {round.backPerTicket >= 10n ** 12n && (
             <>
               {' '}
-              and {amount(round.nativeBackPerTicket)} {network.currency} that OpenFour did not spend
+              and {amount(round.backPerTicket)} {network.currency} that OpenFour did not spend
             </>
           )}
           . Your proof says "I hold one of this round's {round.tickets} tickets" and nothing more.

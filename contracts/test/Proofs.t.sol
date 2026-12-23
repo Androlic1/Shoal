@@ -70,7 +70,14 @@ contract ProofsTest is ProofMaker {
 
     function _round(uint256 n, uint32 minT) internal returns (uint256 id, uint256[] memory c) {
         id = shoal.createRound(
-            address(token), SIZE, 1e18, minT, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours)
+            address(token),
+            SIZE,
+            1e18,
+            minT,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0
         );
         c = _commitments(_seeds(n));
         vm.prank(alice);
@@ -167,7 +174,7 @@ contract ProofsTest is ProofMaker {
         (uint256 a, uint256[] memory c) = _round(3, 2);
         // a second round with the very same tickets, so the same tree
         uint256 b = shoal.createRound(
-            address(token), SIZE, 1e18, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours)
+            address(token), SIZE, 1e18, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0
         );
         vm.prank(alice);
         shoal.buyTickets{value: 3 * SIZE}(b, c);

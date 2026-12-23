@@ -638,7 +638,7 @@ export const shoalAbi = [
             "internalType": "uint256"
           },
           {
-            "name": "nativeBackPerTicket",
+            "name": "backPerTicket",
             "type": "uint256",
             "internalType": "uint256"
           }
@@ -791,7 +791,7 @@ export const shoalAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "nativeBackPerTicket",
+        "name": "backPerTicket",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"

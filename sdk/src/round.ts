@@ -17,7 +17,7 @@ export type Round = {
   ticketSize: bigint
   minTokensPerTicket: bigint
   tokensPerTicket: bigint
-  nativeBackPerTicket: bigint
+  backPerTicket: bigint
   state: StateName
 }
 
@@ -47,7 +47,7 @@ export async function readRound(client: PublicClient, shoal: Address, id: bigint
     ticketSize: r.ticketSize,
     minTokensPerTicket: r.minTokensPerTicket,
     tokensPerTicket: r.tokensPerTicket,
-    nativeBackPerTicket: r.nativeBackPerTicket,
+    backPerTicket: r.backPerTicket,
     state: STATES[s] ?? 'None',
   }
 }

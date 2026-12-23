@@ -10,6 +10,7 @@ contract MockToken {
     uint8 public constant decimals = 18;
     uint256 public totalSupply;
     mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
     /// Part of every transfer that is burnt, in basis points.
     uint256 public taxBps;
     address public immutable minter;
@@ -29,11 +30,26 @@ contract MockToken {
     }
 
     function transfer(address to, uint256 amount) external returns (bool) {
-        balanceOf[msg.sender] -= amount;
+        _move(msg.sender, to, amount);
+        return true;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        _move(from, to, amount);
+        return true;
+    }
+
+    function _move(address from, address to, uint256 amount) private {
+        balanceOf[from] -= amount;
         uint256 tax = (amount * taxBps) / 10_000;
         balanceOf[to] += amount - tax;
         totalSupply -= tax;
-        return true;
     }
 }
 
@@ -146,7 +162,8 @@ contract MockCore {
         payable
     {
         require(!paused && vault.phase() == 1, "not trading");
-        require(msg.value == maxPayAmount, "value");
+        bool native = quote == wrappedNative;
+        require(msg.value == (native ? maxPayAmount : 0), "value");
         uint256 out = (maxPayAmount * 1e18) / price;
         if (out > stock) out = stock;
         require(out >= minAmountOut, "slippage");
@@ -157,7 +174,10 @@ contract MockCore {
             (bool ok,) = victim.call(reenterData);
             require(!ok, "reentered");
         }
-        if (maxPayAmount > cost) {
+        if (!native) {
+            // Priced in another asset: the Core takes what the buy costs from the buyer's allowance.
+            require(MockToken(quote).transferFrom(msg.sender, address(this), cost), "pull");
+        } else if (maxPayAmount > cost) {
             (bool sent,) = msg.sender.call{value: maxPayAmount - cost}("");
             require(sent, "refund");
         }

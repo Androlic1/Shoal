@@ -37,18 +37,20 @@ contract Shoal {
     struct Round {
         address token;
         address core; // the OpenFour Core this round buys from
+        address quote; // what tickets are paid in: zero for the native coin, else the token's quote asset
         address creator;
         uint64 commitEnd; // tickets are sold before this time
         uint64 executeEnd; // the buy must be made before this time
         uint32 minTickets;
         uint32 maxTickets;
+        uint32 maxPerWallet; // the most tickets one wallet may buy; zero for no limit
         uint32 tickets;
         uint32 spent; // tickets claimed or paid back
         bool bought;
-        uint256 ticketSize; // native wei per ticket
+        uint256 ticketSize; // what one ticket costs, in the native coin or the quote asset
         uint256 minTokensPerTicket; // price limit: the buy fails below this
         uint256 tokensPerTicket; // set by the buy
-        uint256 nativeBackPerTicket; // unspent native, set by the buy
+        uint256 backPerTicket; // what the buy left unspent, set by the buy
     }
 
     /// A Semaphore proof, as @semaphore-protocol/proof produces it.
@@ -103,6 +105,8 @@ contract Shoal {
     mapping(uint256 => address[]) private _payers;
     /// Where each spent ticket's payout went, by nullifier. Zero if unspent.
     mapping(uint256 => mapping(uint256 => address)) private _paidTo;
+    /// round => wallet => tickets it bought, for the per-wallet limit.
+    mapping(uint256 => mapping(address => uint32)) private _boughtBy;
 
     uint256 private _lock = 1;
 
@@ -117,16 +121,18 @@ contract Shoal {
         uint32 minTickets,
         uint32 maxTickets,
         uint64 commitEnd,
-        uint64 executeEnd
+        uint64 executeEnd,
+        address quote,
+        uint32 maxPerWallet
     );
     event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer);
     event Bought(
         uint256 indexed id,
         uint256 tickets,
-        uint256 nativeSpent,
+        uint256 spent,
         uint256 tokensBought,
         uint256 tokensPerTicket,
-        uint256 nativeBackPerTicket
+        uint256 backPerTicket
     );
     event Claimed(
         uint256 indexed id,
@@ -135,7 +141,8 @@ contract Shoal {
         address indexed relayer,
         uint256 tokens,
         uint256 feeTokens,
-        uint256 native
+        uint256 back,
+        uint256 gift
     );
     event Refunded(
         uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 amount, uint256 fee
@@ -145,7 +152,7 @@ contract Shoal {
 
     error NotAnOpenFourToken();
     error TokenNotTradable();
-    error QuoteNotNative();
+    error WalletLimit();
     error BadTimes();
     error BadTicketCount();
     error BadTicketSize();
@@ -180,17 +187,20 @@ contract Shoal {
         _lock = 1;
     }
 
-    /// Native that OpenFour does not spend comes back here during the buy.
+    /// Native coin that OpenFour does not spend comes back here during the buy.
     receive() external payable {}
 
     // ------------------------------------------------------------------ rounds
 
-    /// Opens a round for an OpenFour token that is trading and quoted in the
-    /// chain's native coin. Anyone may open one; the creator gets nothing and
-    /// decides nothing after this call.
+    /// Opens a round for an OpenFour token that is trading. Tickets are paid in
+    /// what the token is priced in: the chain's native coin, or the token's
+    /// quote asset if it has another one, as Stock Meme tokens do. Anyone may
+    /// open a round; the creator gets nothing and decides nothing after this call.
     /// @param minTokensPerTicket the price limit. The buy is made only if every
     ///        ticket gets at least this many tokens; otherwise the round fails
     ///        and tickets are paid back in full.
+    /// @param maxPerWallet the most tickets one wallet may buy, zero for no
+    ///        limit. It makes taking a large part of a round cost many wallets.
     function createRound(
         address token,
         uint256 ticketSize,
@@ -198,10 +208,11 @@ contract Shoal {
         uint32 minTickets,
         uint32 maxTickets,
         uint64 commitEnd,
-        uint64 executeEnd
+        uint64 executeEnd,
+        uint32 maxPerWallet
     ) external returns (uint256 id) {
         address core = registry.openFourCore();
-        _requireTradable(core, token);
+        address quote = _requireTradable(core, token);
         if (ticketSize == 0 || minTokensPerTicket == 0) revert BadTicketSize();
         // A Semaphore tree needs two leaves, and one ticket alone hides nothing.
         if (minTickets < 2 || maxTickets < minTickets || maxTickets > MAX_TICKETS) revert BadTicketCount();
@@ -212,6 +223,8 @@ contract Shoal {
         Round storage r = _rounds[id];
         r.token = token;
         r.core = core;
+        r.quote = quote;
+        r.maxPerWallet = maxPerWallet;
         r.creator = msg.sender;
         r.commitEnd = commitEnd;
         r.executeEnd = executeEnd;
@@ -222,7 +235,17 @@ contract Shoal {
         _trees[id]._insert(EMPTY_LEAF);
 
         emit RoundCreated(
-            id, token, msg.sender, ticketSize, minTokensPerTicket, minTickets, maxTickets, commitEnd, executeEnd
+            id,
+            token,
+            msg.sender,
+            ticketSize,
+            minTokensPerTicket,
+            minTickets,
+            maxTickets,
+            commitEnd,
+            executeEnd,
+            quote,
+            maxPerWallet
         );
     }
 
@@ -234,8 +257,18 @@ contract Shoal {
         if (s != State.Open) revert WrongState(s);
         uint256 n = commitments.length;
         if (n == 0 || n > MAX_TICKETS_PER_CALL) revert TooManyTickets();
-        if (msg.value != n * r.ticketSize) revert WrongValue();
         if (uint256(r.tickets) + n > r.maxTickets) revert RoundFull();
+        if (r.maxPerWallet != 0) {
+            uint256 mine = uint256(_boughtBy[id][msg.sender]) + n;
+            if (mine > r.maxPerWallet) revert WalletLimit();
+            _boughtBy[id][msg.sender] = uint32(mine);
+        }
+        if (r.quote == address(0)) {
+            if (msg.value != n * r.ticketSize) revert WrongValue();
+        } else {
+            if (msg.value != 0) revert WrongValue();
+            _pull(r.quote, msg.sender, n * r.ticketSize);
+        }
 
         LeanIMTData storage tree = _trees[id];
         uint256 index = r.tickets;
@@ -262,14 +295,22 @@ contract Shoal {
         uint256 minOut = tickets * r.minTokensPerTicket;
 
         uint256 tokensBefore = _balanceOf(r.token);
-        uint256 nativeBefore = address(this).balance;
+        address quote = r.quote;
+        uint256 heldBefore = quote == address(0) ? address(this).balance : _balanceOf(quote);
         buying = id;
-        IOpenFourCore(r.core).buyByBudget{value: pot}(r.token, pot, minOut, 0, "");
+        if (quote == address(0)) {
+            IOpenFourCore(r.core).buyByBudget{value: pot}(r.token, pot, minOut, 0, "");
+        } else {
+            // The Core takes what it spends from this allowance, which is then withdrawn.
+            _approve(quote, r.core, pot);
+            IOpenFourCore(r.core).buyByBudget(r.token, pot, minOut, 0, "");
+            _approve(quote, r.core, 0);
+        }
         buying = 0;
         uint256 bought = _balanceOf(r.token) - tokensBefore;
         // What the contract holds now, against what it held less the pot, is
-        // what OpenFour sent back unspent.
-        uint256 back = address(this).balance - (nativeBefore - pot);
+        // what OpenFour left unspent.
+        uint256 back = (quote == address(0) ? address(this).balance : _balanceOf(quote)) - (heldBefore - pot);
 
         // Counted on what arrived, so a token that takes a cut on transfer
         // cannot make the round promise more than it holds.
@@ -277,9 +318,9 @@ contract Shoal {
 
         r.bought = true;
         r.tokensPerTicket = bought / tickets;
-        r.nativeBackPerTicket = back / tickets;
+        r.backPerTicket = back / tickets;
 
-        emit Bought(id, tickets, pot - back, bought, r.tokensPerTicket, r.nativeBackPerTicket);
+        emit Bought(id, tickets, pot - back, bought, r.tokensPerTicket, r.backPerTicket);
     }
 
     // ------------------------------------------------------------------ spend
@@ -289,7 +330,8 @@ contract Shoal {
     /// `gift` are part of what the proof signs, so whoever sends the transaction
     /// cannot change them or the recipient.
     ///
-    /// `gift` is native coin the sender adds for `to`, so that a new address can
+    /// What the buy left unspent comes with it, in what the tickets were paid
+    /// in. `gift` is native coin the sender adds for `to`, so that a new address can
     /// pay network fees without ever being funded from its owner's old wallet.
     /// A relayer adds it and is paid for it inside `feeTokens`.
     function claim(uint256 id, Proof calldata proof, address to, address relayer, uint256 feeTokens, uint256 gift)
@@ -309,12 +351,17 @@ contract Shoal {
 
         _spend(id, r, proof, messageFor(ACTION_CLAIM, to, relayer, feeTokens, gift), to);
 
-        uint256 native = r.nativeBackPerTicket + gift;
-        emit Claimed(id, proof.nullifier, to, relayer, share - feeTokens, feeTokens, native);
+        uint256 back = r.backPerTicket;
+        emit Claimed(id, proof.nullifier, to, relayer, share - feeTokens, feeTokens, back, gift);
 
         _sendToken(r.token, to, share - feeTokens);
         if (feeTokens != 0) _sendToken(r.token, relayer, feeTokens);
-        if (native != 0) _sendNative(to, native);
+        if (r.quote == address(0)) {
+            if (back + gift != 0) _sendNative(to, back + gift);
+        } else {
+            _sendToken(r.quote, to, back);
+            if (gift != 0) _sendNative(to, gift);
+        }
     }
 
     /// Pays one ticket back from a round whose buy was never made.
@@ -330,8 +377,13 @@ contract Shoal {
 
         emit Refunded(id, proof.nullifier, to, relayer, amount - fee, fee);
 
-        _sendNative(to, amount - fee);
-        if (fee != 0) _sendNative(relayer, fee);
+        if (r.quote == address(0)) {
+            _sendNative(to, amount - fee);
+            if (fee != 0) _sendNative(relayer, fee);
+        } else {
+            _sendToken(r.quote, to, amount - fee);
+            _sendToken(r.quote, relayer, fee);
+        }
     }
 
     /// True if `proof` shows that its maker holds a ticket of round `id`, for
@@ -361,6 +413,11 @@ contract Shoal {
     function openerOf(uint256 id) external view returns (address token, address creator) {
         Round storage r = _rounds[id];
         return (r.token, r.creator);
+    }
+
+    /// How many tickets of a round a wallet has bought; counted only in rounds with a per-wallet limit.
+    function boughtBy(uint256 id, address wallet) external view returns (uint32) {
+        return _boughtBy[id][wallet];
     }
 
     function roundOf(uint256 id) external view returns (Round memory) {
@@ -459,12 +516,14 @@ contract Shoal {
         return uint256(keccak256(abi.encodePacked(value))) >> 8;
     }
 
-    function _requireTradable(address core, address token) private view {
+    /// Checks that OpenFour is trading the token and returns what tickets are
+    /// paid in: zero for the native coin, else the token's quote asset.
+    function _requireTradable(address core, address token) private view returns (address quote) {
         (,,,,,,,,, address quoteAsset, address vault,,,,,,, bool exists, bool paused,) =
             IOpenFourCore(core).tokens(token);
         if (!exists) revert NotAnOpenFourToken();
-        if (quoteAsset != IOpenFourCore(core).wrappedNative()) revert QuoteNotNative();
         if (paused || IOpenFourVault(vault).phase() != 1) revert TokenNotTradable();
+        return quoteAsset == IOpenFourCore(core).wrappedNative() ? address(0) : quoteAsset;
     }
 
     function _balanceOf(address token) private view returns (uint256) {
@@ -476,6 +535,20 @@ contract Shoal {
     function _sendToken(address token, address to, uint256 amount) private {
         if (amount == 0) return;
         (bool ok, bytes memory data) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
+    }
+
+    /// Takes `amount` of `token` from `from`. A token that delivers less than
+    /// it was asked for is refused, so a ticket is always worth its size.
+    function _pull(address token, address from, uint256 amount) private {
+        uint256 before = _balanceOf(token);
+        (bool ok, bytes memory data) = token.call(abi.encodeWithSelector(0x23b872dd, from, address(this), amount));
+        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
+        if (_balanceOf(token) - before != amount) revert TransferFailed();
+    }
+
+    function _approve(address token, address spender, uint256 amount) private {
+        (bool ok, bytes memory data) = token.call(abi.encodeWithSelector(0x095ea7b3, spender, amount));
         if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
     }
 
