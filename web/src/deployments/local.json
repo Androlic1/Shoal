@@ -1,0 +1,15 @@
+{
+  "key": "local",
+  "name": "Local copy of BNB Chain",
+  "chainId": 56,
+  "test": true,
+  "currency": "BNB",
+  "rpc": ["http://127.0.0.1:8547"],
+  "explorer": "",
+  "registry": "0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94",
+  "verifier": "0x0000000000000000000000000000000000000000",
+  "shoal": "0x0000000000000000000000000000000000000000",
+  "tokens": [],
+  "relayerUrl": "",
+  "demo": null
+}

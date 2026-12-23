@@ -1,6 +1,7 @@
 import { Group } from '@semaphore-protocol/group'
 import type { Identity } from '@semaphore-protocol/identity'
 import { generateProof, verifyProof } from '@semaphore-protocol/proof'
+import { poseidon2 } from 'poseidon-lite/poseidon2'
 import { encodeAbiParameters, keccak256, zeroAddress, type Address } from 'viem'
 import { ACTION_CLAIM, ACTION_REFUND, EMPTY_LEAF, MAX_DEPTH } from './constants.js'
 
@@ -190,3 +191,15 @@ export async function verifyOffchain(p: Proof): Promise<boolean> {
   })
 }
 
+
+/// Semaphore's reduction of a message or scope into the proof's field.
+function toField(value: bigint): bigint {
+  return BigInt(keccak256(encodeAbiParameters([{ type: 'uint256' }], [value]))) >> 8n
+}
+
+/// The nullifier a ticket's spend will show, computed without making a proof.
+/// Only the ticket's owner can compute it, so only the owner can tell from the
+/// chain whether a ticket was spent.
+export function spendNullifier(identity: Identity, chainId: number, shoal: Address, round: bigint): bigint {
+  return poseidon2([toField(spendScope(chainId, shoal, round)), identity.secretScalar])
+}

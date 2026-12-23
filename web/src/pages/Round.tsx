@@ -1,0 +1,782 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { Address } from 'viem'
+import { auditRound, type Check } from '../../../sdk/src/audit'
+import * as actions from '../../../sdk/src/actions'
+import { ACTION_CLAIM, ACTION_REFUND, MAX_TICKETS_PER_CALL } from '../../../sdk/src/constants'
+import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
+import { estimateBuy } from '../../../sdk/src/openfour'
+import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
+import { relayFee, relayRequest, type RelayInfo } from '../../../sdk/src/relay'
+import { isSpent } from '../../../sdk/src/round'
+import { WalletModal } from '../components/Header'
+import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
+import { ARTIFACTS, network } from '../config'
+import { publicClient } from '../lib/chain'
+import { amount, duration, readAddress, reason, when } from '../lib/format'
+import { liveState, useNow, useRound, type RoundView } from '../lib/hooks'
+import { getRelayer } from '../lib/relayer'
+import { download, listFresh, makeFresh, obtainVault, useVault, type Fresh } from '../lib/vault'
+import { useWallet, type Session } from '../lib/wallet'
+
+export function RoundPage({ id }: { id: bigint }) {
+  const { data, error, reload } = useRound(id)
+  const now = useNow()
+  if (error && !data) return <div className="note bad">The network did not answer: {error}</div>
+  if (!data) return <div className="empty">Reading round {id.toString()}…</div>
+  const { round, tickets } = data
+  if (round.state === 'None') {
+    return (
+      <div className="card center stack">
+        <h2>There is no round {id.toString()}</h2>
+        <div>
+          <a className="btn" href="#/">
+            Back to the rounds
+          </a>
+        </div>
+      </div>
+    )
+  }
+  const state = liveState(round, now)
+  const pot = round.ticketSize * BigInt(round.tickets)
+  const sym = round.tokenInfo.symbol
+  return (
+    <div className="stack-l">
+      <div className="row between">
+        <a href="#/" className="muted small">
+          ← All rounds
+        </a>
+        <span className="muted small">Round {id.toString()}</span>
+      </div>
+
+      <div className="card stack">
+        <div className="row between">
+          <TokenBadge symbol={sym} name={round.tokenInfo.name} address={round.token} />
+          <StatePill state={state} />
+        </div>
+        <div className="kv">
+          <div>
+            <span>Ticket</span>
+            <b className="num">
+              {amount(round.ticketSize)} {network.currency}
+            </b>
+          </div>
+          <div>
+            <span>Tickets sold</span>
+            <b className="num" data-testid="tickets-sold">
+              {round.tickets}
+            </b>
+          </div>
+          <div>
+            <span>Pot</span>
+            <b className="num">
+              {amount(pot)} {network.currency}
+            </b>
+          </div>
+          <div>
+            <span>{state === 'Open' ? 'Closes in' : state === 'Ready' ? 'Buy within' : 'Closed'}</span>
+            <b className="num">
+              {state === 'Open' ? duration(Number(round.commitEnd) - now) : state === 'Ready' ? duration(Number(round.executeEnd) - now) : when(round.commitEnd)}
+            </b>
+          </div>
+          {round.bought && (
+            <>
+              <div>
+                <span>Each ticket got</span>
+                <b className="num" data-testid="share">
+                  {amount(round.tokensPerTicket, round.tokenInfo.decimals)} {sym}
+                </b>
+              </div>
+              <div>
+                <span>Claimed</span>
+                <b className="num">
+                  {round.spent} of {round.tickets}
+                </b>
+              </div>
+            </>
+          )}
+        </div>
+        {(state === 'Open' || state === 'Ready') && (
+          <div>
+            <div className="bar" title={`${round.minTickets} tickets are needed for the buy`}>
+              <i style={{ width: `${Math.min(100, (round.tickets / round.maxTickets) * 100)}%` }} />
+              <em style={{ left: `${Math.min(100, (round.minTickets / round.maxTickets) * 100)}%` }} />
+            </div>
+            <div className="row between small muted" style={{ marginTop: 6 }}>
+              <span>
+                Needs {round.minTickets} tickets{round.tickets >= round.minTickets ? ' (reached)' : `, ${round.minTickets - round.tickets} to go`}
+              </span>
+              <span>Room for {round.maxTickets}</span>
+            </div>
+          </div>
+        )}
+        <p className="small muted">
+          Price limit: the buy is made only if each ticket gets at least{' '}
+          <b className="num" style={{ color: 'var(--text)' }}>
+            {amount(round.minTokensPerTicket, round.tokenInfo.decimals)} {sym}
+          </b>
+          . Otherwise every ticket is paid back in full. Token <Addr address={round.token} />.
+        </p>
+      </div>
+
+      <div className="grid-2">
+        <div className="stack-l">
+          {state === 'Open' && <BuyPanel round={round} tickets={tickets} reload={reload} />}
+          {state === 'Ready' && <RunPanel round={round} reload={reload} />}
+          {(state === 'Bought' || state === 'Failed') && <SpendPanel round={round} tickets={tickets} action={state === 'Bought' ? 'claim' : 'refund'} reload={reload} />}
+          {(state === 'Open' || state === 'Ready') && <MyTickets round={round} tickets={tickets} />}
+        </div>
+        <div className="stack-l">
+          <PrivacyPanel round={round} state={state} />
+          <AuditPanel id={id} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------ shared bits
+
+function NeedWallet({ what }: { what: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" className="btn primary wide" onClick={() => setOpen(true)} data-testid="connect-inline">
+        Connect a wallet to {what}
+      </button>
+      {open && <WalletModal onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+/// The connected wallet's tickets in a round, once its ticket key is at hand.
+function useMine(round: RoundView, tickets: bigint[], session: Session | null) {
+  const [spent, setSpent] = useState<Record<number, boolean>>({})
+  const address = session?.address
+  const vault: Vault | null = useVault(address)
+  useEffect(() => setSpent({}), [address])
+  const mine = useMemo<OwnedTicket[]>(() => (vault ? findTickets(vault, round.id, tickets) : []), [vault, round.id, tickets])
+  const settled = round.state === 'Bought' || round.state === 'Failed'
+  const key = mine.map((t) => t.index).join(',')
+  useEffect(() => {
+    if (!settled || mine.length === 0) return
+    let live = true
+    void Promise.all(mine.map((t) => isSpent(publicClient, network.shoal, round.id, spendNullifier(t.identity, network.chainId, network.shoal, round.id)))).then((flags) => {
+      if (!live) return
+      setSpent(Object.fromEntries(mine.map((t, i) => [t.index, flags[i] ?? false])))
+    })
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, settled, round.spent, round.id])
+  const unlock = useCallback(async () => {
+    if (!session) return null
+    return obtainVault(session)
+  }, [session])
+  return { vault, mine, spent, unlock, markSpent: (index: number) => setSpent((s) => ({ ...s, [index]: true })) }
+}
+
+function UnlockTickets({ unlock }: { unlock: () => Promise<unknown> }) {
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  return (
+    <div className="stack">
+      <p className="muted small">Your tickets are found with your ticket key. One signature brings it back; it costs nothing and sends nothing to the chain.</p>
+      <button
+        type="button"
+        className="btn"
+        disabled={busy}
+        data-testid="unlock"
+        onClick={() => {
+          setBusy(true)
+          unlock()
+            .catch((e) => toast({ kind: 'bad', text: reason(e) }))
+            .finally(() => setBusy(false))
+        }}
+      >
+        <Busy busy={busy}>Show my tickets</Busy>
+      </button>
+    </div>
+  )
+}
+
+function MyTickets({ round, tickets }: { round: RoundView; tickets: bigint[] }) {
+  const { session } = useWallet()
+  const { vault, mine, unlock } = useMine(round, tickets, session)
+  if (!session) return null
+  return (
+    <div className="card stack">
+      <h3>Your tickets in this round</h3>
+      {!vault ? (
+        <UnlockTickets unlock={unlock} />
+      ) : mine.length === 0 ? (
+        <p className="muted">None yet with this wallet's ticket key.</p>
+      ) : (
+        <p data-testid="my-tickets">
+          <b className="num">{mine.length}</b> <span className="muted">of {round.tickets}. After the buy, each one claims its share on its own.</span>
+        </p>
+      )}
+    </div>
+  )
+}
+
+/// What OpenFour would sell right now for the round's pot, per ticket.
+function useQuote(round: RoundView, ticketCount: number): bigint | null | undefined {
+  const [quote, setQuote] = useState<bigint | null | undefined>(undefined)
+  useEffect(() => {
+    if (ticketCount <= 0) {
+      setQuote(undefined)
+      return
+    }
+    let live = true
+    const ask = () =>
+      void estimateBuy(publicClient, network.registry, round.token, round.ticketSize * BigInt(ticketCount), network.shoal).then((q) => {
+        if (live) setQuote(q === null ? null : q / BigInt(ticketCount))
+      })
+    ask()
+    const timer = window.setInterval(ask, 12_000)
+    return () => {
+      live = false
+      window.clearInterval(timer)
+    }
+  }, [round.token, round.ticketSize, ticketCount])
+  return quote
+}
+
+function QuoteLine({ round, quote }: { round: RoundView; quote: bigint | null | undefined }) {
+  if (quote === undefined) return null
+  const sym = round.tokenInfo.symbol
+  if (quote === null) return <p className="hint">OpenFour gives no price for this pot right now.</p>
+  const ok = quote >= round.minTokensPerTicket
+  return (
+    <p className={`hint ${ok ? 'good' : 'bad'}`} data-testid="quote">
+      At OpenFour's price right now, each ticket would get about {amount(quote, round.tokenInfo.decimals)} {sym}. {ok ? 'That is above the limit.' : 'That is under the limit, so the buy would not be made.'}
+    </p>
+  )
+}
+
+// --------------------------------------------------------------------- buy
+
+function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigint[]; reload: () => void }) {
+  const { session } = useWallet()
+  const toast = useToast()
+  const room = Math.min(MAX_TICKETS_PER_CALL, round.maxTickets - round.tickets)
+  const [count, setCount] = useState(1)
+  const [busy, setBusy] = useState<string | null>(null)
+  const n = Math.max(1, Math.min(count, Math.max(room, 1)))
+  const cost = round.ticketSize * BigInt(n)
+  const quote = useQuote(round, round.tickets + n)
+
+  const buy = async () => {
+    if (!session) return
+    try {
+      setBusy('Getting your ticket key…')
+      const vault = await obtainVault(session)
+      setBusy('Sending the payment…')
+      const commitments = nextCommitments(vault, round.id, tickets, n)
+      const hash = await actions.buyTickets({ publicClient, wallet: session.wallet, shoal: network.shoal }, round.id, commitments, round.ticketSize)
+      toast({ kind: 'good', text: `You hold ${n} more ticket${n === 1 ? '' : 's'}.`, hash })
+      reload()
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="card stack" data-testid="buy-panel">
+      <h2>Take tickets</h2>
+      <p className="muted">Every ticket is the same size, so no ticket stands out. Take more tickets for a bigger share.</p>
+      {room <= 0 ? (
+        <div className="note warn">The round is full.</div>
+      ) : (
+        <>
+          <div className="row between">
+            <div className="stepper">
+              <button type="button" onClick={() => setCount(n - 1)} disabled={n <= 1 || busy !== null} aria-label="One ticket fewer">
+                −
+              </button>
+              <output data-testid="count">{n}</output>
+              <button type="button" onClick={() => setCount(n + 1)} disabled={n >= room || busy !== null} aria-label="One ticket more">
+                +
+              </button>
+            </div>
+            <div style={{ textAlign: 'right' }}>
+              <div className="label">You pay</div>
+              <b className="num" style={{ fontSize: 20 }}>
+                {amount(cost)} {network.currency}
+              </b>
+            </div>
+          </div>
+          <QuoteLine round={round} quote={quote} />
+          {session ? (
+            <button type="button" className="btn primary big wide" onClick={() => void buy()} disabled={busy !== null} data-testid="buy">
+              <Busy busy={busy !== null}>{busy ?? `Take ${n} ticket${n === 1 ? '' : 's'}`}</Busy>
+            </button>
+          ) : (
+            <NeedWallet what="take tickets" />
+          )}
+          <p className="hint">The chain will show that your wallet paid for {n === 1 ? 'a ticket' : `${n} tickets`}. It will not show which address later holds the tokens.</p>
+        </>
+      )}
+    </div>
+  )
+}
+
+// --------------------------------------------------------------------- run
+
+function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
+  const { session } = useWallet()
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const quote = useQuote(round, round.tickets)
+  const run = async () => {
+    if (!session) return
+    setBusy(true)
+    try {
+      const hash = await actions.execute({ publicClient, wallet: session.wallet, shoal: network.shoal }, round.id)
+      toast({ kind: 'good', text: 'The buy is made. Every ticket can claim its share.', hash })
+      reload()
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="card stack" data-testid="run-panel">
+      <h2>Make the buy</h2>
+      <p className="muted">
+        The sale is closed. Anyone may press the button: the contract sends the whole pot to OpenFour in one buy and takes nothing for itself. Whoever presses
+        cannot change the price limit or where the tokens go.
+      </p>
+      <QuoteLine round={round} quote={quote} />
+      {session ? (
+        <button type="button" className="btn primary big wide" onClick={() => void run()} disabled={busy} data-testid="run">
+          <Busy busy={busy}>{busy ? 'Buying…' : `Buy with ${amount(round.ticketSize * BigInt(round.tickets))} ${network.currency}`}</Busy>
+        </button>
+      ) : (
+        <NeedWallet what="make the buy" />
+      )}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------- spend
+
+type Destination = 'fresh' | 'paste' | 'self'
+type Done = { index: number; to: Address; hash: string }
+
+function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tickets: bigint[]; action: 'claim' | 'refund'; reload: () => void }) {
+  const { session } = useWallet()
+  const toast = useToast()
+  const { vault, mine, spent, unlock, markSpent } = useMine(round, tickets, session)
+  const relayer = useMemo(() => getRelayer(), [])
+  const [info, setInfo] = useState<RelayInfo | null>(null)
+  const [dest, setDest] = useState<Destination>(action === 'claim' ? 'fresh' : 'self')
+  const [fresh, setFresh] = useState<Fresh | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [showKey, setShowKey] = useState(false)
+  const [pasted, setPasted] = useState('')
+  const [via, setVia] = useState<'relayer' | 'direct'>(relayer ? 'relayer' : 'direct')
+  const [count, setCount] = useState(0)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [done, setDone] = useState<Done[]>([])
+
+  useEffect(() => {
+    if (relayer) void relayer.info().then(setInfo, () => setInfo(null))
+  }, [relayer])
+
+  const unspent = mine.filter((t) => spent[t.index] !== true)
+  const known = mine.length > 0 && mine.every((t) => spent[t.index] !== undefined)
+  const n = Math.max(1, Math.min(count || unspent.length, unspent.length))
+  const sym = round.tokenInfo.symbol
+  const decimals = round.tokenInfo.decimals
+  const base = action === 'claim' ? round.tokensPerTicket : round.ticketSize
+  const useRelayer = via === 'relayer' && relayer !== null && info !== null
+  const fee = useRelayer ? relayFee(info.feeBps, base) : 0n
+  const unit = action === 'claim' ? sym : network.currency
+  const unitDecimals = action === 'claim' ? decimals : 18
+
+  const typed = readAddress(pasted)
+  const to: Address | null = dest === 'self' ? (session?.address ?? null) : dest === 'fresh' ? (fresh?.address ?? null) : typed.address
+  const pastedIsPayer = dest === 'paste' && to !== null && session !== null && to.toLowerCase() === session.address.toLowerCase()
+  const ready = to !== null && (dest !== 'fresh' || saved) && unspent.length > 0
+
+  const spend = async () => {
+    if (!session || !to || !vault) return
+    const results: Done[] = []
+    try {
+      for (let i = 0; i < n; i++) {
+        const t = unspent[i]!
+        setBusy(`Making proof ${i + 1} of ${n}…`)
+        const proof = await proveSpend(
+          t.identity,
+          tickets,
+          {
+            chainId: network.chainId,
+            shoal: network.shoal,
+            round: round.id,
+            action: action === 'claim' ? ACTION_CLAIM : ACTION_REFUND,
+            to,
+            relayer: useRelayer ? info.relayer : undefined,
+            fee,
+          },
+          ARTIFACTS,
+        )
+        setBusy(`Sending ${i + 1} of ${n}…`)
+        let hash: string
+        if (useRelayer) {
+          hash = await relayer.send(relayRequest(network.chainId, network.shoal, round.id, action, to, info.relayer, fee, proof))
+        } else {
+          const ctx = { publicClient, wallet: session.wallet, shoal: network.shoal }
+          const s = { id: round.id, proof, to, relayer: '0x0000000000000000000000000000000000000000' as Address, fee: 0n }
+          hash = action === 'claim' ? await actions.claim(ctx, s) : await actions.refund(ctx, s)
+        }
+        markSpent(t.index)
+        results.push({ index: t.index, to, hash })
+        setDone((d) => [...d, { index: t.index, to, hash }])
+      }
+      toast({ kind: 'good', text: action === 'claim' ? `${results.length} ticket${results.length === 1 ? '' : 's'} claimed.` : `${results.length} ticket${results.length === 1 ? '' : 's'} paid back.` })
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(null)
+      setCount(0)
+      reload()
+    }
+  }
+
+  const title = action === 'claim' ? 'Claim your share' : 'Take your payment back'
+  return (
+    <div className="card stack" data-testid="spend-panel">
+      <h2>{title}</h2>
+      {action === 'claim' ? (
+        <p className="muted">
+          Each ticket is worth{' '}
+          <b className="num" style={{ color: 'var(--text)' }}>
+            {amount(round.tokensPerTicket, decimals)} {sym}
+          </b>
+          {round.nativeBackPerTicket >= 10n ** 12n && (
+            <>
+              {' '}
+              and {amount(round.nativeBackPerTicket)} {network.currency} that OpenFour did not spend
+            </>
+          )}
+          . Your proof says "I hold one of this round's {round.tickets} tickets" and nothing more.
+        </p>
+      ) : (
+        <p className="muted">
+          The buy was not made, so every ticket gets its{' '}
+          <b className="num" style={{ color: 'var(--text)' }}>
+            {amount(round.ticketSize)} {network.currency}
+          </b>{' '}
+          back.
+        </p>
+      )}
+
+      {!session ? (
+        <NeedWallet what={action === 'claim' ? 'claim' : 'be paid back'} />
+      ) : !vault ? (
+        <UnlockTickets unlock={unlock} />
+      ) : mine.length === 0 ? (
+        <div className="note">This wallet's ticket key holds no ticket in this round.</div>
+      ) : !known ? (
+        <p className="muted">Checking your tickets…</p>
+      ) : (
+        <>
+          <div className="note" data-testid="ticket-status">
+            You hold <b>{mine.length}</b> ticket{mine.length === 1 ? '' : 's'} here; <b>{unspent.length}</b> still to {action === 'claim' ? 'claim' : 'be paid back'}.
+          </div>
+
+          {unspent.length > 0 && (
+            <>
+              <div>
+                <div className="label">Where should it go?</div>
+                <div className="seg" role="tablist">
+                  <button type="button" className={dest === 'fresh' ? 'on' : ''} onClick={() => setDest('fresh')} data-testid="dest-fresh">
+                    A new wallet
+                  </button>
+                  <button type="button" className={dest === 'paste' ? 'on' : ''} onClick={() => setDest('paste')} data-testid="dest-paste">
+                    An address I give
+                  </button>
+                  <button type="button" className={dest === 'self' ? 'on' : ''} onClick={() => setDest('self')} data-testid="dest-self">
+                    This wallet
+                  </button>
+                </div>
+              </div>
+
+              {dest === 'fresh' && (
+                <div className="stack">
+                  {!fresh ? (
+                    <>
+                      <p className="muted small">A new wallet is made here, in your browser. It has no history, so nothing ties it to the wallet that paid.</p>
+                      <div className="row">
+                        <button
+                          type="button"
+                          className="btn"
+                          data-testid="make-fresh"
+                          onClick={() => {
+                            setFresh(makeFresh())
+                            setSaved(false)
+                            setShowKey(false)
+                          }}
+                        >
+                          Make a new wallet
+                        </button>
+                        {listFresh().length > 0 && (
+                          <select
+                            aria-label="Use a wallet made earlier"
+                            style={{ width: 'auto' }}
+                            value=""
+                            onChange={(e) => {
+                              const f = listFresh().find((x) => x.address === e.target.value)
+                              if (f) {
+                                setFresh(f)
+                                setSaved(true)
+                              }
+                            }}
+                          >
+                            <option value="">or one made here earlier…</option>
+                            {listFresh().map((f) => (
+                              <option key={f.address} value={f.address}>
+                                {f.address.slice(0, 10)}…{f.address.slice(-6)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="card flat stack">
+                      <div className="row between">
+                        <div>
+                          <div className="label">New wallet</div>
+                          <b className="mono" data-testid="fresh-address">
+                            {fresh.address}
+                          </b>
+                        </div>
+                        <Copy text={fresh.address} />
+                      </div>
+                      <div className="note warn">
+                        <b>Keep its key.</b> The key is the only way to use what lands there. Import it into your wallet app as a new account.
+                      </div>
+                      <div className="row">
+                        <button type="button" className="btn small" onClick={() => setShowKey((s) => !s)}>
+                          {showKey ? 'Hide the key' : 'Show the key'}
+                        </button>
+                        <button type="button" className="btn small" onClick={() => download(`shoal-wallet-${fresh.address.slice(2, 10)}.json`, JSON.stringify({ address: fresh.address, privateKey: fresh.key }, null, 2))}>
+                          Download the key
+                        </button>
+                        <button type="button" className="btn small ghost" onClick={() => setFresh(null)}>
+                          Use another
+                        </button>
+                      </div>
+                      {showKey && <code className="code codeblock">{fresh.key}</code>}
+                      <label className="row small" style={{ cursor: 'pointer' }}>
+                        <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} data-testid="saved" /> I have saved this key
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {dest === 'paste' && (
+                <label className="field">
+                  <span>Address</span>
+                  <input type="text" className={typed.error ? 'bad' : ''} value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder="0x…" spellCheck={false} data-testid="paste-address" />
+                  {typed.error && <div className="hint bad" data-testid="paste-error">{typed.error}</div>}
+                </label>
+              )}
+
+              {((dest === 'self' && action === 'claim') || pastedIsPayer) && (
+                <div className="note warn" data-testid="self-warning">
+                  <b>This shows the link.</b> The tokens would land on the wallet that is connected now. If it is the wallet that paid for the tickets, anyone can
+                  see that the payer and the holder are the same.
+                </div>
+              )}
+
+              <div>
+                <div className="label">Who sends the transaction?</div>
+                <div className="seg">
+                  <button type="button" className={via === 'relayer' ? 'on' : ''} onClick={() => setVia('relayer')} disabled={!relayer} data-testid="via-relayer">
+                    A relayer
+                  </button>
+                  <button type="button" className={via === 'direct' ? 'on' : ''} onClick={() => setVia('direct')} data-testid="via-direct">
+                    My connected wallet
+                  </button>
+                </div>
+                {via === 'relayer' && relayer && (
+                  <p className="hint">
+                    The relayer pays the network fee and keeps {info ? info.feeBps / 100 : '…'}% of the {action === 'claim' ? 'share' : 'payment'}
+                    {info && (
+                      <>
+                        {' '}
+                        ({amount(fee, unitDecimals)} {unit} per ticket)
+                      </>
+                    )}
+                    . It cannot change where the rest goes: your proof names the address.
+                    {relayer.kind === 'built-in' && ' On this test network the relayer runs inside this page, with a published test key.'}
+                  </p>
+                )}
+                {via === 'relayer' && !relayer && <p className="hint">No relayer is set up for this network.</p>}
+                {via === 'direct' && dest !== 'self' && (
+                  <div className="note warn" style={{ marginTop: 8 }}>
+                    Your connected wallet will appear on chain as the sender of this claim, next to the address it pays. Use a relayer if that wallet is the one
+                    that paid for the tickets.
+                  </div>
+                )}
+              </div>
+
+              {unspent.length > 1 && (
+                <div className="row between">
+                  <span className="label" style={{ margin: 0 }}>
+                    How many tickets now
+                  </span>
+                  <div className="stepper">
+                    <button type="button" onClick={() => setCount(n - 1)} disabled={n <= 1 || busy !== null} aria-label="One fewer">
+                      −
+                    </button>
+                    <output>{n}</output>
+                    <button type="button" onClick={() => setCount(n + 1)} disabled={n >= unspent.length || busy !== null} aria-label="One more">
+                      +
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <button type="button" className="btn primary big wide" onClick={() => void spend()} disabled={!ready || busy !== null} data-testid="spend">
+                <Busy busy={busy !== null}>
+                  {busy ??
+                    (action === 'claim'
+                      ? `Claim ${amount((round.tokensPerTicket - fee) * BigInt(n), decimals)} ${sym}`
+                      : `Take back ${amount((round.ticketSize - fee) * BigInt(n))} ${network.currency}`)}
+                </Busy>
+              </button>
+              {n > 1 && action === 'claim' && dest !== 'self' && (
+                <p className="hint">All {n} go to one address, so those tickets can be seen to belong together. For the least to see, claim one ticket per address.</p>
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {done.length > 0 && (
+        <ul className="list" data-testid="done">
+          {done.map((d) => (
+            <li key={d.hash}>
+              <span className="yes">✓</span>
+              <span className="grow small">
+                {action === 'claim' ? 'Claimed to' : 'Paid back to'} <Addr address={d.to} />
+              </span>
+              <Tx hash={d.hash} label="Transaction" />
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// ----------------------------------------------------------------- privacy
+
+function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['state'] }) {
+  const left = round.tickets - round.spent
+  return (
+    <div className="card stack">
+      <h3>What the chain shows</h3>
+      {state === 'Bought' && (
+        <div className="note">
+          A claim hides among <b>{round.tickets}</b> tickets. <b>{round.spent}</b> claimed so far, <b>{left}</b> to go.{' '}
+          {round.tickets < 5 ? 'With so few tickets there is little to hide in.' : round.spent === 0 ? 'The first claims stand out in time; there is no hurry.' : ''}
+        </div>
+      )}
+      <div className="scroll-x">
+        <table className="see">
+          <thead>
+            <tr>
+              <th>Fact</th>
+              <th>Public?</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Which wallets paid, and for how many tickets</td>
+              <td className="yes">Yes</td>
+            </tr>
+            <tr>
+              <td>The one buy, its price, the share per ticket</td>
+              <td className="yes">Yes</td>
+            </tr>
+            <tr>
+              <td>Which addresses received tokens</td>
+              <td className="yes">Yes</td>
+            </tr>
+            <tr>
+              <td>Which paying wallet stands behind a receiving address</td>
+              <td className="no">No</td>
+            </tr>
+            <tr>
+              <td>Which ticket a claim spent</td>
+              <td className="no">No</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p className="small muted">
+        <a href="#/how">The full privacy model</a>, with what can still give you away.
+      </p>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------- audit
+
+function AuditPanel({ id }: { id: bigint }) {
+  const [checks, setChecks] = useState<Check[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const run = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      setChecks((await auditRound(publicClient, network.shoal, id)).checks)
+    } catch (e) {
+      setError(reason(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const failed = checks?.filter((c) => !c.ok).length ?? 0
+  return (
+    <div className="card stack" data-testid="audit-panel">
+      <h3>Check the round yourself</h3>
+      <p className="muted small">
+        Your browser reads every ticket from the contract, rebuilds the round's tree, and sets what the contract owes against what it holds. No server is asked.
+      </p>
+      <button type="button" className="btn" onClick={() => void run()} disabled={busy} data-testid="audit">
+        <Busy busy={busy}>{checks ? 'Check again' : 'Run the checks'}</Busy>
+      </button>
+      {error && <div className="note bad">{error}</div>}
+      {checks && (
+        <>
+          <div className={`note ${failed === 0 ? 'good' : 'bad'}`} data-testid="audit-result">
+            {failed === 0 ? `All ${checks.length} checks passed.` : `${failed} of ${checks.length} checks failed.`}
+          </div>
+          <div>
+            {checks.map((c) => (
+              <div key={c.name} className={`check ${c.ok ? '' : 'no'}`}>
+                <span className="mark">{c.ok ? '✓' : '!'}</span>
+                <div>
+                  <b>{c.name}</b>
+                  <p>{c.detail}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}

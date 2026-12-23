@@ -1,0 +1,276 @@
+import { useEffect, useMemo, useState } from 'react'
+import { formatUnits, parseEther, parseUnits, type Address } from 'viem'
+import * as actions from '../../../sdk/src/actions'
+import { MAX_TICKETS } from '../../../sdk/src/constants'
+import { estimateBuy, readOpenFourToken, type OpenFourToken } from '../../../sdk/src/openfour'
+import { readToken, type TokenInfo } from '../../../sdk/src/round'
+import { WalletModal } from '../components/Header'
+import { Busy, useToast } from '../components/ui'
+import { network } from '../config'
+import { publicClient } from '../lib/chain'
+import { amount, readAddress, reason } from '../lib/format'
+import { useWallet } from '../lib/wallet'
+
+const windows: [string, number][] = [
+  ['2 min', 120],
+  ['15 min', 900],
+  ['1 hour', 3600],
+  ['6 hours', 21600],
+  ['1 day', 86400],
+  ['3 days', 259200],
+]
+const slips: [string, number][] = [
+  ['2%', 2],
+  ['5%', 5],
+  ['10%', 10],
+  ['20%', 20],
+]
+
+/// A decimal number cut to a length a person can read; never rounded up.
+function tidy(n: string): string {
+  const [whole = '0', frac = ''] = n.split('.')
+  if (whole !== '0') return frac ? `${whole}.${frac.slice(0, 2)}`.replace(/\.?0+$/, '') : whole
+  const first = frac.search(/[1-9]/)
+  return first < 0 ? '0' : `0.${frac.slice(0, first + 6)}`.replace(/0+$/, '')
+}
+
+export function NewRound() {
+  const { session } = useWallet()
+  const toast = useToast()
+  const [connect, setConnect] = useState(false)
+  const [tokenText, setTokenText] = useState<string>(network.tokens[0]?.address ?? '')
+  const [of, setOf] = useState<OpenFourToken | null>(null)
+  const [info, setInfo] = useState<TokenInfo | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [sizeText, setSizeText] = useState('0.002')
+  const [minTickets, setMinTickets] = useState('3')
+  const [maxTickets, setMaxTickets] = useState('100')
+  const [commit, setCommit] = useState(900)
+  const [slip, setSlip] = useState(10)
+  const [quote, setQuote] = useState<bigint | null | undefined>(undefined)
+  const [limitText, setLimitText] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const typedToken = readAddress(tokenText)
+  const token: Address | null = typedToken.address
+  const size = useMemo(() => {
+    try {
+      const v = parseEther(sizeText.trim() || '0')
+      return v > 0n ? v : null
+    } catch {
+      return null
+    }
+  }, [sizeText])
+  const min = /^\d+$/.test(minTickets) ? Number(minTickets) : NaN
+  const max = /^\d+$/.test(maxTickets) ? Number(maxTickets) : NaN
+  const countsOk = min >= 2 && max >= min && max <= MAX_TICKETS
+
+  // What OpenFour says about the token.
+  useEffect(() => {
+    setOf(null)
+    setInfo(null)
+    if (!token) return
+    let live = true
+    setChecking(true)
+    Promise.all([readOpenFourToken(publicClient, network.registry, token), readToken(publicClient, token)])
+      .then(([o, i]) => {
+        if (!live) return
+        setOf(o)
+        setInfo(i)
+      })
+      .catch(() => live && setOf({ exists: false, tradable: false, nativeQuoted: false, paused: false, phase: 'Unknown', name: '', symbol: '', presetId: 0n, antiSniper: false, reason: 'OpenFour could not be asked about this token.' }))
+      .finally(() => live && setChecking(false))
+    return () => {
+      live = false
+    }
+  }, [token])
+
+  // OpenFour's price for one ticket at the size of pot the round needs.
+  useEffect(() => {
+    setQuote(undefined)
+    if (!token || !of?.tradable || !size || !countsOk) return
+    let live = true
+    void estimateBuy(publicClient, network.registry, token, size * BigInt(min), network.shoal).then((q) => live && setQuote(q === null ? null : q / BigInt(min)))
+    return () => {
+      live = false
+    }
+  }, [token, of?.tradable, size, min, countsOk])
+
+  // The limit follows the quote until the owner types one.
+  const suggested = quote ? (quote * BigInt(100 - slip)) / 100n : null
+  const decimals = info?.decimals ?? 18
+  const limit = useMemo(() => {
+    if (limitText.trim() === '') return suggested
+    try {
+      const v = parseUnits(limitText.trim(), decimals)
+      return v > 0n ? v : null
+    } catch {
+      return null
+    }
+  }, [limitText, suggested, decimals])
+
+  const ready = token !== null && of?.tradable === true && size !== null && countsOk && limit !== null && limit > 0n
+
+  const create = async () => {
+    if (!session || !ready || !token || !size || !limit) return
+    setBusy(true)
+    try {
+      const now = (await publicClient.getBlock()).timestamp
+      const commitEnd = now + BigInt(commit)
+      const { id, hash } = await actions.createRound(
+        { publicClient, wallet: session.wallet, shoal: network.shoal },
+        { token, ticketSize: size, minTokensPerTicket: limit, minTickets: min, maxTickets: max, commitEnd, executeEnd: commitEnd + 3600n },
+      )
+      toast({ kind: 'good', text: `Round ${id} is open.`, hash })
+      window.location.hash = `#/round/${id}`
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="grid-2">
+      <div className="card stack-l">
+        <div>
+          <h2>Open a round</h2>
+          <p className="muted">Anyone can open a round for a token that is trading on OpenFour. Opening one gives you no say over it afterwards and no cut of it.</p>
+        </div>
+
+        <label className="field">
+          <span>Token address</span>
+          <input type="text" value={tokenText} onChange={(e) => setTokenText(e.target.value)} placeholder="0x…" spellCheck={false} className={typedToken.error ? 'bad' : ''} data-testid="token" />
+          {typedToken.error && <div className="hint bad">{typedToken.error}</div>}
+          {token && checking && <div className="hint">Asking OpenFour…</div>}
+          {token && of && !checking && (
+            <div className={`hint ${of.tradable ? 'good' : 'bad'}`} data-testid="token-status">
+              {of.tradable ? `${of.symbol} (${of.name}) is trading on OpenFour, priced in ${network.currency}.` : of.reason}
+              {of.tradable && of.antiSniper && ' It has an anti-sniper fee in its first blocks.'}
+            </div>
+          )}
+          {network.tokens.length > 0 && (
+            <div className="row" style={{ marginTop: 8 }}>
+              {network.tokens.map((t) => (
+                <button key={t.address} type="button" className="btn small ghost" onClick={() => setTokenText(t.address)} title={t.address}>
+                  {t.note}
+                </button>
+              ))}
+            </div>
+          )}
+        </label>
+
+        <div className="grid-form">
+          <label className="field">
+            <span>Ticket size, in {network.currency}</span>
+            <input type="text" inputMode="decimal" value={sizeText} onChange={(e) => setSizeText(e.target.value)} className={size ? '' : 'bad'} data-testid="size" />
+            <div className="hint">Every ticket costs exactly this.</div>
+          </label>
+          <div>
+            <span className="label">Tickets are sold for</span>
+            <div className="seg">
+              {windows.map(([text, s]) => (
+                <button key={s} type="button" className={commit === s ? 'on' : ''} onClick={() => setCommit(s)}>
+                  {text}
+                </button>
+              ))}
+            </div>
+            <div className="hint">Then anyone has one hour to make the buy.</div>
+          </div>
+          <label className="field">
+            <span>Fewest tickets for the buy</span>
+            <input type="text" inputMode="numeric" value={minTickets} onChange={(e) => setMinTickets(e.target.value)} className={min >= 2 ? '' : 'bad'} data-testid="min" />
+            <div className="hint">At least 2. Below this the round pays everyone back. More tickets hide each claim better.</div>
+          </label>
+          <label className="field">
+            <span>Most tickets</span>
+            <input type="text" inputMode="numeric" value={maxTickets} onChange={(e) => setMaxTickets(e.target.value)} className={countsOk || !(min >= 2) ? '' : 'bad'} data-testid="max" />
+            <div className="hint">Up to {MAX_TICKETS.toLocaleString('en-US')}. This caps the size of the one buy.</div>
+          </label>
+        </div>
+
+        <div className="stack">
+          <span className="label">Price limit: how far under the price now the buy may land</span>
+          <div className="row">
+            <div className="seg">
+              {slips.map(([text, s]) => (
+                <button
+                  key={s}
+                  type="button"
+                  className={limitText === '' && slip === s ? 'on' : ''}
+                  onClick={() => {
+                    setSlip(s)
+                    setLimitText('')
+                  }}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="field">
+            <span>Each ticket must get at least{info ? `, in ${info.symbol}` : ''}</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={limitText !== '' ? limitText : suggested ? tidy(formatUnits(suggested, decimals)) : ''}
+              onChange={(e) => setLimitText(e.target.value)}
+              placeholder={quote === undefined ? 'Pick a token first' : ''}
+              className={limit ? '' : 'bad'}
+              data-testid="limit"
+            />
+          </label>
+          {quote === null && <div className="hint bad">OpenFour gives no price for a pot of this size. Type a limit yourself or change the ticket size.</div>}
+          {quote && info && (
+            <div className="hint">
+              At OpenFour's price now, with {min} tickets in the pot, one ticket gets about {amount(quote, decimals)} {info.symbol}.
+            </div>
+          )}
+          <div className="note">
+            The limit is fixed when the round opens and nobody can change it. If the price runs away before the buy, the buy is not made and every ticket is paid
+            back. That is what stops someone from pushing the price up just before the round buys.
+          </div>
+        </div>
+
+        {session ? (
+          <button type="button" className="btn primary big wide" onClick={() => void create()} disabled={!ready || busy} data-testid="create">
+            <Busy busy={busy}>{busy ? 'Opening…' : 'Open the round'}</Busy>
+          </button>
+        ) : (
+          <button type="button" className="btn primary big wide" onClick={() => setConnect(true)}>
+            Connect a wallet to open a round
+          </button>
+        )}
+        {connect && <WalletModal onClose={() => setConnect(false)} />}
+      </div>
+
+      <div className="stack-l">
+        <div className="card stack">
+          <h3>What you are setting</h3>
+          <div className="kv">
+            <div>
+              <span>Smallest buy</span>
+              <b className="num">
+                {size && min >= 2 ? amount(size * BigInt(min)) : '—'} {network.currency}
+              </b>
+            </div>
+            <div>
+              <span>Largest buy</span>
+              <b className="num">
+                {size && countsOk ? amount(size * BigInt(max)) : '—'} {network.currency}
+              </b>
+            </div>
+          </div>
+          <p className="small muted">A large buy moves the price on a bonding curve. The price limit is per ticket, so the more tickets join, the closer the buy comes to it.</p>
+        </div>
+        <div className="card stack">
+          <h3>Which tokens work</h3>
+          <p className="small muted">
+            Tokens created through OpenFour that are still on their bonding curve and priced in {network.currency}. The contract asks OpenFour itself, so a token
+            OpenFour does not know, or one that has moved on to a DEX, is refused.
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}

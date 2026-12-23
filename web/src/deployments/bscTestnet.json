@@ -1,0 +1,15 @@
+{
+  "key": "bscTestnet",
+  "name": "BNB Chain Testnet",
+  "chainId": 97,
+  "test": true,
+  "currency": "tBNB",
+  "rpc": ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
+  "explorer": "https://testnet.bscscan.com",
+  "registry": "0x0000000000000000000000000000000000000000",
+  "verifier": "0x0000000000000000000000000000000000000000",
+  "shoal": "0x0000000000000000000000000000000000000000",
+  "tokens": [],
+  "relayerUrl": "",
+  "demo": null
+}

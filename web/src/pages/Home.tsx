@@ -1,0 +1,110 @@
+import { ShoalCanvas } from '../components/Shoal'
+import { StatePill, TokenBadge } from '../components/ui'
+import { network } from '../config'
+import { amount, duration } from '../lib/format'
+import { liveState, useNow, useRounds, type RoundView } from '../lib/hooks'
+
+export function Home() {
+  const { data, error } = useRounds()
+  const now = useNow()
+  return (
+    <>
+      <section className="hero">
+        <ShoalCanvas />
+        <div className="hero-in">
+          <div className="eyebrow">Private moves, public memes</div>
+          <h1>
+            Buy together. <span>Hold privately.</span>
+          </h1>
+          <p className="lead">
+            A Shoal round gathers equal tickets for an OpenFour token and makes one buy for everyone, at one price. Then each ticket takes its share to any
+            address, with a zero-knowledge proof that says "one of the tickets" and never which.
+          </p>
+          <div className="row">
+            <a className="btn primary big" href={network.test && network.demo ? '#/demo' : '#/new'}>
+              {network.test && network.demo ? 'Watch it run' : 'Open a round'}
+            </a>
+            <a className="btn big" href="#/how">
+              How it works
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <section className="grid-3 steps" style={{ marginTop: 26 }}>
+        <div className="card flat step">
+          <h3>Take tickets</h3>
+          <p>Every ticket costs the same. Your wallet pays; the ticket itself belongs to a key only you hold.</p>
+        </div>
+        <div className="card flat step">
+          <h3>One buy for all</h3>
+          <p>When the round closes, anyone can run it. The whole pot goes into OpenFour once, so nobody gets in ahead of anybody.</p>
+        </div>
+        <div className="card flat step">
+          <h3>Claim anywhere</h3>
+          <p>Prove you hold a ticket without showing which, and the tokens land on an address nobody can tie to the wallet that paid.</p>
+        </div>
+      </section>
+
+      <div className="section-head">
+        <div>
+          <h2>Rounds</h2>
+          <p>Read live from the contract on {network.name}.</p>
+        </div>
+        <a className="btn" href="#/new">
+          Open a round
+        </a>
+      </div>
+
+      {error && !data && <div className="note bad">The network did not answer: {error}</div>}
+      {!data && !error && <div className="empty">Reading the rounds…</div>}
+      {data && data.length === 0 && (
+        <div className="empty">
+          No round has been opened yet. <a href="#/new">Open the first one.</a>
+        </div>
+      )}
+      {data && data.length > 0 && (
+        <div className="grid-3" data-testid="rounds">
+          {data.map((r) => (
+            <RoundCard key={r.id.toString()} r={r} now={now} />
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
+function RoundCard({ r, now }: { r: RoundView; now: number }) {
+  const state = liveState(r, now)
+  const pot = r.ticketSize * BigInt(r.tickets)
+  const left =
+    state === 'Open' ? `Closes in ${duration(Number(r.commitEnd) - now)}` : state === 'Ready' ? `Buy within ${duration(Number(r.executeEnd) - now)}` : state === 'Bought' ? `${r.spent} of ${r.tickets} claimed` : `${r.spent} of ${r.tickets} paid back`
+  const fill = state === 'Open' || state === 'Ready' ? Math.min(100, (r.tickets / Math.max(r.minTickets, 1)) * 100) : r.tickets === 0 ? 0 : (r.spent / r.tickets) * 100
+  return (
+    <a className="card round-card stack" href={`#/round/${r.id}`} data-testid={`round-card-${r.id}`}>
+      <div className="row between">
+        <TokenBadge symbol={r.tokenInfo.symbol} name={r.tokenInfo.name} address={r.token} />
+        <StatePill state={state} />
+      </div>
+      <div className="kv">
+        <div>
+          <span>Tickets</span>
+          <b className="num">{r.tickets}</b>
+        </div>
+        <div>
+          <span>Pot</span>
+          <b className="num">
+            {amount(pot)} {network.currency}
+          </b>
+        </div>
+      </div>
+      <div className="bar" aria-hidden="true">
+        <i style={{ width: `${fill}%` }} />
+      </div>
+      <div className="row between small muted">
+        <span>Round {r.id.toString()}</span>
+        <span>{left}</span>
+      </div>
+    </a>
+  )
+}

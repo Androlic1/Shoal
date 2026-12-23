@@ -1,0 +1,71 @@
+import { formatUnits, isAddress, type Address } from 'viem'
+
+export function short(address: string, head = 6, tail = 4): string {
+  return address.length <= head + tail + 2 ? address : `${address.slice(0, head)}…${address.slice(-tail)}`
+}
+
+/// A token or coin amount with at most `digits` significant decimals.
+export function amount(value: bigint, decimals = 18, digits = 4): string {
+  const s = formatUnits(value, decimals)
+  const [whole = '0', frac = ''] = s.split('.')
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  if (!frac || /^0*$/.test(frac)) return grouped
+  if (whole !== '0') return `${grouped}.${frac.slice(0, Math.min(digits, 2))}`.replace(/\.?0+$/, '')
+  const firstNonZero = frac.search(/[1-9]/)
+  return `0.${frac.slice(0, firstNonZero + digits)}`.replace(/0+$/, '')
+}
+
+export function duration(seconds: number): string {
+  if (seconds <= 0) return 'now'
+  const d = Math.floor(seconds / 86400)
+  const h = Math.floor((seconds % 86400) / 3600)
+  const m = Math.floor((seconds % 3600) / 60)
+  const s = Math.floor(seconds % 60)
+  if (d > 0) return `${d}d ${h}h`
+  if (h > 0) return `${h}h ${m}m`
+  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`
+  return `${s}s`
+}
+
+export function when(timestamp: bigint | number): string {
+  return new Date(Number(timestamp) * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/// A short reason for a failed call, in plain words.
+export function reason(e: unknown): string {
+  const err = e as { shortMessage?: string; message?: string; cause?: { data?: { errorName?: string; args?: unknown[] }; shortMessage?: string; code?: number }; code?: number; name?: string }
+  const name = err?.cause?.data?.errorName
+  const known: Record<string, string> = {
+    NotAnOpenFourToken: 'OpenFour does not know this token.',
+    TokenNotTradable: 'This token is not trading on OpenFour right now.',
+    QuoteNotNative: 'This token is not priced in the native coin.',
+    BadTimes: 'The times are out of range.',
+    BadTicketCount: 'The ticket limits are out of range.',
+    BadTicketSize: 'The ticket size and the price limit must be above zero.',
+    WrongValue: 'The payment does not match the ticket price.',
+    RoundFull: 'The round has no tickets left.',
+    TooManyTickets: 'One purchase can hold 1 to 32 tickets.',
+    NothingBought: 'OpenFour could not meet the price limit.',
+    TicketAlreadySpent: 'This ticket was already paid out.',
+    InvalidProof: 'The proof was not accepted.',
+    FeeTooHigh: 'The relayer fee is over the limit.',
+    TransferFailed: 'A transfer failed; the recipient may refuse this token or coin.',
+    WrongState: 'The round is not in the right state for this.',
+    WrongRoot: 'The round changed while the proof was made. Try again.',
+  }
+  if (name && known[name]) return known[name]
+  if (name) return `The contract refused: ${name}.`
+  if (err?.code === 4001 || err?.cause?.code === 4001 || /user rejected|denied/i.test(err?.message ?? '')) return 'You declined the request in your wallet.'
+  if (/insufficient funds/i.test(err?.message ?? '')) return 'This wallet does not hold enough coin for the payment and the network fee.'
+  return err?.shortMessage ?? err?.cause?.shortMessage ?? err?.message?.split('\n')[0] ?? 'Something went wrong.'
+}
+
+/// Reads an address as typed. Mixed-case addresses carry a checksum in their
+/// capital letters; one that does not match is most likely a typo.
+export function readAddress(text: string): { address: Address | null; error: string | null } {
+  const t = text.trim()
+  if (t === '') return { address: null, error: null }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(t)) return { address: null, error: 'This is not an address.' }
+  if (!isAddress(t)) return { address: null, error: 'The capital letters of this address do not match its checksum. Check it for a typo, or paste it in lower case.' }
+  return { address: t as Address, error: null }
+}

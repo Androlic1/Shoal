@@ -1,0 +1,259 @@
+import { useRef, useState } from 'react'
+import { erc20Abi, parseEther, type Address, type Hex } from 'viem'
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
+import * as actions from '../../../sdk/src/actions'
+import { auditRound } from '../../../sdk/src/audit'
+import { ACTION_CLAIM } from '../../../sdk/src/constants'
+import { findTickets, nextCommitments, vaultFromSignature, vaultMessage } from '../../../sdk/src/keys'
+import { estimateBuy } from '../../../sdk/src/openfour'
+import { proveSpend } from '../../../sdk/src/proof'
+import { relayFee, relayRequest } from '../../../sdk/src/relay'
+import { readRound, readTickets, readToken } from '../../../sdk/src/round'
+import { Addr, Busy, Tx } from '../components/ui'
+import { ARTIFACTS, network } from '../config'
+import { publicClient } from '../lib/chain'
+import { amount, reason } from '../lib/format'
+import { getRelayer } from '../lib/relayer'
+import { demoWallet } from '../lib/wallet'
+
+type Step = { title: string; state: 'wait' | 'now' | 'done' | 'fail'; detail?: string; hashes: string[] }
+type Row = { payer: Address; tickets: number }
+type Result = { round: bigint; symbol: string; payers: Row[]; receivers: Address[]; share: string }
+
+const titles = [
+  'Open a round',
+  'Three wallets take tickets',
+  'The sale closes',
+  'One buy through OpenFour',
+  'Each ticket claims to a new address, through the relayer',
+  'Check the round',
+]
+const COUNTS = [2, 1, 2]
+const SIZE = parseEther('0.0005')
+const WINDOW = 50
+
+export function DemoPage() {
+  const [steps, setSteps] = useState<Step[]>(titles.map((title) => ({ title, state: 'wait', hashes: [] })))
+  const [running, setRunning] = useState(false)
+  const [result, setResult] = useState<Result | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const alive = useRef(true)
+
+  if (!network.test || !network.demo) {
+    return (
+      <div className="card center stack">
+        <h2>The live demo runs on a test network</h2>
+        <p className="muted">This build is for {network.name}, where coin is real, so the page carries no demo wallets.</p>
+      </div>
+    )
+  }
+  const demo = network.demo
+  const token = network.tokens[0]?.address
+
+  const set = (i: number, patch: Partial<Step>) => setSteps((all) => all.map((s, j) => (j === i ? { ...s, ...patch } : s)))
+  const add = (i: number, hash: string) => setSteps((all) => all.map((s, j) => (j === i ? { ...s, hashes: [...s.hashes, hash] } : s)))
+
+  const run = async () => {
+    if (!token) return
+    alive.current = true
+    setRunning(true)
+    setResult(null)
+    setError(null)
+    setSteps(titles.map((title) => ({ title, state: 'wait', hashes: [] })))
+    let at = 0
+    try {
+      const wallets = demo.wallets.slice(0, 3).map((k: Hex) => demoWallet(k))
+      const ctx = (i: number) => ({ publicClient, wallet: wallets[i]!, shoal: network.shoal })
+      const info = await readToken(publicClient, token)
+
+      // 1. A round.
+      set(0, { state: 'now', detail: 'Asking OpenFour for its price…' })
+      const total = COUNTS.reduce((a, b) => a + b, 0)
+      const quote = await estimateBuy(publicClient, network.registry, token, SIZE * BigInt(total), network.shoal)
+      if (!quote) throw new Error('OpenFour gives no price for this token right now.')
+      const limit = ((quote / BigInt(total)) * 80n) / 100n
+      const now = (await publicClient.getBlock()).timestamp
+      const commitEnd = now + BigInt(WINDOW)
+      const made = await actions.createRound(ctx(0), { token, ticketSize: SIZE, minTokensPerTicket: limit, minTickets: 2, maxTickets: 50, commitEnd, executeEnd: commitEnd + 3600n })
+      const id = made.id
+      add(0, made.hash)
+      set(0, { state: 'done', detail: `Round ${id} for ${info.symbol}: tickets of ${amount(SIZE)} ${network.currency}, sold for ${WINDOW} seconds, at least ${amount(limit, info.decimals)} ${info.symbol} per ticket.` })
+
+      // 2. Tickets.
+      at = 1
+      set(1, { state: 'now' })
+      const vaults = await Promise.all(
+        wallets.map(async (w) => vaultFromSignature(await w.signMessage({ account: w.account!, message: vaultMessage(network.chainId, network.shoal) }), network.chainId, network.shoal)),
+      )
+      for (let i = 0; i < 3; i++) {
+        const tickets = await readTickets(publicClient, network.shoal, id)
+        add(1, await actions.buyTickets(ctx(i), id, nextCommitments(vaults[i]!, id, tickets, COUNTS[i]!), SIZE))
+        set(1, { detail: `${COUNTS.slice(0, i + 1).reduce((a, b) => a + b, 0)} of ${total} tickets taken.` })
+      }
+      set(1, { state: 'done', detail: `Wallets paid for ${COUNTS.join(', ')} tickets. That much is public.` })
+
+      // 3. The close.
+      at = 2
+      for (;;) {
+        const left = Number(commitEnd) - Number((await publicClient.getBlock()).timestamp)
+        if (left < 0) break
+        set(2, { state: 'now', detail: `Closing in ${left + 1} s…` })
+        await new Promise((r) => setTimeout(r, 1_000))
+        if (!alive.current) return
+      }
+      set(2, { state: 'done', detail: 'No more tickets can be taken.' })
+
+      // 4. The buy.
+      at = 3
+      set(3, { state: 'now' })
+      add(3, await actions.execute(ctx(2), id))
+      const round = await readRound(publicClient, network.shoal, id)
+      set(3, { state: 'done', detail: `Every ticket got ${amount(round.tokensPerTicket, info.decimals)} ${info.symbol}. One price for all ${total}.` })
+
+      // 5. Claims.
+      at = 4
+      set(4, { state: 'now' })
+      const relayer = getRelayer()
+      if (!relayer) throw new Error('No relayer is set up.')
+      const rinfo = await relayer.info()
+      const fee = relayFee(rinfo.feeBps, round.tokensPerTicket)
+      const tickets = await readTickets(publicClient, network.shoal, id)
+      const receivers: Address[] = []
+      let n = 0
+      for (let i = 0; i < 3; i++) {
+        for (const t of findTickets(vaults[i]!, id, tickets)) {
+          n++
+          set(4, { detail: `Making proof ${n} of ${total} in this browser…` })
+          const to = privateKeyToAccount(generatePrivateKey()).address
+          const proof = await proveSpend(t.identity, tickets, { chainId: network.chainId, shoal: network.shoal, round: id, action: ACTION_CLAIM, to, relayer: rinfo.relayer, fee }, ARTIFACTS)
+          set(4, { detail: `Sending claim ${n} of ${total} through the relayer…` })
+          add(4, await relayer.send(relayRequest(network.chainId, network.shoal, id, 'claim', to, rinfo.relayer, fee, proof)))
+          receivers.push(to)
+          if (!alive.current) return
+        }
+      }
+      const held = await Promise.all(receivers.map((a) => publicClient.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [a] })))
+      if (!held.every((h) => h === round.tokensPerTicket - fee)) throw new Error('A new address does not hold what it should.')
+      set(4, { state: 'done', detail: `${total} new addresses hold ${amount(round.tokensPerTicket - fee, info.decimals)} ${info.symbol} each. The relayer kept ${rinfo.feeBps / 100}%.` })
+
+      // 6. The audit.
+      at = 5
+      set(5, { state: 'now' })
+      const { checks } = await auditRound(publicClient, network.shoal, id)
+      const bad = checks.filter((c) => !c.ok)
+      if (bad.length > 0) throw new Error(`The check "${bad[0]!.name}" failed.`)
+      set(5, { state: 'done', detail: `All ${checks.length} checks passed, in this browser.` })
+
+      setResult({
+        round: id,
+        symbol: info.symbol,
+        payers: wallets.map((w, i) => ({ payer: w.account!.address, tickets: COUNTS[i]! })),
+        receivers,
+        share: amount(round.tokensPerTicket - fee, info.decimals),
+      })
+    } catch (e) {
+      set(at, { state: 'fail', detail: reason(e) })
+      setError(reason(e))
+    } finally {
+      setRunning(false)
+    }
+  }
+
+  return (
+    <div className="stack-l">
+      <div>
+        <h2>Watch a whole round, live</h2>
+        <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
+          One button runs a real round on {network.name} with three demo wallets: tickets, the one buy through OpenFour, private claims, and the check. Every
+          step is a real transaction you can open. It takes about a minute and a half.
+        </p>
+      </div>
+      <div className="grid-2">
+        <div className="card stack">
+          <button type="button" className="btn primary big" onClick={() => void run()} disabled={running || !token} data-testid="demo-run">
+            <Busy busy={running}>{running ? 'Running…' : result || error ? 'Run it again' : 'Run the round'}</Busy>
+          </button>
+          {!token && <div className="note warn">No OpenFour token is set for this network.</div>}
+          <ol className="timeline" data-testid="demo-steps">
+            {steps.map((s, i) => (
+              <li key={s.title} className={s.state === 'wait' ? '' : s.state} data-testid={`demo-step-${i}`} data-state={s.state}>
+                <i />
+                <b>{s.title}</b>
+                {s.detail && <p>{s.detail}</p>}
+                {s.hashes.length > 0 && (
+                  <p className="row" style={{ gap: 10 }}>
+                    {s.hashes.map((h, j) => (
+                      <Tx key={h} hash={h} label={s.hashes.length > 1 ? `tx ${j + 1}` : 'transaction'} />
+                    ))}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ol>
+          {error && <div className="note bad">The run stopped: {error} The demo wallets are shared; if someone else is running it right now, try again in a moment.</div>}
+        </div>
+
+        <div className="stack-l">
+          {result ? (
+            <div className="card stack" data-testid="demo-result">
+              <h3>What an observer has now</h3>
+              <div className="grid-form">
+                <div>
+                  <div className="label">Wallets that paid</div>
+                  <ul className="list">
+                    {result.payers.map((p) => (
+                      <li key={p.payer}>
+                        <span className="grow">
+                          <Addr address={p.payer} />
+                        </span>
+                        <span className="muted small">
+                          {p.tickets} ticket{p.tickets === 1 ? '' : 's'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <div className="label">Addresses that hold {result.symbol}</div>
+                  <ul className="list">
+                    {result.receivers.map((r) => (
+                      <li key={r}>
+                        <span className="grow">
+                          <Addr address={r} />
+                        </span>
+                        <span className="muted small num">{result.share}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              <div className="note good">
+                Two lists, and nothing on chain that joins a line on the left to a line on the right. Every claim was sent by the relayer and every proof says only
+                "one of the five tickets".
+              </div>
+              <a className="btn" href={`#/round/${result.round}`}>
+                Open round {result.round.toString()}
+              </a>
+            </div>
+          ) : (
+            <div className="card stack">
+              <h3>What you will see</h3>
+              <p className="muted">
+                At the end the page puts two lists side by side: the wallets that paid, and the addresses that hold the tokens. The point of Shoal is that nothing
+                joins them.
+              </p>
+            </div>
+          )}
+          <div className="card stack">
+            <h3>What is real here and what is not</h3>
+            <ul className="stack muted small" style={{ margin: 0, paddingLeft: 18 }}>
+              <li>The contract, the proofs, the transactions and the OpenFour buy are real, on a test network whose coin has no value.</li>
+              <li>The three paying wallets and the relayer use keys published in this page, so that no wallet or coin is needed to watch.</li>
+              <li>The relayer runs inside this page here. On a network with real coin it is a separate service; its code is in the repository.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
