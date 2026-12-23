@@ -1,4 +1,5 @@
 import type { Hash } from 'viem'
+import { execute } from '../../../sdk/src/actions'
 import { quoteSpend, relay, RelayerClient, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
 import type { Round } from '../../../sdk/src/round'
 import { network } from '../config'
@@ -13,7 +14,7 @@ export type Relayer = {
   /// What one spend of this round costs, with or without coin for the new address.
   quote: (round: Round, action: 'claim' | 'refund', wantGift: boolean) => Promise<RelayQuote>
   send: (req: RelayRequest) => Promise<Hash>
-  /// Asks the relayer to make a round's buy; only a relayer service that says it does.
+  /// Asks the relayer to make a round's buy; only a relayer that says it does, for rounds that named it as runner.
   run?: (round: bigint) => Promise<Hash>
 }
 
@@ -29,7 +30,7 @@ export function getRelayer(): Relayer | null {
     const wallet = demoWallet(network.demo.relayerKey)
     const gift = BigInt(network.demo.gift ?? '0')
     const relayer = wallet.account!.address
-    const info: RelayInfo = { chainId: network.chainId, shoal: network.shoal, relayer, feeBps: network.demo.feeBps, gift: gift.toString() }
+    const info: RelayInfo = { chainId: network.chainId, shoal: network.shoal, relayer, feeBps: network.demo.feeBps, gift: gift.toString(), runsBuys: true, privateBuys: false, runner: relayer }
     const ctx = { publicClient, wallet, shoal: network.shoal, registry: network.registry, chainId: network.chainId, feeBps: network.demo.feeBps, gift, coverGas: false }
     return {
       kind: 'built-in',
@@ -41,6 +42,12 @@ export function getRelayer(): Relayer | null {
           () => relay(ctx, req),
           () => relay(ctx, req),
         )
+        queue = next.catch(() => undefined)
+        return next
+      },
+      run: (round) => {
+        const job = () => execute({ publicClient, wallet, shoal: network.shoal }, round)
+        const next = queue.then(job, job)
         queue = next.catch(() => undefined)
         return next
       },

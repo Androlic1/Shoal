@@ -2,11 +2,14 @@
 // address has no coin for gas, and is paid the fee the proof names.
 //
 //   RPC_URL=...  SHOAL=0x...  REGISTRY=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [GIFT_WEI=20000000000000] [COVER_GAS=1] [GAS_PRICE_WEI=...]
-//   [PORT=8787] [ORIGIN=*] [RUN_BUYS=1] [PRIVATE_RPC_URL=...]  npx tsx relayer/server.ts
+//   [PORT=8787] [ORIGIN=*] [RUN_BUYS=1] [PRIVATE_RPC_URL=...] [RUN_KEY=0x...] [BUYS_PER_HOUR=30]  npx tsx relayer/server.ts
 //
-// With RUN_BUYS it also makes a round's one buy when asked (POST /run), and
-// with PRIVATE_RPC_URL it hands that buy only to a private transaction
-// endpoint, so that it is not seen in the public mempool before its block.
+// With RUN_BUYS it also makes the one buy of a round that named it as runner,
+// when asked (POST /run). With PRIVATE_RPC_URL it hands that buy only to a
+// private transaction endpoint, so that it is not seen in the public mempool
+// before its block; for the round's first minutes nobody else may make the
+// buy, so nobody can wrap it in a trade of their own. RUN_KEY is a separate
+// key for buys, so that a buy that is slow to land never holds up claims.
 //
 // It never learns which ticket a request spends, and cannot change where the
 // money goes. It does see the address of whoever connects to it; see README.
@@ -36,6 +39,10 @@ export type RelayerOptions = {
   runBuys?: boolean
   /// Where to hand that buy, if not to the public node.
   privateRpcUrl?: string
+  /// A key of its own for buys; the relayer's key if left out.
+  runKey?: Hex
+  /// The most buys it makes in an hour (default 30).
+  buysPerHour?: number
 }
 
 const MAX_BODY = 16_384
@@ -46,6 +53,8 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
   const chainId = await publicClient.getChainId()
   const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: { default: { http: [o.rpcUrl] } } }
   const wallet = createWalletClient({ account, chain, transport: transport(o.rpcUrl) })
+  const runAccount = o.runKey ? privateKeyToAccount(o.runKey) : account
+  const runWallet = o.runKey ? createWalletClient({ account: runAccount, chain, transport: transport(o.rpcUrl) }) : wallet
   const info: RelayInfo = {
     chainId,
     shoal: o.shoal,
@@ -54,6 +63,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     gift: o.gift.toString(),
     runsBuys: o.runBuys === true,
     privateBuys: o.runBuys === true && !!o.privateRpcUrl,
+    ...(o.runBuys === true ? { runner: runAccount.address } : {}),
   }
   const ctx = {
     publicClient: createPublicClient({ chain, transport: transport(o.rpcUrl) }),
@@ -76,6 +86,15 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
   }
 
   const tried = new Map<string, number>()
+  const buyTimes: number[] = []
+  // Buys from a key of their own wait in their own line, apart from claims.
+  let buyQueue: Promise<unknown> = Promise.resolve()
+  const buysInOrder = <T>(job: () => Promise<T>): Promise<T> => {
+    if (!o.runKey) return inOrder(job)
+    const next = buyQueue.then(job, job)
+    buyQueue = next.catch(() => undefined)
+    return next
+  }
   const seen = new Map<string, number[]>()
   const allowed = (who: string): boolean => {
     const now = Date.now()
@@ -149,14 +168,22 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         const round = (body as unknown as { round?: unknown }).round
         if (typeof round !== 'string' || !/^\d{1,30}$/.test(round)) return reply(400, { error: 'Bad request.' })
         const id = BigInt(round)
-        // A buy that failed is not tried again at once, so that the relayer's coin cannot be burnt on one round.
-        const last = tried.get(round) ?? 0
-        if (Date.now() - last < 60_000) return reply(429, { error: 'This buy was just tried. Try again in a minute.' })
-        inOrder(async () => {
+        // One spelling per round, noted before anything is queued, so that a buy that
+        // failed is not tried again at once and the relayer's coin cannot be burnt on one round.
+        const key = id.toString()
+        const now = Date.now()
+        if (now - (tried.get(key) ?? 0) < 60_000) return reply(429, { error: 'This buy was just tried. Try again in a minute.' })
+        while (buyTimes.length && now - buyTimes[0]! > 3_600_000) buyTimes.shift()
+        if (buyTimes.length >= (o.buysPerHour ?? 30)) return reply(429, { error: 'The relayer has made its buys for this hour.' })
+        tried.set(key, now)
+        if (tried.size > 10_000) for (const [k, t] of tried) if (now - t >= 60_000) tried.delete(k)
+        buysInOrder(async () => {
           const r = await readRound(ctx.publicClient, o.shoal, id)
           if (r.state !== 'Ready') throw new RelayRefused('This round is not waiting for its buy.')
-          tried.set(round, Date.now())
-          const c = { publicClient: ctx.publicClient, wallet, shoal: o.shoal }
+          // Only rounds that asked for this relayer: their opener chose to have the buy made here.
+          if (r.runner?.toLowerCase() !== runAccount.address.toLowerCase()) throw new RelayRefused('This round did not name this relayer as its runner.')
+          buyTimes.push(Date.now())
+          const c = { publicClient: ctx.publicClient, wallet: runWallet, shoal: o.shoal }
           return o.privateRpcUrl ? executePrivately(c, id, o.privateRpcUrl) : execute(c, id)
         }).then(
           (hash) => reply(200, { hash }),
@@ -231,6 +258,8 @@ if (isMain) {
       perMinute: Number(process.env.PER_MINUTE ?? 20),
       runBuys: process.env.RUN_BUYS === '1',
       privateRpcUrl: process.env.PRIVATE_RPC_URL || undefined,
+      runKey: /^0x[0-9a-fA-F]{64}$/.test(process.env.RUN_KEY ?? '') ? (process.env.RUN_KEY as Hex) : undefined,
+      buysPerHour: /^\d{1,6}$/.test(process.env.BUYS_PER_HOUR ?? '') ? Number(process.env.BUYS_PER_HOUR) : undefined,
     },
     port,
   )

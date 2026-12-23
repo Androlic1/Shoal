@@ -194,7 +194,15 @@ export function How() {
         <p>
           A claim hides among the wallets that paid into its round, so a round few wallets paid into hides little. Whoever opens a round can set the fewest different wallets that
           must take tickets. The contract counts them, and below that number it does not buy: the round fails and every ticket is paid back. It counts wallets, not people, like the
-          cap above; what it gives a buyer is a number known before paying, kept by the contract and not by a promise.
+          cap above; what it gives a buyer is a number known before paying, kept by the contract and not by a promise. Such a round must also cap the tickets per wallet, tightly
+          enough that fewer wallets cannot take every ticket; otherwise one wallet could fill the round, fail it and be paid back in full.
+        </p>
+        <h3>Who makes the buy</h3>
+        <p>
+          Anyone may make a round's buy, so no round waits on one person. That also means a contract could buy, make the round's buy and sell, all in one transaction, and keep what
+          the price limit leaves room for. A round can name a runner: for the first five minutes after the sale closes only that address may make the buy, and anyone after that. A
+          relayer that is the runner can hand its transaction straight to block builders, so that it is first seen inside its block. The runner cannot change the price limit, the
+          size of the buy or where the tokens go.
         </p>
         <p>
           A sealed launch also refuses sells until its opening round has bought, and it works with this Shoal contract only: the address is fixed in the module's code, so a launch

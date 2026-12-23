@@ -3,7 +3,7 @@ import { erc20Abi, type Address } from 'viem'
 import { auditRound, type Check } from '../../../sdk/src/audit'
 import { shoalAbi } from '../../../sdk/src/abi'
 import * as actions from '../../../sdk/src/actions'
-import { ACTION_CLAIM, ACTION_REFUND, MAX_TICKETS_PER_CALL } from '../../../sdk/src/constants'
+import { ACTION_CLAIM, ACTION_REFUND, MAX_TICKETS_PER_CALL, RUNNER_TIME } from '../../../sdk/src/constants'
 import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
 import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
 import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
@@ -13,7 +13,7 @@ import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
 import { ARTIFACTS, network } from '../config'
 import { publicClient } from '../lib/chain'
-import { amount, duration, readAddress, reason, when } from '../lib/format'
+import { amount, duration, readAddress, reason, short, when } from '../lib/format'
 import { liveState, useNow, useRound, type RoundView } from '../lib/hooks'
 import { getRelayer } from '../lib/relayer'
 import { download, listFresh, makeFresh, obtainVault, useVault, type Fresh } from '../lib/vault'
@@ -123,6 +123,11 @@ export function RoundPage({ id }: { id: bigint }) {
           </b>
           . Otherwise every ticket is paid back in full. Token <Addr address={round.token} />.
         </p>
+        {round.runner && (
+          <p className="small muted" data-testid="runner-line">
+            The buy: for the first five minutes after the sale closes only this round's runner, <Addr address={round.runner} />, may make it; after that, anyone.
+          </p>
+        )}
         <SealedNote round={round} state={state} />
       </div>
 
@@ -430,19 +435,25 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
   const [busy, setBusy] = useState(false)
   const quote = useQuote(round, round.tickets)
   // A relayer service may offer to make the buy, and to keep it out of the public mempool.
+  // It makes buys only for rounds that named it as their runner.
   const [offer, setOffer] = useState<{ private: boolean } | null>(null)
   useEffect(() => {
     const relayer = getRelayer()
-    if (!relayer?.run) return
+    if (!relayer?.run || !round.runner) return
     let live = true
     relayer.info().then(
-      (i) => live && i.runsBuys && setOffer({ private: i.privateBuys === true }),
+      (i) => live && i.runsBuys && i.runner?.toLowerCase() === round.runner?.toLowerCase() && setOffer({ private: i.privateBuys === true }),
       () => undefined,
     )
     return () => {
       live = false
     }
-  }, [])
+  }, [round.runner])
+  // For the first minutes after the close only the round's runner may make the buy.
+  const now = useNow()
+  const openToAll = Number(round.commitEnd) + RUNNER_TIME
+  const runnersTime = round.runner !== null && now < openToAll
+  const iAmRunner = round.runner !== null && session?.address.toLowerCase() === round.runner.toLowerCase()
   const viaRelayer = async () => {
     const relayer = getRelayer()
     if (!relayer?.run) return
@@ -474,12 +485,19 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
     <div className="card stack" data-testid="run-panel">
       <h2>Make the buy</h2>
       <p className="muted">
-        The sale is closed. Anyone may press the button: the contract sends the whole pot to OpenFour in one buy and takes nothing for itself. Whoever presses cannot change the
-        price limit or where the tokens go.
+        The sale is closed. {round.runner ? 'The contract' : 'Anyone may press the button: the contract'} sends the whole pot to OpenFour in one buy and takes nothing for itself.
+        Whoever makes the buy cannot change the price limit or where the tokens go.
       </p>
+      {round.runner && (
+        <p className="note" data-testid="runner-note">
+          {runnersTime
+            ? `Until ${when(openToAll)} only this round's runner (${short(round.runner)}) may make the buy, so that nobody can wrap it in a trade of their own. After that, anyone may.`
+            : `This round's runner (${short(round.runner)}) did not make the buy in its five minutes, so anyone may make it now.`}
+        </p>
+      )}
       <QuoteLine round={round} quote={quote} />
       {session ? (
-        <button type="button" className="btn primary big wide" onClick={() => void run()} disabled={busy} data-testid="run">
+        <button type="button" className="btn primary big wide" onClick={() => void run()} disabled={busy || (runnersTime && !iAmRunner)} data-testid="run">
           <Busy busy={busy}>{busy ? 'Buying…' : `Buy with ${amount(round.ticketSize * BigInt(round.tickets), round.pay.decimals)} ${round.pay.symbol}`}</Busy>
         </button>
       ) : (

@@ -78,7 +78,8 @@ contract ProofsTest is ProofMaker {
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
             0,
-            0
+            0,
+            address(0)
         );
         c = _commitments(_seeds(n));
         vm.prank(alice);
@@ -183,7 +184,8 @@ contract ProofsTest is ProofMaker {
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
             0,
-            0
+            0,
+            address(0)
         );
         vm.prank(alice);
         shoal.buyTickets{value: 3 * SIZE}(b, c);

@@ -47,7 +47,8 @@ contract ShoalTest is Test {
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
             0,
-            0
+            0,
+            address(0)
         );
     }
 
@@ -214,7 +215,8 @@ contract ShoalTest is Test {
             uint64(vm.getBlockTimestamp() + 1 hours),
             uint64(vm.getBlockTimestamp() + 2 hours),
             0,
-            0
+            0,
+            address(0)
         );
         _buyQuoted(alice, failing, 1);
         vm.warp(vm.getBlockTimestamp() + 1 hours);
@@ -275,7 +277,8 @@ contract ShoalTest is Test {
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
             3,
-            0
+            0,
+            address(0)
         );
         assertEq(shoal.roundOf(id).maxPerWallet, 3);
         _buy(alice, id, 2);
@@ -291,7 +294,7 @@ contract ShoalTest is Test {
         assertEq(shoal.roundOf(id).tickets, 6);
     }
 
-    function _createWithWallets(uint32 minT, uint32 minWallets) internal returns (uint256) {
+    function _createWithWallets(uint32 minT, uint32 perWallet, uint32 minWallets) internal returns (uint256) {
         return shoal.createRound(
             address(token),
             SIZE,
@@ -300,18 +303,18 @@ contract ShoalTest is Test {
             100,
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
-            0,
-            minWallets
+            perWallet,
+            minWallets,
+            address(0)
         );
     }
 
     function test_too_few_wallets_fails_the_round_and_pays_back() public {
-        uint256 id = _createWithWallets(2, 3);
+        uint256 id = _createWithWallets(2, 10, 3);
         assertEq(shoal.roundOf(id).minWallets, 3);
         // Plenty of tickets, but from two wallets only.
         _buy(alice, id, 10);
         _buy(bob, id, 10);
-        _buy(alice, id, 5);
         assertEq(shoal.roundOf(id).wallets, 2);
         vm.warp(block.timestamp + 1 hours);
         assertEq(uint256(shoal.stateOf(id)), uint256(Shoal.State.Failed));
@@ -324,7 +327,7 @@ contract ShoalTest is Test {
     }
 
     function test_enough_wallets_lets_the_buy_through() public {
-        uint256 id = _createWithWallets(2, 3);
+        uint256 id = _createWithWallets(2, 10, 3);
         _buy(alice, id, 1);
         _buy(bob, id, 1);
         _buy(alice, id, 1);
@@ -346,11 +349,101 @@ contract ShoalTest is Test {
         assertEq(shoal.boughtBy(id, alice), 7);
     }
 
-    function test_create_refuses_more_wallets_than_tickets() public {
+    /// Without this rule one wallet could take every ticket, fail the round and be paid back in full.
+    function test_a_wallet_floor_needs_a_cap_that_fewer_wallets_cannot_fill() public {
         uint64 t = uint64(block.timestamp);
+        // No cap at all.
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 11);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 10);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 0, 5, address(0));
+        // A cap of 5 lets four wallets take all 20 tickets.
+        vm.expectRevert(Shoal.BadTicketCount.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 5, 5, address(0));
+        // More wallets than tickets.
+        vm.expectRevert(Shoal.BadTicketCount.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 1, 11, address(0));
+        // A cap of 4 leaves room: four wallets take 16 at most.
+        uint256 id = shoal.createRound(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 4, 5, address(0));
+        // So filling the round takes five wallets, and then the buy is made.
+        for (uint256 i; i < 5; ++i) {
+            address w = address(uint160(0xF00D + i));
+            vm.deal(w, 1 ether);
+            _buy(w, id, 4);
+        }
+        vm.warp(t + 1 hours);
+        shoal.execute(id);
+        assertTrue(shoal.roundOf(id).bought);
+    }
+
+    // ------------------------------------------------------------- the runner
+
+    function _createWithRunner(address runner) internal returns (uint256) {
+        return shoal.createRound(
+            address(token),
+            SIZE,
+            MIN_OUT,
+            2,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0,
+            0,
+            runner
+        );
+    }
+
+    function test_only_the_runner_makes_the_buy_at_first() public {
+        uint256 id = _createWithRunner(relayer);
+        assertEq(shoal.roundOf(id).runner, relayer);
+        _buy(alice, id, 3);
+        uint256 close = vm.getBlockTimestamp() + 1 hours;
+        vm.warp(close);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.RunnerOnly.selector, close + 5 minutes));
+        shoal.execute(id);
+        vm.prank(bob);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.RunnerOnly.selector, close + 5 minutes));
+        shoal.execute(id);
+        vm.warp(close + 5 minutes - 1);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.RunnerOnly.selector, close + 5 minutes));
+        shoal.execute(id);
+        vm.prank(relayer);
+        shoal.execute(id);
+        assertTrue(shoal.roundOf(id).bought);
+    }
+
+    function test_anyone_makes_the_buy_if_the_runner_does_not() public {
+        uint256 id = _createWithRunner(relayer);
+        _buy(alice, id, 3);
+        vm.warp(block.timestamp + 1 hours + 5 minutes);
+        vm.prank(bob);
+        shoal.execute(id);
+        assertTrue(shoal.roundOf(id).bought);
+    }
+
+    /// The opening this closes: a contract that buys, makes the round's buy and sells, all in one call.
+    function test_a_stranger_cannot_wrap_the_buy_in_its_own_trade() public {
+        uint256 id = _createWithRunner(relayer);
+        _buy(alice, id, 3);
+        vm.warp(block.timestamp + 1 hours);
+        Wrapper w = new Wrapper();
+        vm.expectRevert();
+        w.wrap(shoal, id);
+        // Without a runner the same call goes through, which is why a round can name one.
+        uint256 start = vm.getBlockTimestamp();
+        uint256 open = shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 100, uint64(start + 1 hours), uint64(start + 2 hours), 0, 0, address(0)
+        );
+        _buy(alice, open, 3);
+        vm.warp(start + 1 hours);
+        w.wrap(shoal, open);
+        assertTrue(shoal.roundOf(open).bought);
+    }
+
+    function test_a_bought_round_marks_the_launch_opened() public {
+        assertFalse(shoal.opened(address(token), address(this)));
+        uint256 id = _bought(3);
+        id;
+        assertTrue(shoal.opened(address(token), address(this)));
+        assertFalse(shoal.opened(address(token), alice));
     }
 
     function test_no_wallet_limit_when_it_is_zero() public {
@@ -375,23 +468,23 @@ contract ShoalTest is Test {
     function test_create_refuses_bad_sizes_counts_and_times() public {
         uint64 t = uint64(block.timestamp);
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 0);
+        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0, 0);
+        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes, 0, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes, 0, 0, address(0));
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days, 0, 0);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days, 0, 0, address(0));
     }
 
     // -------------------------------------------------------------- buyTickets
@@ -925,5 +1018,14 @@ contract ShoalTest is Test {
         shoal.refund(b, p, bob, address(0), 0);
         assertEq(address(shoal).balance, 0);
         assertEq(token.balanceOf(address(shoal)), 20_000e18);
+    }
+}
+
+/// Stands in for a contract that trades around a round's buy.
+contract Wrapper {
+    function wrap(Shoal shoal, uint256 id) external {
+        // (its own buy would go here)
+        shoal.execute(id);
+        // (and its own sell here)
     }
 }

@@ -44,7 +44,16 @@ contract ForkTest is ProofMaker {
         uint256 size = 0.002 ether;
         uint256 n = 5;
         uint256 id = shoal.createRound(
-            token, size, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0
+            token,
+            size,
+            1,
+            2,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0,
+            0,
+            address(0)
         );
 
         uint256[] memory c = _commitments(_seeds(n));
@@ -100,7 +109,8 @@ contract ForkTest is ProofMaker {
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
             0,
-            0
+            0,
+            address(0)
         );
         uint256[] memory c = _commitments(_seeds(2));
         address payer = makeAddr("payer");
@@ -124,6 +134,8 @@ contract ForkTest is ProofMaker {
         }
         address wbnb = IOpenFourCore(IOpenFourRegistry(REGISTRY).openFourCore()).wrappedNative();
         vm.expectRevert(Shoal.NotAnOpenFourToken.selector);
-        shoal.createRound(wbnb, 1, 1, 2, 10, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0);
+        shoal.createRound(
+            wbnb, 1, 1, 2, 10, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0, address(0)
+        );
     }
 }

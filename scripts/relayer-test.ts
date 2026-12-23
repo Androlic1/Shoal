@@ -3,7 +3,7 @@
 //   RPC=http://127.0.0.1:8547 npx tsx scripts/relayer-test.ts
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { createPublicClient, erc20Abi, http, type Address, type Hex } from 'viem'
+import { createPublicClient, createTestClient, createWalletClient, erc20Abi, http, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { startRelayer } from '../relayer/server.js'
 import * as sdk from '../sdk/src/index.js'
@@ -138,23 +138,73 @@ try {
       const told = await runner.info()
       check('A relayer says whether it makes buys, and privately', told.runsBuys === true && told.privateBuys === true && got.runsBuys === false)
       check('A relayer that does not make buys has no such door', (await fetch(`${base}/run`, { method: 'POST', body: '{"round":"3"}' })).status === 404)
+      check('It says which address its buys come from', told.runner?.toLowerCase() === told.relayer.toLowerCase())
       const refused = await runner.run(1n).then(
         () => null,
         (e: Error) => e.message,
       )
       check('A round that is not waiting for its buy is refused', refused !== null && /not waiting/.test(refused), refused ?? 'accepted')
       check('Round 3 is waiting for its buy', (await sdk.readRound(publicClient, net.shoal, 3n)).state === 'Ready')
-      const hash = await runner.run(3n)
-      const after = await sdk.readRound(publicClient, net.shoal, 3n)
+      const notMine = await runner.run(3n).then(
+        () => null,
+        (e: Error) => e.message,
+      )
+      check('A round that did not name this relayer as its runner is refused', notMine !== null && /runner/.test(notMine), notMine ?? 'accepted')
+
+      // A round that hands its buy to this relayer.
+      const test = createTestClient({ mode: 'anvil', transport: http(RPC) })
+      const w = (k: Hex) =>
+        createWalletClient({
+          account: privateKeyToAccount(k),
+          chain: { id: net.chainId, name: 'local', nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } },
+          transport: http(RPC),
+        })
+      const first = await sdk.readRound(publicClient, net.shoal, 1n)
+      const t0 = (await publicClient.getBlock()).timestamp
+      const made = await sdk.createRound(
+        { publicClient, wallet: w(net.demo.wallets[0]!), shoal: net.shoal },
+        {
+          token: first.token,
+          ticketSize: first.ticketSize,
+          minTokensPerTicket: 1n,
+          minTickets: 2,
+          maxTickets: 20,
+          commitEnd: t0 + 60n,
+          executeEnd: t0 + 60n + 3600n,
+          runner: told.runner!,
+        },
+      )
+      const rid = made.id
+      for (const k of [net.demo.wallets[0]!, net.demo.wallets[2]!]) {
+        const a = privateKeyToAccount(k)
+        const v = sdk.vaultFromSignature(await a.signMessage({ message: sdk.vaultMessage(net.chainId, net.shoal) }), net.chainId, net.shoal)
+        await sdk.buyTickets(
+          { publicClient, wallet: w(k), shoal: net.shoal },
+          rid,
+          sdk.nextCommitments(v, rid, await sdk.readTickets(publicClient, net.shoal, rid), 1),
+          first.ticketSize,
+        )
+      }
+      await test.increaseTime({ seconds: 61 })
+      await test.mine({ blocks: 1 })
+      const mineNow = await sdk.readRound(publicClient, net.shoal, rid)
+      check('The new round names the relayer as its runner and waits for its buy', mineNow.state === 'Ready' && mineNow.runner?.toLowerCase() === told.runner!.toLowerCase())
+      const stranger = await sdk.execute({ publicClient, wallet: w(net.demo.wallets[2]!), shoal: net.shoal }, rid).then(
+        () => null,
+        (e: Error) => e.message,
+      )
+      check('Nobody else can make that buy in its first five minutes', stranger !== null && /RunnerOnly/.test(stranger), (stranger ?? 'went through').split('\n')[0]!.slice(0, 80))
+      const hash = await runner.run(rid)
+      const after = await sdk.readRound(publicClient, net.shoal, rid)
       check('The relayer makes the buy', after.state === 'Bought' && after.tokensPerTicket > 0n, hash)
       const tx = await publicClient.getTransaction({ hash })
       check('The buy was sent by the relayer', tx.from.toLowerCase() === told.relayer.toLowerCase())
       check('It was handed to the private endpoint, once, and nothing else was', handed.length === 1 && handed[0] === 'eth_sendRawTransaction', handed.join(','))
-      const twice = await runner.run(3n).then(
-        () => null,
-        (e: Error) => e.message,
+      const before = handed.length
+      const again = await Promise.all(
+        [rid.toString(), `0${rid}`, `00${rid}`].map((round) => fetch('http://127.0.0.1:8796/run', { method: 'POST', body: JSON.stringify({ round }) }).then((r) => r.status)),
       )
-      check('The same buy cannot be asked for twice', twice !== null, twice ?? 'accepted')
+      check('The same buy cannot be asked for again, however the round is spelt', again.every((c) => c === 429) && handed.length === before, again.join(','))
     } finally {
       plain.server.close()
       endpoint.close()

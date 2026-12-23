@@ -166,7 +166,16 @@ contract SealedForkTest is Test {
     function _round(address who, uint256 tickets) internal returns (uint256 id) {
         vm.startPrank(who);
         id = shoal.createRound(
-            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0
+            token,
+            SIZE,
+            1,
+            2,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0,
+            0,
+            address(0)
         );
         uint256[] memory c = new uint256[](tickets);
         for (uint256 i; i < tickets; ++i) {
@@ -323,7 +332,16 @@ contract QuotedForkTest is Test {
 
         uint256 n = 4;
         uint256 id = shoal.createRound(
-            token, SIZE, 1, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0
+            token,
+            SIZE,
+            1,
+            2,
+            100,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0,
+            0,
+            address(0)
         );
         assertEq(shoal.roundOf(id).quote, USDT);
         _tickets(id, n);
@@ -358,7 +376,8 @@ contract QuotedForkTest is Test {
             uint64(block.timestamp + 1 hours),
             uint64(block.timestamp + 2 hours),
             0,
-            0
+            0,
+            address(0)
         );
         _tickets(id, 3);
         vm.warp(block.timestamp + 1 hours);

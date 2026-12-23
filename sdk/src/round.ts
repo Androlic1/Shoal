@@ -7,6 +7,8 @@ export type Round = {
   token: Address
   core: Address
   creator: Address
+  /// Who alone may make the buy for the first five minutes after the sale closes; null for anyone at once.
+  runner: Address | null
   /// What tickets are paid in: null for the native coin, else the token's quote asset.
   quote: Address | null
   /// The most tickets one wallet may buy; zero for no limit.
@@ -45,6 +47,7 @@ export async function readRound(client: PublicClient, shoal: Address, id: bigint
     token: r.token,
     core: r.core,
     creator: r.creator,
+    runner: r.runner === zeroAddress ? null : r.runner,
     quote: r.quote === zeroAddress ? null : r.quote,
     maxPerWallet: r.maxPerWallet,
     minWallets: r.minWallets,

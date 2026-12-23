@@ -31,6 +31,8 @@ export type RelayInfo = {
   /// Whether the relayer makes a round's buy when asked, and whether it sends that buy through a private endpoint.
   runsBuys?: boolean
   privateBuys?: boolean
+  /// The address its buys come from. A round that names it as runner is one this relayer will buy for.
+  runner?: Address
 }
 
 /// What a relayer asks for one spend, and the gift it will add.

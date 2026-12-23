@@ -20,6 +20,12 @@ contract RoundsStub {
         buying = id;
     }
 
+    mapping(address => mapping(address => bool)) public opened;
+
+    function setOpened(address token, address creator) external {
+        opened[token][creator] = true;
+    }
+
     function openerOf(uint256 id) external view returns (address, address) {
         return (tokenOf[id], creatorOf[id]);
     }
@@ -36,6 +42,11 @@ contract BrokenRounds {
     function buying() external view returns (uint256) {
         require(!failBuying, "down");
         return 1;
+    }
+
+    function opened(address, address) external view returns (bool) {
+        require(!failBuying, "down");
+        return false;
     }
 
     function openerOf(uint256) external pure {
@@ -247,13 +258,28 @@ contract SealedOpeningTest is Test {
         broken.setFailBuying(true);
         vm.expectRevert(bytes("down"));
         m.evaluate(_ctx(address(broken), true, 0));
-        // Everyone else is refused as usual, without asking Shoal.
-        OpenFourTypes.TradeResult memory r = m.evaluate(_ctx(STRANGER, true, 0));
-        assertFalse(r.allowed);
+        // Nobody else gets in either: with Shoal down their trade fails too.
+        vm.expectRevert(bytes("down"));
+        m.evaluate(_ctx(STRANGER, true, 0));
+        broken.setFailBuying(false);
+        assertFalse(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
         // The launch cannot stay shut: when the time is out, Shoal is not asked at all.
         vm.warp(block.timestamp + SEALED_FOR);
         assertTrue(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
         assertTrue(m.evaluate(_ctx(address(broken), true, 0)).allowed);
+    }
+
+    function test_a_launch_stays_open_once_its_round_has_bought() public {
+        // The round has bought, then every buyer sold back: nothing is raised again.
+        rounds.setOpened(TOKEN, OPENER);
+        assertTrue(module.evaluate(_ctx(STRANGER, true, 0)).allowed);
+        assertTrue(module.evaluate(_ctx(STRANGER, false, 0)).allowed);
+    }
+
+    function test_a_round_for_another_token_or_by_someone_else_does_not_open_it() public {
+        rounds.setOpened(address(0xBEEF), OPENER);
+        rounds.setOpened(TOKEN, STRANGER);
+        _refused(module.evaluate(_ctx(STRANGER, true, 0)));
     }
 
     function testFuzz_only_the_opening_buy_passes_a_sealed_launch(

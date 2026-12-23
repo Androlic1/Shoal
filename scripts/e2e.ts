@@ -277,7 +277,7 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   const t0 = (await publicClient.getBlock()).timestamp
   const r3 = await sdk.createRound(
     { publicClient, wallet: creator, shoal },
-    { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 50, commitEnd: t0 + 60n, executeEnd: t0 + 60n + 3600n, minWallets: 3 },
+    { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 50, commitEnd: t0 + 60n, executeEnd: t0 + 60n + 3600n, maxPerWallet: 3, minWallets: 3 },
   )
   await sdk.buyTickets({ publicClient, wallet: buyers[0]!, shoal }, r3.id, sdk.nextCommitments(vaults[0]!, r3.id, [], 3), SIZE)
   await sdk.buyTickets({ publicClient, wallet: buyers[1]!, shoal }, r3.id, sdk.nextCommitments(vaults[1]!, r3.id, [], 2), SIZE)

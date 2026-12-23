@@ -1,4 +1,4 @@
-import { encodeFunctionData, erc20Abi, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from 'viem'
+import { encodeFunctionData, erc20Abi, zeroAddress, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from 'viem'
 import { shoalAbi } from './abi.js'
 import type { Proof } from './proof.js'
 
@@ -7,6 +7,8 @@ type Ctx = { publicClient: PublicClient; wallet: WalletClient; shoal: Address }
 async function send(ctx: Ctx, request: unknown): Promise<Hash> {
   const hash = await ctx.wallet.writeContract(request as never)
   const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash })
+  // A receipt for another transaction would mean this one was replaced.
+  if (receipt.transactionHash !== hash) throw new Error(`Transaction ${hash} was replaced by ${receipt.transactionHash}.`)
   if (receipt.status !== 'success') throw new Error(`Transaction ${hash} failed.`)
   return hash
 }
@@ -31,11 +33,24 @@ export type NewRound = {
   maxPerWallet?: number
   /// The fewest different wallets that must take tickets for the buy to be made; no rule if left out.
   minWallets?: number
+  /// Who alone may make the buy for the first five minutes after the sale closes; anyone at once if left out.
+  runner?: Address
 }
 
 /// Opens a round and returns its id.
 export async function createRound(ctx: Ctx, r: NewRound): Promise<{ hash: Hash; id: bigint }> {
-  const args = [r.token, r.ticketSize, r.minTokensPerTicket, r.minTickets, r.maxTickets, r.commitEnd, r.executeEnd, r.maxPerWallet ?? 0, r.minWallets ?? 0] as const
+  const args = [
+    r.token,
+    r.ticketSize,
+    r.minTokensPerTicket,
+    r.minTickets,
+    r.maxTickets,
+    r.commitEnd,
+    r.executeEnd,
+    r.maxPerWallet ?? 0,
+    r.minWallets ?? 0,
+    r.runner ?? zeroAddress,
+  ] as const
   const { request, result } = await ctx.publicClient.simulateContract({
     address: ctx.shoal,
     abi: shoalAbi,
@@ -99,17 +114,21 @@ export async function execute(ctx: Ctx, id: bigint): Promise<Hash> {
 /// The wallet must sign here (a local key, as a relayer has). A browser wallet
 /// sends through whatever node it is set to, so there the private endpoint is
 /// chosen in the wallet, or the buy is left to a relayer.
-export async function executePrivately(ctx: Ctx, id: bigint, privateRpcUrl: string): Promise<Hash> {
+export async function executePrivately(ctx: Ctx, id: bigint, privateRpcUrl: string, waitMs = 30_000): Promise<Hash> {
   const a = account(ctx)
   if (a.type !== 'local' || !a.signTransaction)
     throw new Error('A private send needs a wallet that signs here. Set the private endpoint in your wallet, or let a relayer make the buy.')
   // Checked against the public node first, so a buy that would fail is never sent.
   await ctx.publicClient.simulateContract({ address: ctx.shoal, abi: shoalAbi, functionName: 'execute', args: [id], account: a })
   const data = encodeFunctionData({ abi: shoalAbi, functionName: 'execute', args: [id] })
-  const prepared = await ctx.wallet.prepareTransactionRequest({ account: a, to: ctx.shoal, data, chain: ctx.wallet.chain } as never)
+  // Room above the estimate, since the price may move before the block.
+  const gas = ((await ctx.publicClient.estimateContractGas({ address: ctx.shoal, abi: shoalAbi, functionName: 'execute', args: [id], account: a })) * 13n) / 10n
+  const prepared = await ctx.wallet.prepareTransactionRequest({ account: a, to: ctx.shoal, data, gas, chain: ctx.wallet.chain } as never)
   const raw = await a.signTransaction(prepared as never)
   const hash = await sendRaw(privateRpcUrl, raw)
-  const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash })
+  // A private endpoint may take a transaction and never land it; do not wait long for it.
+  const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash, timeout: waitMs })
+  if (receipt.transactionHash !== hash) throw new Error(`Transaction ${hash} was replaced by ${receipt.transactionHash}.`)
   if (receipt.status !== 'success') throw new Error(`Transaction ${hash} failed.`)
   return hash
 }

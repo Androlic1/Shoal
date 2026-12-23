@@ -238,6 +238,14 @@ try {
   await page.getByTestId('per-wallet').fill('1')
   await page.getByTestId('min-wallets').fill('500')
   check('More wallets than the round has tickets is refused', await page.getByTestId('create').isDisabled())
+  await page.getByTestId('per-wallet').fill('')
+  await page.getByTestId('min-wallets').fill('2')
+  check(
+    'A fewest-wallets rule without a limit per wallet is refused, and says why',
+    (await page.getByTestId('create').isDisabled()) && (await page.getByTestId('floor-needs-cap').isVisible()),
+  )
+  await page.getByTestId('per-wallet').fill('1')
+  await page.getByTestId('use-runner').check()
   await page.getByTestId('min-wallets').fill('2')
   await page.getByRole('button', { name: '2 min' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="limit"]')?.value?.length > 0)
@@ -248,6 +256,7 @@ try {
   check('A new round opens and its page shows', true)
   check('The new round carries its wallet limit', (await page.getByTestId('wallet-limit').innerText()).includes('at most 1 ticket'))
   check('The new round shows the fewest wallets it needs', (await page.getByTestId('wallet-floor').innerText()).includes('at least 2 wallets (0 so far)'))
+  check('The new round names the relayer as its runner', (await page.getByTestId('runner-line').innerText()).includes('runner'))
 
   // ---- the whole story on one button
   await go('/demo')

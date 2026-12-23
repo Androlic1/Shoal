@@ -113,6 +113,19 @@ export const shoalAbi = [
   },
   {
     "type": "function",
+    "name": "RUNNER_TIME",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "boughtBy",
     "inputs": [
       {
@@ -284,6 +297,11 @@ export const shoalAbi = [
         "name": "minWallets",
         "type": "uint32",
         "internalType": "uint32"
+      },
+      {
+        "name": "runner",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "outputs": [
@@ -416,6 +434,30 @@ export const shoalAbi = [
         "name": "nullifier",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "opened",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "outputs": [
@@ -623,6 +665,11 @@ export const shoalAbi = [
           },
           {
             "name": "creator",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "runner",
             "type": "address",
             "internalType": "address"
           },
@@ -1026,6 +1073,12 @@ export const shoalAbi = [
         "type": "uint32",
         "indexed": false,
         "internalType": "uint32"
+      },
+      {
+        "name": "runner",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
       }
     ],
     "anonymous": false
@@ -1130,6 +1183,17 @@ export const shoalAbi = [
     "type": "error",
     "name": "RoundFull",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "RunnerOnly",
+    "inputs": [
+      {
+        "name": "openToAllAt",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
   },
   {
     "type": "error",

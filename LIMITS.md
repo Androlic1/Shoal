@@ -6,7 +6,7 @@ What Shoal does not do, or does only under conditions. The threat model is in [T
 
 - **Not audited.** Semaphore's circuit and verifier are; the round contract has tests and reviews made during the hackathon.
 - **Tokens that cannot be transferred wallet to wallet** before they graduate cannot be paid out. OpenFour's standard preset allows transfers. Do not open a round for a token whose preset locks them: its buy would succeed and its claims would fail until the token graduates.
-- **A buy sent through the public mempool can be front-run within the price limit.** A relayer can make the buy and hand it only to a private transaction endpoint (`RUN_BUYS`, `PRIVATE_RPC_URL`), which removes this and needs nothing from the contract; whoever runs the relayer chooses the endpoint and trusts it not to leak. A launch made with the SealedOpening module has nobody in front of its opening round either way.
+- **The round's buy can be traded around, within the price limit.** Anyone may make the buy, so without further care a contract can buy, make the round's buy and sell, all in one transaction, and keep what the price limit leaves room for. A round can name a runner: for the first five minutes after the sale closes only that address may make the buy. A relayer that is the runner and hands its transaction only to a private endpoint (`RUN_BUYS`, `PRIVATE_RPC_URL`) leaves nothing to see before the block and no way to wrap the buy. What is left then: someone can still buy before the sale closes and sell after the round's buy, at their own risk and in separate transactions; the price limit bounds what that costs the round. Whoever runs the relayer chooses the endpoint and trusts it not to leak. If the runner does nothing for five minutes, anyone may make the buy, as in a round without one. A launch made with the SealedOpening module has nobody in front of its opening round either way.
 - **Early-buy limits.** Where a token limits how much one address may buy early, the round is one address and may be refused. The round then fails and pays back.
 - **Rounding.** A pot's tokens divide by the number of tickets. The remainder, less than one smallest unit per ticket, stays in the contract.
 - **Sizes.** 2 to 4,095 tickets a round; up to 32 tickets a call; tickets sold for up to 30 days; the buy within 10 minutes to 7 days after; a relayer's fee at most 10% of a payout.
@@ -25,16 +25,17 @@ It counts tickets per paying address. Someone with many funded wallets gets past
 
 ## Privacy
 
-- A claim hides among its round's tickets and no better. Small or lopsided rounds hide little. A round can require a least number of different wallets, and the contract then refuses to buy below it. That number counts paying addresses: one person with several funded wallets counts several times, as with the per-wallet limit.
+- A claim hides among its round's tickets and no better. Small or lopsided rounds hide little. A round can require a least number of different wallets, and the contract then refuses to buy below it. Such a round must also cap the tickets per wallet tightly enough that fewer wallets cannot take every ticket; otherwise one wallet could fill the round, fail it and be paid back in full. That number counts paying addresses: one person with several funded wallets counts several times, as with the per-wallet limit.
 - How many tickets a wallet took is public.
 - A relayer sees the internet address a claim comes from.
 - What the receiving address does afterwards can undo everything.
 
 ## The SealedOpening module
 
+- It relies on what today's OpenFour Core passes to a trade module as the trader. The Core can be upgraded by its owner.
 - It is registered on a developer-owned OpenFour on the test network. On BNB Chain, OpenFour registers modules after its own review.
-- It guards buys only. Sells are always allowed.
 - If the opening round never buys, the launch opens by itself when the sealed time ends, at most 14 days after creation.
+- Once the opener's round has bought, the launch stays open even if every buyer sells back.
 - While sealed, sells are refused as well as buys. The module works with the one Shoal contract fixed in its code; a new Shoal deployment needs a new module.
 
 ## The site and the demo

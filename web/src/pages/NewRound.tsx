@@ -8,7 +8,8 @@ import { WalletModal } from '../components/Header'
 import { Busy, useToast } from '../components/ui'
 import { network } from '../config'
 import { publicClient } from '../lib/chain'
-import { amount, readAddress, reason } from '../lib/format'
+import { amount, readAddress, reason, short } from '../lib/format'
+import { getRelayer } from '../lib/relayer'
 import { useWallet } from '../lib/wallet'
 
 const windows: [string, number][] = [
@@ -45,6 +46,21 @@ export function NewRound() {
   const [pay, setPay] = useState<{ symbol: string; decimals: number }>({ symbol: network.currency, decimals: 18 })
   const [perWallet, setPerWallet] = useState('')
   const [walletsText, setWalletsText] = useState('')
+  /// A relayer that makes buys, if there is one, and whether this round hands it the buy.
+  const [runner, setRunner] = useState<{ address: Address; private: boolean } | null>(null)
+  const [useRunner, setUseRunner] = useState(false)
+  useEffect(() => {
+    let live = true
+    getRelayer()
+      ?.info()
+      .then(
+        (i) => live && i.runsBuys && i.runner && setRunner({ address: i.runner, private: i.privateBuys === true }),
+        () => undefined,
+      )
+    return () => {
+      live = false
+    }
+  }, [])
   const [checking, setChecking] = useState(false)
   const [sizeText, setSizeText] = useState('0.002')
   const [minTickets, setMinTickets] = useState('3')
@@ -71,8 +87,9 @@ export function NewRound() {
   const cap = perWallet.trim() === '' ? 0 : /^\d+$/.test(perWallet.trim()) ? Number(perWallet.trim()) : NaN
   const capOk = cap === 0 || (cap >= 1 && cap <= MAX_TICKETS)
   const floor = walletsText.trim() === '' ? 0 : /^\d+$/.test(walletsText.trim()) ? Number(walletsText.trim()) : NaN
-  // More wallets than tickets could never be reached.
-  const floorOk = floor === 0 || (floor >= 2 && floor <= max)
+  // The contract's rule: fewer wallets must not be able to take every ticket,
+  // or one wallet could fill the round, fail it and be paid back in full.
+  const floorOk = floor === 0 || (floor >= 2 && cap >= 1 && cap * (floor - 1) < max)
 
   // What OpenFour says about the token.
   useEffect(() => {
@@ -146,7 +163,18 @@ export function NewRound() {
       const commitEnd = now + BigInt(commit)
       const { id, hash } = await actions.createRound(
         { publicClient, wallet: session.wallet, shoal: network.shoal },
-        { token, ticketSize: size, minTokensPerTicket: limit, minTickets: min, maxTickets: max, commitEnd, executeEnd: commitEnd + 3600n, maxPerWallet: cap, minWallets: floor },
+        {
+          token,
+          ticketSize: size,
+          minTokensPerTicket: limit,
+          minTickets: min,
+          maxTickets: max,
+          commitEnd,
+          executeEnd: commitEnd + 3600n,
+          maxPerWallet: cap,
+          minWallets: floor,
+          ...(useRunner && runner ? { runner: runner.address } : {}),
+        },
       )
       toast({ kind: 'good', text: `Round ${id} is open.`, hash })
       window.location.hash = `#/round/${id}`
@@ -257,8 +285,31 @@ export function NewRound() {
               The buy is made only if at least this many different wallets took tickets; otherwise everyone is paid back. A claim hides among the round's buyers, so this sets the
               smallest crowd a holder accepts.
             </div>
+            {floor >= 2 && !floorOk && (
+              <div className="hint bad" data-testid="floor-needs-cap">
+                This needs a limit per wallet small enough that {floor - 1} wallet{floor === 2 ? '' : 's'} cannot take all {Number.isFinite(max) ? max : ''} tickets.
+              </div>
+            )}
           </label>
         </div>
+
+        {runner && (
+          <label className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
+            <input type="checkbox" checked={useRunner} onChange={(e) => setUseRunner(e.target.checked)} data-testid="use-runner" />
+            <span>
+              Have the relayer make the buy
+              <span className="hint" style={{ display: 'block' }}>
+                For the first five minutes after the sale closes only the relayer ({short(runner.address)}) may make the buy; after that, anyone. Without this, anyone may make it
+                at once, and a contract could wrap it in a buy and a sell of its own, up to the price limit.{' '}
+                {runner.private
+                  ? 'This relayer hands its buy straight to block builders, so it is first seen inside its block.'
+                  : network.test
+                    ? 'On this test network the relayer runs inside this page and sends its buy the ordinary way.'
+                    : 'This relayer sends its buy the ordinary way, so it can still be seen before its block.'}
+              </span>
+            </span>
+          </label>
+        )}
 
         <div className="stack">
           <span className="label">Price limit: how far under the price now the buy may land</span>

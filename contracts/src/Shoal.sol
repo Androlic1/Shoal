@@ -39,6 +39,7 @@ contract Shoal {
         address core; // the OpenFour Core this round buys from
         address quote; // what tickets are paid in: zero for the native coin, else the token's quote asset
         address creator;
+        address runner; // who alone may make the buy in its first minutes; zero for anyone
         uint64 commitEnd; // tickets are sold before this time
         uint64 executeEnd; // the buy must be made before this time
         uint32 minTickets;
@@ -71,6 +72,8 @@ contract Shoal {
     uint256 public constant MAX_FEE_BPS = 1_000;
     uint256 public constant MAX_COMMIT_TIME = 30 days;
     uint256 public constant MIN_EXECUTE_TIME = 10 minutes;
+    /// How long after the sale closes only the round's runner may make the buy.
+    uint256 public constant RUNNER_TIME = 5 minutes;
     uint256 public constant MAX_EXECUTE_TIME = 7 days;
     /// With the empty first leaf this fills a tree of depth 12, which keeps the
     /// tree cheap to rebuild and the proof quick to make in a browser.
@@ -110,6 +113,10 @@ contract Shoal {
     /// round => wallet => tickets it bought, for the per-wallet limit.
     mapping(uint256 => mapping(address => uint32)) private _boughtBy;
 
+    /// token => creator => a round that creator opened for the token has made
+    /// its buy. A trade module reads it to know that a launch has opened.
+    mapping(address => mapping(address => bool)) public opened;
+
     uint256 private _lock = 1;
 
     // ----------------------------------------------------------------- events
@@ -126,7 +133,8 @@ contract Shoal {
         uint64 executeEnd,
         address quote,
         uint32 maxPerWallet,
-        uint32 minWallets
+        uint32 minWallets,
+        address runner
     );
     event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer);
     event Bought(
@@ -156,6 +164,7 @@ contract Shoal {
     error NotAnOpenFourToken();
     error TokenNotTradable();
     error WalletLimit();
+    error RunnerOnly(uint256 openToAllAt);
     error BadTimes();
     error BadTicketCount();
     error BadTicketSize();
@@ -208,6 +217,15 @@ contract Shoal {
     ///        for the buy to be made, zero for no rule. A claim hides among the
     ///        round's tickets, so a round few wallets paid into hides little;
     ///        below this number the round fails and tickets are paid back.
+    ///        It needs a limit per wallet tight enough that fewer wallets
+    ///        cannot take every ticket, or one wallet could fail the round
+    ///        at no cost by filling it.
+    /// @param runner who alone may make the buy for the first RUNNER_TIME
+    ///        after the sale closes, zero for anyone at once. `execute` is
+    ///        open to all, so a contract could buy, make the round's buy and
+    ///        sell in one transaction, taking what the price limit allows. A
+    ///        runner that sends the buy privately leaves no such opening. If
+    ///        the runner does nothing, anyone may make the buy afterwards.
     function createRound(
         address token,
         uint256 ticketSize,
@@ -217,15 +235,18 @@ contract Shoal {
         uint64 commitEnd,
         uint64 executeEnd,
         uint32 maxPerWallet,
-        uint32 minWallets
+        uint32 minWallets,
+        address runner
     ) external returns (uint256 id) {
         address core = registry.openFourCore();
         address quote = _requireTradable(core, token);
         if (ticketSize == 0 || minTokensPerTicket == 0) revert BadTicketSize();
         // A Semaphore tree needs two leaves, and one ticket alone hides nothing.
         if (minTickets < 2 || maxTickets < minTickets || maxTickets > MAX_TICKETS) revert BadTicketCount();
-        // More wallets than tickets could never be reached.
-        if (minWallets > maxTickets) revert BadTicketCount();
+        // With a least number of wallets, fewer wallets must not be able to take every ticket.
+        if (minWallets != 0 && (maxPerWallet == 0 || uint256(maxPerWallet) * (minWallets - 1) >= maxTickets)) {
+            revert BadTicketCount();
+        }
         if (commitEnd <= block.timestamp || commitEnd > block.timestamp + MAX_COMMIT_TIME) revert BadTimes();
         if (executeEnd < commitEnd + MIN_EXECUTE_TIME || executeEnd > commitEnd + MAX_EXECUTE_TIME) revert BadTimes();
 
@@ -236,6 +257,7 @@ contract Shoal {
         r.quote = quote;
         r.maxPerWallet = maxPerWallet;
         r.minWallets = minWallets;
+        r.runner = runner;
         r.creator = msg.sender;
         r.commitEnd = commitEnd;
         r.executeEnd = executeEnd;
@@ -257,7 +279,8 @@ contract Shoal {
             executeEnd,
             quote,
             maxPerWallet,
-            minWallets
+            minWallets,
+            runner
         );
     }
 
@@ -301,6 +324,9 @@ contract Shoal {
         Round storage r = _rounds[id];
         State s = _state(r);
         if (s != State.Ready) revert WrongState(s);
+        if (r.runner != address(0) && msg.sender != r.runner && block.timestamp < r.commitEnd + RUNNER_TIME) {
+            revert RunnerOnly(r.commitEnd + RUNNER_TIME);
+        }
 
         uint256 tickets = r.tickets;
         uint256 pot = tickets * r.ticketSize;
@@ -329,6 +355,7 @@ contract Shoal {
         if (bought < minOut) revert NothingBought();
 
         r.bought = true;
+        opened[r.token][r.creator] = true;
         r.tokensPerTicket = bought / tickets;
         r.backPerTicket = back / tickets;
 
