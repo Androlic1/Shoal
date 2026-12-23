@@ -140,7 +140,8 @@ export function How() {
             wallet's.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>Timing.</b> A claim sent a minute after the buy, while nobody else has claimed, stands out. There is no deadline for claiming.
+            <b style={{ color: 'var(--text)' }}>Timing.</b> A claim sent a minute after the buy, while nobody else has claimed, stands out. There is no deadline for claiming, and a
+            relayer can hold your claim and send it at a random moment within a span you name.
           </li>
           <li>
             <b style={{ color: 'var(--text)' }}>What you do next.</b> If the new address sends the tokens straight to the wallet that paid, or is funded from it, the link is back.

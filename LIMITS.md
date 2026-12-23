@@ -27,7 +27,8 @@ It counts tickets per paying address. Someone with many funded wallets gets past
 
 - A claim hides among its round's tickets and no better. Small or lopsided rounds hide little. A round can require a least number of different wallets, and the contract then refuses to buy below it. Such a round must also cap the tickets per wallet tightly enough that fewer wallets cannot take every ticket; otherwise one wallet could fill the round, fail it and be paid back in full. That number counts paying addresses: one person with several funded wallets counts several times, as with the per-wallet limit.
 - How many tickets a wallet took is public.
-- A relayer sees the internet address a claim comes from.
+- A relayer sees the internet address a claim comes from, and when a claim it holds for later reached it.
+- A relayer holds requests in memory. If it stops before sending one, that request is gone; the ticket is unspent and can be claimed again. A fee quoted when the request was handed over may no longer cover the relayer's cost when it sends, and then it does not send. On a test network the built-in relayer is the page itself and sends only while the page is open.
 - What the receiving address does afterwards can undo everything.
 
 ## The SealedOpening module

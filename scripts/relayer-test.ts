@@ -257,6 +257,81 @@ try {
         [rid.toString(), `0${rid}`, `00${rid}`].map((round) => fetch('http://127.0.0.1:8796/run', { method: 'POST', body: JSON.stringify({ round }) }).then((r) => r.status)),
       )
       check('The same buy cannot be asked for again, however the round is spelt', again.every((c) => c === 429) && handed.length === before, again.join(','))
+
+      // ---- a claim held by the relayer and sent at a moment of its choosing
+      check(
+        'A relayer that does not hold requests says so',
+        (
+          await client.sendLater(req, 5).then(
+            () => 'held',
+            (e: Error) => e.message,
+          )
+        ).includes('does not hold'),
+      )
+      const holder = await startRelayer(
+        {
+          rpcUrl: RPC,
+          shoal: net.shoal,
+          registry: net.registry,
+          key: net.demo.relayerKey,
+          feeBps: 100,
+          gift: GIFT,
+          origin: '*',
+          perMinute: 60,
+          maxDelay: 20,
+          gasPrice: 50_000_000n,
+        },
+        8794,
+      )
+      try {
+        const later = new sdk.RelayerClient('http://127.0.0.1:8794')
+        check('It says how long it will hold a request', (await later.info()).maxDelay === 20)
+        const k = net.demo.wallets[0]!
+        const v = sdk.vaultFromSignature(await privateKeyToAccount(k).signMessage({ message: sdk.vaultMessage(net.chainId, net.shoal) }), net.chainId, net.shoal)
+        const all = await sdk.readTickets(publicClient, net.shoal, rid)
+        const ticket = sdk.findTickets(v, rid, all)[0]!
+        const q = await later.quote(rid, 'claim', false)
+        const dest = privateKeyToAccount(generatePrivateKey()).address
+        const pr = await sdk.proveSpend(
+          ticket.identity,
+          all,
+          { chainId: net.chainId, shoal: net.shoal, round: rid, action: sdk.ACTION_CLAIM, to: dest, relayer: info.relayer, ...q },
+          ARTIFACTS,
+        )
+        const heldReq = sdk.relayRequest(net.chainId, net.shoal, rid, 'claim', dest, info.relayer, q, pr)
+        const tooLong = await later.sendLater(heldReq, 21).then(
+          () => 'held',
+          (e: Error) => e.message,
+        )
+        check('It will not hold a request longer than it says', /up to 20 seconds/.test(tooLong), tooLong)
+        const hopeless2 = await later.sendLater({ ...heldReq, to: account.address }, 5).then(
+          () => 'held',
+          (e: Error) => e.message,
+        )
+        check('A request the contract would refuse is not held', hopeless2 !== 'held', hopeless2)
+        const asked = Date.now()
+        const h = await later.sendLater(heldReq, 6)
+        const first = await later.held(h.id)
+        check(
+          'A good request is held, not sent',
+          first.state === 'waiting' && (await publicClient.readContract({ address: after.token, abi: erc20Abi, functionName: 'balanceOf', args: [dest] })) === 0n,
+        )
+        check('Nobody else can ask what became of it', (await fetch('http://127.0.0.1:8794/held?id=00')).status === 404)
+        let last = first
+        while (last.state === 'waiting' && Date.now() - asked < 30_000) {
+          await new Promise((r) => setTimeout(r, 500))
+          last = await later.held(h.id)
+        }
+        const took = (Date.now() - asked) / 1000
+        const paid = await publicClient.readContract({ address: after.token, abi: erc20Abi, functionName: 'balanceOf', args: [dest] })
+        check(
+          'It is sent at a later moment within the time named, and pays the address',
+          last.state === 'sent' && took >= 4 && took <= 12 && paid === after.tokensPerTicket - q.fee,
+          `${took.toFixed(1)} s`,
+        )
+      } finally {
+        holder.server.close()
+      }
     } finally {
       plain.server.close()
       endpoint.close()

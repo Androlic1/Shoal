@@ -33,6 +33,18 @@ export type RelayInfo = {
   privateBuys?: boolean
   /// The address its buys come from. A round that names it as runner is one this relayer will buy for.
   runner?: Address
+  /// The longest it will hold a request before sending it, in seconds; absent if it does not hold requests.
+  maxDelay?: number
+}
+
+/// A request a relayer holds, to send at a moment of its own choosing.
+export type Held = { state: 'waiting' | 'sent' | 'dropped'; by: number; hash?: Hash; error?: string }
+
+/// A moment chosen at random between a few seconds from now and `within` seconds from now, as a delay in milliseconds.
+export function randomDelay(within: number): number {
+  const least = Math.min(15, within)
+  const r = crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32
+  return Math.round((least + r * (within - least)) * 1000)
 }
 
 /// What a relayer asks for one spend, and the gift it will add.
@@ -145,7 +157,8 @@ export class RelayRefused extends Error {}
 /// relayer built into the test-network demo; both pay gas and take the fee the
 /// proof names. A relayer cannot change where the money goes: the proof would
 /// stop verifying.
-export async function relay(ctx: RelayContext, req: RelayRequest): Promise<Hash> {
+/// With `checkOnly` everything is checked and simulated and nothing is sent.
+export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = false): Promise<Hash> {
   const account = ctx.wallet.account
   const me = account?.address
   if (!account || !me) throw new RelayRefused('The relayer has no account.')
@@ -221,6 +234,7 @@ export async function relay(ctx: RelayContext, req: RelayRequest): Promise<Hash>
     throw new RelayRefused('The contract refuses this request.')
   }
   if (estimate > limit) throw new RelayRefused('Paying this recipient takes more gas than this relayer spends on one request.')
+  if (checkOnly) return '0x'
   const padded = (estimate * 12n) / 10n
   const hash = await ctx.wallet.writeContract({ ...(request as object), gas: padded > limit ? limit : padded } as never)
   const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash })
@@ -266,5 +280,23 @@ export class RelayerClient {
     const body = (await r.json().catch(() => ({}))) as { hash?: Hash; error?: string }
     if (!r.ok || !body.hash) throw new Error(body.error ?? `The relayer answered ${r.status}.`)
     return body.hash
+  }
+
+  /// Hands the relayer a request to send at a random moment within `within`
+  /// seconds, so that the time of the payout says nothing about when its
+  /// holder was at the keyboard. The relayer checks the request now and again
+  /// when it sends; `held` tells what became of it.
+  async sendLater(req: RelayRequest, within: number): Promise<{ id: string; by: number }> {
+    const r = await fetch(`${this.base}/relay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...req, within }) })
+    const body = (await r.json().catch(() => ({}))) as { held?: string; by?: number; error?: string }
+    if (!r.ok || !body.held || typeof body.by !== 'number') throw new Error(body.error ?? `The relayer answered ${r.status}.`)
+    return { id: body.held, by: body.by }
+  }
+
+  async held(id: string): Promise<Held> {
+    const r = await fetch(`${this.base}/held?id=${encodeURIComponent(id)}`)
+    const body = (await r.json().catch(() => ({}))) as Held & { error?: string }
+    if (!r.ok || !body.state) throw new Error(body.error ?? `The relayer answered ${r.status}.`)
+    return body
   }
 }

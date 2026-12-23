@@ -2,7 +2,7 @@
 // address has no coin for gas, and is paid the fee the proof names.
 //
 //   RPC_URL=...  SHOAL=0x...  REGISTRY=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [GIFT_WEI=20000000000000] [COVER_GAS=1] [GAS_PRICE_WEI=...]
-//   [PORT=8787] [ORIGIN=*] [RUN_BUYS=1] [PRIVATE_RPC_URL=...] [RUN_KEY=0x...] [BUYS_PER_HOUR=30]  npx tsx relayer/server.ts
+//   [PORT=8787] [ORIGIN=*] [RUN_BUYS=1] [PRIVATE_RPC_URL=...] [RUN_KEY=0x...] [BUYS_PER_HOUR=30] [MAX_DELAY=3600]  npx tsx relayer/server.ts
 //
 // With RUN_BUYS it also makes the one buy of a round that named it as runner,
 // when asked (POST /run). With PRIVATE_RPC_URL it hands that buy only to a
@@ -11,12 +11,17 @@
 // buy, so nobody can wrap it in a trade of their own. RUN_KEY is a separate
 // key for buys, so that a buy that is slow to land never holds up claims.
 //
+// With MAX_DELAY it also holds a claim or refund when asked, and sends it at
+// a random moment within the time the sender named, so that the time of a
+// payout says nothing about when its holder was at the keyboard.
+//
 // It never learns which ticket a request spends, and cannot change where the
 // money goes. It does see the address of whoever connects to it; see README.
 import http from 'node:http'
 import { createPublicClient, createWalletClient, http as transport, isAddress, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { quoteSpend, relay, RelayRefused, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
+import { randomBytes } from 'node:crypto'
+import { quoteSpend, randomDelay, relay, RelayRefused, type Held, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute, executePrivately } from '../sdk/src/actions.js'
 import { shoalAbi } from '../sdk/src/abi.js'
@@ -44,6 +49,8 @@ export type RelayerOptions = {
   runKey?: Hex
   /// The most buys it makes in an hour (default 30).
   buysPerHour?: number
+  /// The longest it holds a request before sending it, in seconds; 0 or absent for never.
+  maxDelay?: number
 }
 
 const MAX_BODY = 16_384
@@ -68,6 +75,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     runsBuys: o.runBuys === true,
     privateBuys: o.runBuys === true && !!o.privateRpcUrl,
     ...(o.runBuys === true ? { runner: runAccount.address } : {}),
+    ...(o.maxDelay ? { maxDelay: o.maxDelay } : {}),
   }
   const ctx = {
     publicClient: createPublicClient({ chain, transport: transport(o.rpcUrl) }),
@@ -89,6 +97,9 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     return next
   }
 
+  // Requests held to be sent later, by a handle only their sender knows.
+  const held = new Map<string, Held>()
+  const MAX_HELD = 500
   const tried = new Map<string, number>()
   const buyTimes: number[] = []
   // Buys from a key of their own wait in their own line, apart from claims.
@@ -127,6 +138,10 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     const [path, query = ''] = (req.url ?? '/').split('?')
     if (req.method === 'OPTIONS') return reply(204, {})
     if (req.method === 'GET' && path === '/info') return reply(200, info)
+    if (req.method === 'GET' && path === '/held') {
+      const h = held.get(new URLSearchParams(query).get('id') ?? '')
+      return h ? reply(200, h) : reply(404, { error: 'No such held request.' })
+    }
     const who = req.socket.remoteAddress ?? 'unknown'
     if (req.method === 'GET' && path === '/quote') {
       if (!allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
@@ -216,6 +231,38 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         )
         return
       }
+      const within = body !== null && typeof body === 'object' ? (body as unknown as { within?: unknown }).within : undefined
+      if (within !== undefined) {
+        if (!o.maxDelay) return reply(400, { error: 'This relayer does not hold requests.' })
+        if (typeof within !== 'number' || !Number.isFinite(within) || within < 1 || within > o.maxDelay)
+          return reply(400, { error: `A request can be held for up to ${o.maxDelay} seconds.` })
+        if ([...held.values()].filter((h) => h.state === 'waiting').length >= MAX_HELD)
+          return reply(429, { error: 'The relayer is holding as many requests as it will. Try again later.' })
+        // Checked in full now, so that nothing hopeless is held, and again when it is sent.
+        inOrder(() => relay(ctx, body, true)).then(
+          () => {
+            const handle = randomBytes(16).toString('hex')
+            const wait = randomDelay(within)
+            const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + Math.ceil(within) }
+            held.set(handle, entry)
+            setTimeout(() => {
+              inOrder(() => relay(ctx, body)).then(
+                (hash) => Object.assign(entry, { state: 'sent', hash }),
+                (e: unknown) => Object.assign(entry, { state: 'dropped', error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' }),
+              )
+            }, wait).unref()
+            // What became of a request is kept for a day.
+            setTimeout(() => held.delete(handle), wait + 86_400_000).unref()
+            reply(202, { held: handle, by: entry.by })
+          },
+          (e: unknown) => {
+            if (e instanceof RelayRefused) return reply(400, { error: e.message })
+            console.error('check failed:', (e as Error).message)
+            reply(502, { error: 'The relayer could not check the request.' })
+          },
+        )
+        return
+      }
       inOrder(() => relay(ctx, body)).then(
         (hash) => reply(200, { hash }),
         (e: unknown) => {
@@ -281,6 +328,7 @@ if (isMain) {
       privateRpcUrl: process.env.PRIVATE_RPC_URL || undefined,
       runKey: /^0x[0-9a-fA-F]{64}$/.test(process.env.RUN_KEY ?? '') ? (process.env.RUN_KEY as Hex) : undefined,
       buysPerHour: /^\d{1,6}$/.test(process.env.BUYS_PER_HOUR ?? '') ? Number(process.env.BUYS_PER_HOUR) : undefined,
+      maxDelay: /^\d{1,6}$/.test(process.env.MAX_DELAY ?? '') ? Number(process.env.MAX_DELAY) : undefined,
     },
     port,
   )

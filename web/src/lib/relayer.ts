@@ -1,6 +1,6 @@
 import type { Hash } from 'viem'
 import { execute } from '../../../sdk/src/actions'
-import { quoteSpend, relay, RelayerClient, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
+import { quoteSpend, randomDelay, relay, RelayerClient, type Held, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
 import type { Round } from '../../../sdk/src/round'
 import { network } from '../config'
 import { publicClient } from './chain'
@@ -16,21 +16,27 @@ export type Relayer = {
   send: (req: RelayRequest) => Promise<Hash>
   /// Asks the relayer to make a round's buy; only a relayer that says it does, for rounds that named it as runner.
   run?: (round: bigint) => Promise<Hash>
+  /// Hands over a request to be sent at a random moment within `within` seconds; only a relayer whose info names a longest delay.
+  sendLater?: (req: RelayRequest, within: number) => Promise<{ id: string; by: number }>
+  held?: (id: string) => Promise<Held>
 }
+
+/// What the built-in relayer holds; it lives in this page, so it is gone when the page is closed.
+const heldHere = new Map<string, Held>()
 
 let queue: Promise<unknown> = Promise.resolve()
 
 export function getRelayer(): Relayer | null {
   if (network.relayerUrl) {
     const client = new RelayerClient(network.relayerUrl)
-    return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift) => client.quote(round.id, action, wantGift), send: (req) => client.send(req), run: (round) => client.run(round) }
+    return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift) => client.quote(round.id, action, wantGift), send: (req) => client.send(req), run: (round) => client.run(round), sendLater: (req, within) => client.sendLater(req, within), held: (id) => client.held(id) }
   }
   if (network.test && network.demo) {
     // The demo relayer's coin is free test coin, so its fee does not have to pay for gas.
     const wallet = demoWallet(network.demo.relayerKey)
     const gift = BigInt(network.demo.gift ?? '0')
     const relayer = wallet.account!.address
-    const info: RelayInfo = { chainId: network.chainId, shoal: network.shoal, relayer, feeBps: network.demo.feeBps, gift: gift.toString(), runsBuys: true, privateBuys: false, runner: relayer }
+    const info: RelayInfo = { chainId: network.chainId, shoal: network.shoal, relayer, feeBps: network.demo.feeBps, gift: gift.toString(), runsBuys: true, privateBuys: false, runner: relayer, maxDelay: 600 }
     const ctx = { publicClient, wallet, shoal: network.shoal, registry: network.registry, chainId: network.chainId, feeBps: network.demo.feeBps, gift, coverGas: false }
     return {
       kind: 'built-in',
@@ -44,6 +50,28 @@ export function getRelayer(): Relayer | null {
         )
         queue = next.catch(() => undefined)
         return next
+      },
+      sendLater: async (req, within) => {
+        // Checked now, sent later. This relayer is the page itself: the tab has to stay open until then.
+        await relay(ctx, req, true)
+        const id = crypto.randomUUID()
+        const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + Math.ceil(within) }
+        heldHere.set(id, entry)
+        setTimeout(() => {
+          const job = () => relay(ctx, req)
+          const next = queue.then(job, job)
+          queue = next.catch(() => undefined)
+          next.then(
+            (hash) => Object.assign(entry, { state: 'sent', hash }),
+            (e: unknown) => Object.assign(entry, { state: 'dropped', error: (e as Error).message }),
+          )
+        }, randomDelay(within))
+        return { id, by: entry.by }
+      },
+      held: async (id) => {
+        const h = heldHere.get(id)
+        if (!h) throw new Error('No such held request.')
+        return { ...h }
       },
       run: (round) => {
         const job = () => execute({ publicClient, wallet, shoal: network.shoal }, round)

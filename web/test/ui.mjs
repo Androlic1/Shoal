@@ -101,6 +101,21 @@ try {
   await page.waitForFunction(() => /2 still/.test(document.querySelector('[data-testid="ticket-status"]')?.textContent ?? ''))
   check('Two tickets remain to claim', true)
 
+  // ---- one of them is handed to the relayer, to send at a moment of its own choosing
+  await page.getByRole('button', { name: 'One fewer' }).click()
+  await page.getByTestId('later').check()
+  check('The form says what holding a claim does', (await page.getByTestId('later-terms').innerText()).includes('picks at random'))
+  const handed = Date.now()
+  await page.getByTestId('spend').click()
+  await page.getByTestId('waiting').locator('li').first().waitFor({ timeout: 120_000 })
+  check('The relayer holds the claim and nothing is sent yet', (await page.getByTestId('done').locator('li').count()) === 1)
+  check('The held ticket is not offered again', /\b1\b/.test(await page.getByTestId('spend').innerText()) || (await page.getByRole('button', { name: 'One fewer' }).count()) === 0)
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="waiting"] li').length === 0, null, { timeout: 180_000 })
+  check('The relayer sends it', (await page.getByTestId('done').locator('li').count()) === 2, (await page.locator('.toast').allInnerTexts()).join(' | '))
+  check('It is sent later, within the time chosen', Date.now() - handed >= 15_000 && Date.now() - handed <= 150_000, `${Math.round((Date.now() - handed) / 1000)} s`)
+  await page.waitForFunction(() => /1 still/.test(document.querySelector('[data-testid="ticket-status"]')?.textContent ?? ''))
+  await page.getByTestId('later').uncheck()
+
   // ---- the same round: claim straight to the connected wallet shows the warning
   await page.getByTestId('dest-self').click()
   check('Claiming to the paying wallet warns about the link', await page.getByTestId('self-warning').isVisible())
@@ -112,9 +127,9 @@ try {
   await page.getByTestId('paste-address').fill('0x00000000000000000000000000000000000000aa')
   await page.getByTestId('via-direct').click()
   await page.getByTestId('spend').click()
-  await toast('2 tickets claimed')
+  await toast('1 ticket claimed')
   await page.waitForFunction(() => /0 still/.test(document.querySelector('[data-testid="ticket-status"]')?.textContent ?? ''))
-  check('The rest is claimed directly, two at once', true)
+  check('The last one is claimed directly', true)
 
   // ---- the audit, in the browser
   await page.getByTestId('audit').click()

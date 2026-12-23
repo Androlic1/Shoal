@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { erc20Abi, type Address } from 'viem'
 import { auditRound, type Check } from '../../../sdk/src/audit'
 import { shoalAbi } from '../../../sdk/src/abi'
@@ -7,7 +7,7 @@ import { ACTION_CLAIM, ACTION_REFUND, MAX_TICKETS_PER_CALL, RUNNER_TIME } from '
 import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
 import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
 import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
-import { relayRequest, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
+import { relayRequest, type Held, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
 import { isSpent } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
@@ -524,6 +524,15 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
 
 type Destination = 'fresh' | 'paste' | 'self'
 type Done = { index: number; to: Address; hash: string }
+/// A claim or refund a relayer holds, to send at a moment it picks.
+type Waiting = { index: number; to: Address; id: string; by: number }
+const DELAYS: [number, string][] = [
+  [120, '2 minutes'],
+  [600, '10 minutes'],
+  [3600, 'an hour'],
+  [21600, '6 hours'],
+  [86400, 'a day'],
+]
 
 function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tickets: bigint[]; action: 'claim' | 'refund'; reload: () => void }) {
   const { session } = useWallet()
@@ -541,6 +550,9 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   const [busy, setBusy] = useState<string | null>(null)
   const [done, setDone] = useState<Done[]>([])
   const [wantGift, setWantGift] = useState(true)
+  const [later, setLater] = useState(false)
+  const [within, setWithin] = useState(0)
+  const [waiting, setWaiting] = useState<Waiting[]>([])
   const [giftQuote, setGiftQuote] = useState<RelayQuote | null>(null)
   const [plainQuote, setPlainQuote] = useState<RelayQuote | null>(null)
   const [quoteError, setQuoteError] = useState<string | null>(null)
@@ -549,7 +561,7 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
     if (relayer) void relayer.info().then(setInfo, () => setInfo(null))
   }, [relayer])
 
-  const unspent = mine.filter((t) => spent[t.index] !== true)
+  const unspent = mine.filter((t) => spent[t.index] !== true && !waiting.some((w) => w.index === t.index))
   const known = mine.length > 0 && mine.every((t) => spent[t.index] !== undefined)
   const n = Math.max(1, Math.min(count || unspent.length, unspent.length))
   const sym = round.tokenInfo.symbol
@@ -576,6 +588,40 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   // the first claim and paid for in tokens.
   const giftOffered = action === 'claim' && useRelayer && BigInt(info.gift) > 0n && dest !== 'self' && !round.quote
   const giftOn = giftOffered && wantGift
+  // A relayer that holds requests can send this one at a moment of its own choosing.
+  const delays = useRelayer && relayer.sendLater ? DELAYS.filter(([s]) => s <= (info.maxDelay ?? 0)) : []
+  const delay = later && delays.length > 0 ? (delays.find(([s]) => s === within) ?? delays[0]!) : null
+
+  // Ask what became of the requests a relayer holds. The timer outlives renders; it reads the latest of everything through a ref.
+  const settle = useRef<(w: Waiting, h: Held) => void>(() => undefined)
+  settle.current = (w, h) => {
+    if (h.state === 'waiting') return
+    setWaiting((all) => all.filter((x) => x.id !== w.id))
+    if (h.state === 'sent' && h.hash) {
+      const hash = h.hash
+      markSpent(w.index)
+      setDone((d) => (d.some((x) => x.hash === hash) ? d : [...d, { index: w.index, to: w.to, hash }]))
+      toast({ kind: 'good', text: action === 'claim' ? 'The relayer sent a claim it was holding.' : 'The relayer sent a refund it was holding.' })
+      reload()
+    } else {
+      toast({ kind: 'bad', text: `The relayer did not send the request it was holding: ${h.error ?? 'no reason given'} The ticket is still yours.` })
+    }
+  }
+  const waitingNow = useRef(waiting)
+  waitingNow.current = waiting
+  const holding = waiting.length > 0
+  useEffect(() => {
+    const ask = relayer?.held
+    if (!holding || !ask) return
+    const timer = setInterval(() => {
+      for (const w of waitingNow.current)
+        void ask(w.id).then(
+          (h) => settle.current(w, h),
+          () => undefined,
+        )
+    }, 3000)
+    return () => clearInterval(timer)
+  }, [holding, relayer])
   useEffect(() => {
     let live = true
     setGiftQuote(null)
@@ -624,7 +670,12 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
         )
         setBusy(`Sending ${i + 1} of ${n}…`)
         let hash: string
-        if (useRelayer) {
+        if (useRelayer && delay && relayer.sendLater) {
+          setBusy(`Handing ${i + 1} of ${n} to the relayer…`)
+          const h = await relayer.sendLater(relayRequest(network.chainId, network.shoal, round.id, action, to, info.relayer, quote, proof), delay[0])
+          setWaiting((all) => [...all, { index: t.index, to, id: h.id, by: h.by }])
+          continue
+        } else if (useRelayer) {
           hash = await relayer.send(relayRequest(network.chainId, network.shoal, round.id, action, to, info.relayer, quote, proof))
         } else {
           const ctx = { publicClient, wallet: session.wallet, shoal: network.shoal }
@@ -635,10 +686,13 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
         results.push({ index: t.index, to, hash })
         setDone((d) => [...d, { index: t.index, to, hash }])
       }
-      toast({
-        kind: 'good',
-        text: action === 'claim' ? `${results.length} ticket${results.length === 1 ? '' : 's'} claimed.` : `${results.length} ticket${results.length === 1 ? '' : 's'} paid back.`,
-      })
+      if (results.length > 0)
+        toast({
+          kind: 'good',
+          text:
+            action === 'claim' ? `${results.length} ticket${results.length === 1 ? '' : 's'} claimed.` : `${results.length} ticket${results.length === 1 ? '' : 's'} paid back.`,
+        })
+      else if (delay) toast({ kind: 'good', text: `The relayer holds ${n === 1 ? 'the request' : `${n} requests`} and will send within ${delay[1]}.` })
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
     } finally {
@@ -861,6 +915,26 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
                     </span>
                   </label>
                 )}
+                {delays.length > 0 && (
+                  <label className="opt">
+                    <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} data-testid="later" />
+                    <span>
+                      Send at a random moment within{' '}
+                      <select value={delay ? delay[0] : delays[0]![0]} onChange={(e) => setWithin(Number(e.target.value))} disabled={!later} data-testid="later-within">
+                        {delays.map(([s, name]) => (
+                          <option key={s} value={s}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="hint" style={{ display: 'block', marginTop: 2 }} data-testid="later-terms">
+                        {later
+                          ? `The relayer checks the request now and sends it at a moment it picks at random, so the time of the transaction is not the time you were here. Each ticket gets its own moment.${relayer?.kind === 'built-in' ? ' On this test network the relayer is this page: keep it open until then.' : ' You can close the page.'}`
+                          : 'A transaction sent now tells a watcher when you were here; sent a minute after the buy, it stands out.'}
+                      </span>
+                    </span>
+                  </label>
+                )}
                 {via === 'direct' && dest !== 'self' && (
                   <div className="note warn" style={{ marginTop: 8 }}>
                     Your connected wallet will appear on chain as the sender of this claim, next to the address it pays. Use a relayer if that wallet is the one that paid for the
@@ -902,6 +976,18 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
         </>
       )}
 
+      {waiting.length > 0 && (
+        <ul className="list" data-testid="waiting">
+          {waiting.map((w) => (
+            <li key={w.id}>
+              <span className="muted">…</span>
+              <span className="grow small">
+                Held by the relayer for <Addr address={w.to} />, to be sent by {new Date(w.by * 1000).toLocaleTimeString()}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       {done.length > 0 && (
         <ul className="list" data-testid="done">
           {done.map((d) => (
