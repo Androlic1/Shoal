@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {ISemaphoreVerifier} from "@semaphore-protocol/contracts/interfaces/ISemaphoreVerifier.sol";
+import {InternalLeanIMT, LeanIMTData} from "@zk-kit/lean-imt.sol/InternalLeanIMT.sol";
+import {IOpenFourRegistry, IOpenFourCore, IOpenFourVault} from "./interfaces/IOpenFour.sol";
+
+/// @title Shoal
+/// @notice Many buyers, one buy, one price, and no public link between the
+/// wallet that paid and the wallet that holds the tokens.
+///
+/// A round collects equal tickets for one OpenFour token until a set time.
+/// Then anyone may run the round: the whole pot goes into OpenFour in a single
+/// buy, so every ticket pays the same price and nobody gains by being first.
+/// Each ticket is a Semaphore identity commitment. Its owner later proves, in
+/// zero knowledge, that they hold one of the round's tickets and takes that
+/// ticket's share to any address. The proof does not say which ticket.
+///
+/// What the chain shows: which wallet bought how many tickets, the one buy,
+/// the share per ticket, and every claim with its receiving address.
+/// What it does not show: which ticket a claim belongs to.
+///
+/// There is no owner, no upgrade and no pause. Every rule is in this file.
+contract Shoal {
+    using InternalLeanIMT for LeanIMTData;
+
+    // ------------------------------------------------------------------ types
+
+    enum State {
+        None, // no such round
+        Open, // tickets are being sold
+        Ready, // sale closed, the buy can be run
+        Bought, // the buy was made, shares can be claimed
+        Failed // the buy was not made in time, tickets are paid back
+    }
+
+    struct Round {
+        address token;
+        address core; // the OpenFour Core this round buys from
+        address creator;
+        uint64 commitEnd; // tickets are sold before this time
+        uint64 executeEnd; // the buy must be made before this time
+        uint32 minTickets;
+        uint32 maxTickets;
+        uint32 tickets;
+        uint32 spent; // tickets claimed or paid back
+        bool bought;
+        uint256 ticketSize; // native wei per ticket
+        uint256 minTokensPerTicket; // price limit: the buy fails below this
+        uint256 tokensPerTicket; // set by the buy
+        uint256 nativeBackPerTicket; // unspent native, set by the buy
+    }
+
+    /// A Semaphore proof, as @semaphore-protocol/proof produces it.
+    struct Proof {
+        uint256 merkleTreeDepth;
+        uint256 merkleTreeRoot;
+        uint256 nullifier;
+        uint256 message;
+        uint256 scope;
+        uint256[8] points;
+    }
+
+    // -------------------------------------------------------------- constants
+
+    /// A relayer may be paid at most this part of a ticket's share.
+    uint256 public constant MAX_FEE_BPS = 1_000;
+    uint256 public constant MAX_COMMIT_TIME = 30 days;
+    uint256 public constant MIN_EXECUTE_TIME = 10 minutes;
+    uint256 public constant MAX_EXECUTE_TIME = 7 days;
+    /// With the empty first leaf this fills a tree of depth 12, which keeps the
+    /// tree cheap to rebuild and the proof quick to make in a browser.
+    uint32 public constant MAX_TICKETS = 4_095;
+    /// One wallet call buys at most this many tickets.
+    uint256 public constant MAX_TICKETS_PER_CALL = 32;
+
+    /// The first leaf of every round's tree. It is a hash of a fixed text, so
+    /// nobody knows an identity behind it and it can never be spent. It is there
+    /// so that a round with a single ticket still has a tree a proof can use,
+    /// and that ticket can be paid back.
+    uint256 public constant EMPTY_LEAF = uint256(keccak256("shoal.empty-leaf")) >> 8;
+
+    uint8 private constant ACTION_CLAIM = 1;
+    uint8 private constant ACTION_REFUND = 2;
+
+    IOpenFourRegistry public immutable registry;
+    ISemaphoreVerifier public immutable verifier;
+
+    // ------------------------------------------------------------------ state
+
+    uint256 public roundCount;
+    mapping(uint256 => Round) private _rounds;
+    mapping(uint256 => LeanIMTData) private _trees;
+    /// round => nullifier => used. One ticket is spent once: claimed or paid back.
+    mapping(uint256 => mapping(uint256 => bool)) public nullifierUsed;
+
+    uint256 private _lock = 1;
+
+    // ----------------------------------------------------------------- events
+
+    event RoundCreated(
+        uint256 indexed id,
+        address indexed token,
+        address indexed creator,
+        uint256 ticketSize,
+        uint256 minTokensPerTicket,
+        uint32 minTickets,
+        uint32 maxTickets,
+        uint64 commitEnd,
+        uint64 executeEnd
+    );
+    event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer);
+    event Bought(
+        uint256 indexed id, uint256 tickets, uint256 nativeSpent, uint256 tokensBought, uint256 tokensPerTicket, uint256 nativeBackPerTicket
+    );
+    event Claimed(uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 tokens, uint256 feeTokens, uint256 nativeBack);
+    event Refunded(uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 amount, uint256 fee);
+
+    // ----------------------------------------------------------------- errors
+
+    error NotAnOpenFourToken();
+    error TokenNotTradable();
+    error QuoteNotNative();
+    error BadTimes();
+    error BadTicketCount();
+    error BadTicketSize();
+    error WrongState(State state);
+    error WrongValue();
+    error RoundFull();
+    error TooManyTickets();
+    error NotEnoughTickets();
+    error NothingBought();
+    error WrongScope();
+    error WrongRoot();
+    error WrongDepth();
+    error WrongMessage();
+    error TicketAlreadySpent();
+    error InvalidProof();
+    error FeeTooHigh();
+    error NoRecipient();
+    error TransferFailed();
+    error Reentered();
+
+    // ------------------------------------------------------------ constructor
+
+    constructor(IOpenFourRegistry registry_, ISemaphoreVerifier verifier_) {
+        registry = registry_;
+        verifier = verifier_;
+    }
+
+    modifier nonReentrant() {
+        if (_lock != 1) revert Reentered();
+        _lock = 2;
+        _;
+        _lock = 1;
+    }
+
+    /// Native that OpenFour does not spend comes back here during the buy.
+    receive() external payable {}
+
+    // ------------------------------------------------------------------ rounds
+
+    /// Opens a round for an OpenFour token that is trading and quoted in the
+    /// chain's native coin. Anyone may open one; the creator gets nothing and
+    /// decides nothing after this call.
+    /// @param minTokensPerTicket the price limit. The buy is made only if every
+    ///        ticket gets at least this many tokens; otherwise the round fails
+    ///        and tickets are paid back in full.
+    function createRound(
+        address token,
+        uint256 ticketSize,
+        uint256 minTokensPerTicket,
+        uint32 minTickets,
+        uint32 maxTickets,
+        uint64 commitEnd,
+        uint64 executeEnd
+    ) external returns (uint256 id) {
+        address core = registry.openFourCore();
+        _requireTradable(core, token);
+        if (ticketSize == 0 || minTokensPerTicket == 0) revert BadTicketSize();
+        // A Semaphore tree needs two leaves, and one ticket alone hides nothing.
+        if (minTickets < 2 || maxTickets < minTickets || maxTickets > MAX_TICKETS) revert BadTicketCount();
+        if (commitEnd <= block.timestamp || commitEnd > block.timestamp + MAX_COMMIT_TIME) revert BadTimes();
+        if (executeEnd < commitEnd + MIN_EXECUTE_TIME || executeEnd > commitEnd + MAX_EXECUTE_TIME) revert BadTimes();
+
+        id = ++roundCount;
+        Round storage r = _rounds[id];
+        r.token = token;
+        r.core = core;
+        r.creator = msg.sender;
+        r.commitEnd = commitEnd;
+        r.executeEnd = executeEnd;
+        r.minTickets = minTickets;
+        r.maxTickets = maxTickets;
+        r.ticketSize = ticketSize;
+        r.minTokensPerTicket = minTokensPerTicket;
+        _trees[id]._insert(EMPTY_LEAF);
+
+        emit RoundCreated(id, token, msg.sender, ticketSize, minTokensPerTicket, minTickets, maxTickets, commitEnd, executeEnd);
+    }
+
+    /// Buys one ticket per commitment. A commitment is the public part of a
+    /// Semaphore identity; whoever knows the identity owns the ticket.
+    function buyTickets(uint256 id, uint256[] calldata commitments) external payable nonReentrant {
+        Round storage r = _rounds[id];
+        State s = _state(r);
+        if (s != State.Open) revert WrongState(s);
+        uint256 n = commitments.length;
+        if (n == 0 || n > MAX_TICKETS_PER_CALL) revert TooManyTickets();
+        if (msg.value != n * r.ticketSize) revert WrongValue();
+        if (uint256(r.tickets) + n > r.maxTickets) revert RoundFull();
+
+        LeanIMTData storage tree = _trees[id];
+        uint256 index = r.tickets;
+        for (uint256 i; i < n; ++i) {
+            // The tree refuses zero, values outside the field, and repeats.
+            tree._insert(commitments[i]);
+            emit Ticket(id, index + i, commitments[i], msg.sender);
+        }
+        r.tickets = uint32(index + n);
+    }
+
+    /// Makes the round's one buy. Anyone may call it once the sale has closed.
+    /// The whole pot is offered to OpenFour; the price limit set at creation is
+    /// the least the round accepts, so a caller cannot make it buy worse.
+    function execute(uint256 id) external nonReentrant {
+        Round storage r = _rounds[id];
+        State s = _state(r);
+        if (s != State.Ready) revert WrongState(s);
+
+        uint256 tickets = r.tickets;
+        uint256 pot = tickets * r.ticketSize;
+        uint256 minOut = tickets * r.minTokensPerTicket;
+
+        uint256 tokensBefore = _balanceOf(r.token);
+        uint256 nativeBefore = address(this).balance;
+        IOpenFourCore(r.core).buyByBudget{value: pot}(r.token, pot, minOut, 0, "");
+        uint256 bought = _balanceOf(r.token) - tokensBefore;
+        // What the contract holds now, against what it held less the pot, is
+        // what OpenFour sent back unspent.
+        uint256 back = address(this).balance - (nativeBefore - pot);
+
+        // Counted on what arrived, so a token that takes a cut on transfer
+        // cannot make the round promise more than it holds.
+        if (bought < minOut) revert NothingBought();
+
+        r.bought = true;
+        r.tokensPerTicket = bought / tickets;
+        r.nativeBackPerTicket = back / tickets;
+
+        emit Bought(id, tickets, pot - back, bought, r.tokensPerTicket, r.nativeBackPerTicket);
+    }
+
+    // ------------------------------------------------------------------ spend
+
+    /// Takes one ticket's share to `to`. The proof shows the caller's ticket is
+    /// one of the round's without showing which. `relayer` and `feeTokens` are
+    /// part of what the proof signs, so whoever sends the transaction cannot
+    /// change them or the recipient.
+    function claim(uint256 id, Proof calldata proof, address to, address relayer, uint256 feeTokens) external nonReentrant {
+        Round storage r = _rounds[id];
+        State s = _state(r);
+        if (s != State.Bought) revert WrongState(s);
+        if (to == address(0)) revert NoRecipient();
+        uint256 share = r.tokensPerTicket;
+        if (feeTokens > (share * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && feeTokens != 0)) revert FeeTooHigh();
+
+        _spend(id, r, proof, messageFor(ACTION_CLAIM, to, relayer, feeTokens));
+
+        uint256 nativeBack = r.nativeBackPerTicket;
+        emit Claimed(id, proof.nullifier, to, relayer, share - feeTokens, feeTokens, nativeBack);
+
+        _sendToken(r.token, to, share - feeTokens);
+        if (feeTokens != 0) _sendToken(r.token, relayer, feeTokens);
+        if (nativeBack != 0) _sendNative(to, nativeBack);
+    }
+
+    /// Pays one ticket back from a round whose buy was never made.
+    function refund(uint256 id, Proof calldata proof, address to, address relayer, uint256 fee) external nonReentrant {
+        Round storage r = _rounds[id];
+        State s = _state(r);
+        if (s != State.Failed) revert WrongState(s);
+        if (to == address(0)) revert NoRecipient();
+        uint256 amount = r.ticketSize;
+        if (fee > (amount * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && fee != 0)) revert FeeTooHigh();
+
+        _spend(id, r, proof, messageFor(ACTION_REFUND, to, relayer, fee));
+
+        emit Refunded(id, proof.nullifier, to, relayer, amount - fee, fee);
+
+        _sendNative(to, amount - fee);
+        if (fee != 0) _sendNative(relayer, fee);
+    }
+
+    /// True if `proof` shows that its maker holds a ticket of round `id`, for
+    /// any scope other than the round's spend scope. An application picks its
+    /// own scope and message, for example to let ticket holders into a group
+    /// once each. Reads only; nothing is spent or recorded.
+    ///
+    /// The spend scope is refused here on purpose: a proof under it carries the
+    /// very nullifier the claim will show, and would tie the two together.
+    function isBacker(uint256 id, Proof calldata proof) external view returns (bool) {
+        Round storage r = _rounds[id];
+        State s = _state(r);
+        if (s == State.None || s == State.Open) return false;
+        if (proof.scope == spendScope(id)) return false;
+        LeanIMTData storage tree = _trees[id];
+        if (proof.merkleTreeRoot != tree._root() || proof.merkleTreeDepth != tree.depth) return false;
+        return _verify(proof);
+    }
+
+    // ------------------------------------------------------------------ views
+
+    function stateOf(uint256 id) external view returns (State) {
+        return _state(_rounds[id]);
+    }
+
+    function roundOf(uint256 id) external view returns (Round memory) {
+        return _rounds[id];
+    }
+
+    /// The round's tree as the proofs must name it: its root, its depth and
+    /// its number of leaves, which is the tickets plus the empty first leaf.
+    /// Fixed once the sale closes.
+    function treeOf(uint256 id) external view returns (uint256 root, uint256 depth, uint256 size) {
+        LeanIMTData storage tree = _trees[id];
+        return (tree.size == 0 ? 0 : tree._root(), tree.depth, tree.size);
+    }
+
+    /// The scope under which a ticket is spent. It names the chain, this
+    /// contract and the round, so a proof made for one round is useless in
+    /// another round, another deployment or another chain.
+    function spendScope(uint256 id) public view returns (uint256) {
+        return uint256(keccak256(abi.encode("shoal.spend", block.chainid, address(this), id)));
+    }
+
+    /// What a spend proof must sign.
+    function messageFor(uint8 action, address to, address relayer, uint256 fee) public pure returns (uint256) {
+        return uint256(keccak256(abi.encode(action, to, relayer, fee)));
+    }
+
+    // -------------------------------------------------------------- internals
+
+    function _state(Round storage r) private view returns (State) {
+        if (r.token == address(0)) return State.None;
+        if (r.bought) return State.Bought;
+        if (block.timestamp < r.commitEnd) return State.Open;
+        if (r.tickets < r.minTickets) return State.Failed;
+        if (block.timestamp < r.executeEnd) return State.Ready;
+        return State.Failed;
+    }
+
+    function _spend(uint256 id, Round storage r, Proof calldata proof, uint256 message) private {
+        if (proof.scope != spendScope(id)) revert WrongScope();
+        if (proof.message != message) revert WrongMessage();
+        LeanIMTData storage tree = _trees[id];
+        if (proof.merkleTreeRoot != tree._root()) revert WrongRoot();
+        if (proof.merkleTreeDepth != tree.depth) revert WrongDepth();
+        if (nullifierUsed[id][proof.nullifier]) revert TicketAlreadySpent();
+        if (!_verify(proof)) revert InvalidProof();
+        nullifierUsed[id][proof.nullifier] = true;
+        r.spent += 1;
+    }
+
+    function _verify(Proof calldata proof) private view returns (bool) {
+        if (proof.merkleTreeDepth == 0 || proof.merkleTreeDepth > 32) return false;
+        return verifier.verifyProof(
+            [proof.points[0], proof.points[1]],
+            [[proof.points[2], proof.points[3]], [proof.points[4], proof.points[5]]],
+            [proof.points[6], proof.points[7]],
+            [proof.merkleTreeRoot, proof.nullifier, _field(proof.message), _field(proof.scope)],
+            proof.merkleTreeDepth
+        );
+    }
+
+    /// Semaphore's own reduction of a message or scope into the proof's field.
+    function _field(uint256 value) private pure returns (uint256) {
+        return uint256(keccak256(abi.encodePacked(value))) >> 8;
+    }
+
+    function _requireTradable(address core, address token) private view {
+        (,,,,,,,,, address quoteAsset, address vault,,,,,,, bool exists, bool paused,) = IOpenFourCore(core).tokens(token);
+        if (!exists) revert NotAnOpenFourToken();
+        if (quoteAsset != IOpenFourCore(core).wrappedNative()) revert QuoteNotNative();
+        if (paused || IOpenFourVault(vault).phase() != 1) revert TokenNotTradable();
+    }
+
+    function _balanceOf(address token) private view returns (uint256) {
+        (bool ok, bytes memory data) = token.staticcall(abi.encodeWithSelector(0x70a08231, address(this)));
+        if (!ok || data.length < 32) revert TransferFailed();
+        return abi.decode(data, (uint256));
+    }
+
+    function _sendToken(address token, address to, uint256 amount) private {
+        if (amount == 0) return;
+        (bool ok, bytes memory data) = token.call(abi.encodeWithSelector(0xa9059cbb, to, amount));
+        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
+    }
+
+    function _sendNative(address to, uint256 amount) private {
+        (bool ok,) = to.call{value: amount}("");
+        if (!ok) revert TransferFailed();
+    }
+}

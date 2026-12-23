@@ -1,0 +1,591 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {Shoal} from "../src/Shoal.sol";
+import {IOpenFourRegistry} from "../src/interfaces/IOpenFour.sol";
+import {ISemaphoreVerifier} from "@semaphore-protocol/contracts/interfaces/ISemaphoreVerifier.sol";
+import {MockCore, MockRegistry, MockToken, MockVerifier, Refuser} from "./mocks/Mocks.sol";
+
+/// Shoal's own rules, with stand-ins for OpenFour and for the proof verifier.
+/// Real proofs are checked in Proofs.t.sol, the real OpenFour in Fork.t.sol.
+contract ShoalTest is Test {
+    Shoal shoal;
+    MockCore core;
+    MockToken token;
+    MockVerifier verifier;
+
+    address alice = makeAddr("alice");
+    address bob = makeAddr("bob");
+    address fresh = makeAddr("fresh");
+    address relayer = makeAddr("relayer");
+
+    uint256 constant SIZE = 0.01 ether;
+    uint256 constant MIN_OUT = 5_000e18; // per ticket; the mock sells 10,000 per ticket
+    uint256 nextCommitment = 1000;
+
+    function setUp() public {
+        core = new MockCore();
+        token = core.token();
+        verifier = new MockVerifier();
+        shoal = new Shoal(IOpenFourRegistry(address(new MockRegistry(address(core)))), ISemaphoreVerifier(address(verifier)));
+        vm.deal(alice, 100 ether);
+        vm.deal(bob, 100 ether);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    function _create(uint32 minT, uint32 maxT) internal returns (uint256) {
+        return shoal.createRound(
+            address(token), SIZE, MIN_OUT, minT, maxT, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours)
+        );
+    }
+
+    function _buy(address who, uint256 id, uint256 n) internal {
+        uint256[] memory c = new uint256[](n);
+        for (uint256 i; i < n; ++i) c[i] = nextCommitment++;
+        vm.prank(who);
+        shoal.buyTickets{value: n * SIZE}(id, c);
+    }
+
+    function _proof(uint256 id, uint256 nullifier, uint256 message) internal view returns (Shoal.Proof memory p) {
+        (uint256 root, uint256 depth,) = shoal.treeOf(id);
+        p.merkleTreeDepth = depth;
+        p.merkleTreeRoot = root;
+        p.nullifier = nullifier;
+        p.message = message;
+        p.scope = shoal.spendScope(id);
+    }
+
+    function _claimMsg(address to, address rel, uint256 fee) internal view returns (uint256) {
+        return shoal.messageFor(1, to, rel, fee);
+    }
+
+    function _refundMsg(address to, address rel, uint256 fee) internal view returns (uint256) {
+        return shoal.messageFor(2, to, rel, fee);
+    }
+
+    function _bought(uint256 n) internal returns (uint256 id) {
+        id = _create(2, 100);
+        _buy(alice, id, n);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+    }
+
+    // ------------------------------------------------------------- createRound
+
+    function test_create_records_the_round() public {
+        uint256 id = _create(2, 100);
+        assertEq(id, 1);
+        Shoal.Round memory r = shoal.roundOf(id);
+        assertEq(r.token, address(token));
+        assertEq(r.core, address(core));
+        assertEq(r.creator, address(this));
+        assertEq(r.ticketSize, SIZE);
+        assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Open));
+        (, uint256 depth, uint256 size) = shoal.treeOf(id);
+        assertEq(size, 1); // the empty first leaf
+        assertEq(depth, 0);
+    }
+
+    function test_create_refuses_a_token_openfour_does_not_know() public {
+        core.setExists(false);
+        vm.expectRevert(Shoal.NotAnOpenFourToken.selector);
+        _create(2, 100);
+    }
+
+    function test_create_refuses_a_token_not_quoted_in_native() public {
+        core.setQuote(address(0x1234));
+        vm.expectRevert(Shoal.QuoteNotNative.selector);
+        _create(2, 100);
+    }
+
+    function test_create_refuses_a_paused_token() public {
+        core.setPaused(true);
+        vm.expectRevert(Shoal.TokenNotTradable.selector);
+        _create(2, 100);
+    }
+
+    function test_create_refuses_a_token_past_trading() public {
+        core.vault().setPhase(3);
+        vm.expectRevert(Shoal.TokenNotTradable.selector);
+        _create(2, 100);
+    }
+
+    function test_create_refuses_bad_sizes_counts_and_times() public {
+        uint64 t = uint64(block.timestamp);
+        vm.expectRevert(Shoal.BadTicketSize.selector);
+        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours);
+        vm.expectRevert(Shoal.BadTicketSize.selector);
+        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours);
+        vm.expectRevert(Shoal.BadTicketCount.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours);
+        vm.expectRevert(Shoal.BadTicketCount.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours);
+        vm.expectRevert(Shoal.BadTicketCount.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours);
+        vm.expectRevert(Shoal.BadTimes.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours);
+        vm.expectRevert(Shoal.BadTimes.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days);
+        vm.expectRevert(Shoal.BadTimes.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes);
+        vm.expectRevert(Shoal.BadTimes.selector);
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days);
+    }
+
+    // -------------------------------------------------------------- buyTickets
+
+    function test_tickets_take_exact_payment_and_grow_the_tree() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 3);
+        assertEq(address(shoal).balance, 3 * SIZE);
+        assertEq(shoal.roundOf(id).tickets, 3);
+        (uint256 root, uint256 depth, uint256 size) = shoal.treeOf(id);
+        assertEq(size, 4);
+        assertEq(depth, 2);
+        assertTrue(root != 0);
+    }
+
+    function test_tickets_refuse_wrong_payment() public {
+        uint256 id = _create(2, 100);
+        uint256[] memory c = new uint256[](2);
+        c[0] = 11;
+        c[1] = 12;
+        vm.startPrank(alice);
+        vm.expectRevert(Shoal.WrongValue.selector);
+        shoal.buyTickets{value: 2 * SIZE - 1}(id, c);
+        vm.expectRevert(Shoal.WrongValue.selector);
+        shoal.buyTickets{value: 2 * SIZE + 1}(id, c);
+        vm.stopPrank();
+    }
+
+    function test_tickets_refuse_none_and_too_many_at_once() public {
+        uint256 id = _create(2, 100);
+        vm.startPrank(alice);
+        vm.expectRevert(Shoal.TooManyTickets.selector);
+        shoal.buyTickets(id, new uint256[](0));
+        uint256[] memory c = new uint256[](33);
+        for (uint256 i; i < 33; ++i) c[i] = 500 + i;
+        vm.expectRevert(Shoal.TooManyTickets.selector);
+        shoal.buyTickets{value: 33 * SIZE}(id, c);
+        vm.stopPrank();
+    }
+
+    function test_tickets_refuse_a_full_round() public {
+        uint256 id = _create(2, 3);
+        _buy(alice, id, 3);
+        uint256[] memory c = new uint256[](1);
+        c[0] = 77;
+        vm.prank(bob);
+        vm.expectRevert(Shoal.RoundFull.selector);
+        shoal.buyTickets{value: SIZE}(id, c);
+    }
+
+    function test_tickets_refuse_a_repeated_zero_or_oversized_commitment() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 1);
+        uint256[] memory c = new uint256[](1);
+        vm.startPrank(bob);
+        c[0] = 1000; // alice's
+        vm.expectRevert();
+        shoal.buyTickets{value: SIZE}(id, c);
+        c[0] = 0;
+        vm.expectRevert();
+        shoal.buyTickets{value: SIZE}(id, c);
+        c[0] = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
+        vm.expectRevert();
+        shoal.buyTickets{value: SIZE}(id, c);
+        c[0] = shoal.EMPTY_LEAF();
+        vm.expectRevert();
+        shoal.buyTickets{value: SIZE}(id, c);
+        vm.stopPrank();
+    }
+
+    function test_tickets_refuse_after_the_sale_and_for_no_round() public {
+        uint256 id = _create(2, 100);
+        uint256[] memory c = new uint256[](1);
+        c[0] = 5;
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.None));
+        shoal.buyTickets{value: SIZE}(99, c);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Ready));
+        shoal.buyTickets{value: SIZE}(id, c);
+    }
+
+    function test_the_same_commitment_may_join_two_rounds() public {
+        uint256 a = _create(2, 100);
+        uint256 b = _create(2, 100);
+        uint256[] memory c = new uint256[](1);
+        c[0] = 4242;
+        vm.startPrank(alice);
+        shoal.buyTickets{value: SIZE}(a, c);
+        shoal.buyTickets{value: SIZE}(b, c);
+        vm.stopPrank();
+    }
+
+    // ----------------------------------------------------------------- execute
+
+    function test_execute_buys_once_at_one_price() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 3);
+        _buy(bob, id, 2);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
+        shoal.execute(id);
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(bob);
+        shoal.execute(id);
+        Shoal.Round memory r = shoal.roundOf(id);
+        assertTrue(r.bought);
+        assertEq(r.tokensPerTicket, 10_000e18);
+        assertEq(r.nativeBackPerTicket, 0);
+        assertEq(token.balanceOf(address(shoal)), 50_000e18);
+        assertEq(address(shoal).balance, 0);
+        assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Bought));
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Bought));
+        shoal.execute(id);
+    }
+
+    function test_execute_shares_out_what_openfour_sends_back() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 4);
+        core.setStock(30_000e18); // only 3 tickets' worth can be bought
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        Shoal.Round memory r = shoal.roundOf(id);
+        assertEq(r.tokensPerTicket, 7_500e18);
+        assertEq(r.nativeBackPerTicket, SIZE / 4);
+        assertEq(address(shoal).balance, SIZE);
+    }
+
+    function test_execute_fails_below_the_price_limit_and_the_round_can_be_refunded() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 2);
+        core.setPrice(3e12); // 3,333 per ticket, under the limit of 5,000
+        vm.warp(block.timestamp + 1 hours);
+        vm.expectRevert();
+        shoal.execute(id);
+        assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Ready));
+        vm.warp(shoal.roundOf(id).executeEnd);
+        assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Failed));
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
+        shoal.execute(id);
+    }
+
+    function test_execute_counts_what_arrived_for_a_token_that_takes_a_cut() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        // The mock mints, so nothing is cut on the way in; the cut shows on the way out.
+        token.setTax(1_000);
+        Shoal.Proof memory p = _proof(id, 1, _claimMsg(fresh, address(0), 0));
+        shoal.claim(id, p, fresh, address(0), 0);
+        assertEq(token.balanceOf(fresh), 9_000e18);
+    }
+
+    function test_execute_with_too_few_tickets_is_a_failed_round() public {
+        uint256 id = _create(3, 100);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Failed));
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
+        shoal.execute(id);
+    }
+
+    function test_execute_cannot_be_reentered_through_openfour() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        core.setReenter(address(shoal), abi.encodeCall(Shoal.execute, (id)));
+        shoal.execute(id); // the mock requires that its inner call failed
+        assertEq(token.balanceOf(address(shoal)), 20_000e18);
+    }
+
+    function test_a_round_keeps_the_core_it_was_opened_with() public {
+        uint256 id = _create(2, 100);
+        assertEq(shoal.roundOf(id).core, address(core));
+    }
+
+    // ------------------------------------------------------------------- claim
+
+    function test_claim_pays_the_share_to_the_named_address() public {
+        uint256 id = _bought(3);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        vm.prank(relayer);
+        shoal.claim(id, p, fresh, address(0), 0);
+        assertEq(token.balanceOf(fresh), 10_000e18);
+        assertTrue(shoal.nullifierUsed(id, 111));
+        assertEq(shoal.roundOf(id).spent, 1);
+    }
+
+    function test_claim_pays_the_relayer_its_fee_in_tokens() public {
+        uint256 id = _bought(3);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 100e18));
+        vm.prank(relayer);
+        shoal.claim(id, p, fresh, relayer, 100e18);
+        assertEq(token.balanceOf(fresh), 9_900e18);
+        assertEq(token.balanceOf(relayer), 100e18);
+    }
+
+    function test_claim_also_pays_the_unspent_native() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 4);
+        core.setStock(30_000e18);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        Shoal.Proof memory p = _proof(id, 5, _claimMsg(fresh, address(0), 0));
+        shoal.claim(id, p, fresh, address(0), 0);
+        assertEq(fresh.balance, SIZE / 4);
+        assertEq(token.balanceOf(fresh), 7_500e18);
+    }
+
+    function test_claim_refuses_a_spent_ticket() public {
+        uint256 id = _bought(3);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        shoal.claim(id, p, fresh, address(0), 0);
+        vm.expectRevert(Shoal.TicketAlreadySpent.selector);
+        shoal.claim(id, p, fresh, address(0), 0);
+    }
+
+    function test_claim_refuses_a_changed_recipient_relayer_or_fee() public {
+        uint256 id = _bought(3);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 100e18));
+        vm.expectRevert(Shoal.WrongMessage.selector);
+        shoal.claim(id, p, bob, relayer, 100e18);
+        vm.expectRevert(Shoal.WrongMessage.selector);
+        shoal.claim(id, p, fresh, bob, 100e18);
+        vm.expectRevert(Shoal.WrongMessage.selector);
+        shoal.claim(id, p, fresh, relayer, 101e18);
+        // and a refund message is not a claim message
+        p.message = _refundMsg(fresh, relayer, 100e18);
+        vm.expectRevert(Shoal.WrongMessage.selector);
+        shoal.claim(id, p, fresh, relayer, 100e18);
+    }
+
+    function test_claim_refuses_a_wrong_scope_root_or_depth() public {
+        uint256 id = _bought(3);
+        uint256 other = _create(2, 100);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        p.scope = shoal.spendScope(other);
+        vm.expectRevert(Shoal.WrongScope.selector);
+        shoal.claim(id, p, fresh, address(0), 0);
+        p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        p.merkleTreeRoot += 1;
+        vm.expectRevert(Shoal.WrongRoot.selector);
+        shoal.claim(id, p, fresh, address(0), 0);
+        p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        p.merkleTreeDepth += 1;
+        vm.expectRevert(Shoal.WrongDepth.selector);
+        shoal.claim(id, p, fresh, address(0), 0);
+    }
+
+    function test_claim_refuses_a_proof_the_verifier_rejects() public {
+        uint256 id = _bought(3);
+        verifier.setAnswer(false);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        vm.expectRevert(Shoal.InvalidProof.selector);
+        shoal.claim(id, p, fresh, address(0), 0);
+    }
+
+    function test_claim_refuses_a_fee_over_the_cap_or_with_no_relayer() public {
+        uint256 id = _bought(3);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 1_000e18 + 1));
+        vm.expectRevert(Shoal.FeeTooHigh.selector);
+        shoal.claim(id, p, fresh, relayer, 1_000e18 + 1);
+        p = _proof(id, 111, _claimMsg(fresh, address(0), 1));
+        vm.expectRevert(Shoal.FeeTooHigh.selector);
+        shoal.claim(id, p, fresh, address(0), 1);
+        p = _proof(id, 111, _claimMsg(fresh, relayer, 1_000e18));
+        shoal.claim(id, p, fresh, relayer, 1_000e18); // exactly the cap passes
+    }
+
+    function test_claim_refuses_the_zero_address_and_the_wrong_state() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 2);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
+        shoal.claim(id, p, fresh, address(0), 0);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        p = _proof(id, 111, _claimMsg(address(0), address(0), 0));
+        vm.expectRevert(Shoal.NoRecipient.selector);
+        shoal.claim(id, p, address(0), address(0), 0);
+    }
+
+    function test_a_recipient_that_refuses_native_only_blocks_itself() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 4);
+        core.setStock(30_000e18);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        address refuser = address(new Refuser());
+        Shoal.Proof memory p = _proof(id, 5, _claimMsg(refuser, address(0), 0));
+        vm.expectRevert(Shoal.TransferFailed.selector);
+        shoal.claim(id, p, refuser, address(0), 0);
+        // the ticket is not spent, and can be claimed to an address that accepts
+        assertFalse(shoal.nullifierUsed(id, 5));
+        p = _proof(id, 5, _claimMsg(fresh, address(0), 0));
+        shoal.claim(id, p, fresh, address(0), 0);
+    }
+
+    // ------------------------------------------------------------------ refund
+
+    function test_refund_pays_a_ticket_back_from_a_failed_round() public {
+        uint256 id = _create(3, 100);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        Shoal.Proof memory p = _proof(id, 9, _refundMsg(fresh, address(0), 0));
+        shoal.refund(id, p, fresh, address(0), 0);
+        assertEq(fresh.balance, SIZE);
+        vm.expectRevert(Shoal.TicketAlreadySpent.selector);
+        shoal.refund(id, p, fresh, address(0), 0);
+    }
+
+    function test_refund_works_for_a_round_with_a_single_ticket() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 1);
+        vm.warp(block.timestamp + 1 hours);
+        (, uint256 depth, uint256 size) = shoal.treeOf(id);
+        assertEq(size, 2);
+        assertEq(depth, 1);
+        Shoal.Proof memory p = _proof(id, 9, _refundMsg(alice, address(0), 0));
+        shoal.refund(id, p, alice, address(0), 0);
+        assertEq(address(shoal).balance, 0);
+    }
+
+    function test_refund_pays_the_relayer_within_the_cap() public {
+        uint256 id = _create(3, 100);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        uint256 fee = SIZE / 10;
+        Shoal.Proof memory p = _proof(id, 9, _refundMsg(fresh, relayer, fee + 1));
+        vm.expectRevert(Shoal.FeeTooHigh.selector);
+        shoal.refund(id, p, fresh, relayer, fee + 1);
+        p = _proof(id, 9, _refundMsg(fresh, relayer, fee));
+        shoal.refund(id, p, fresh, relayer, fee);
+        assertEq(fresh.balance, SIZE - fee);
+        assertEq(relayer.balance, fee);
+    }
+
+    function test_refund_is_refused_while_the_round_can_still_buy_and_after_it_bought() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 2);
+        Shoal.Proof memory p = _proof(id, 9, _refundMsg(fresh, address(0), 0));
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
+        shoal.refund(id, p, fresh, address(0), 0);
+        vm.warp(block.timestamp + 1 hours);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Ready));
+        shoal.refund(id, p, fresh, address(0), 0);
+        shoal.execute(id);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Bought));
+        shoal.refund(id, p, fresh, address(0), 0);
+    }
+
+    function test_a_claim_proof_cannot_be_used_as_a_refund() public {
+        uint256 id = _create(3, 100);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        Shoal.Proof memory p = _proof(id, 9, _claimMsg(fresh, address(0), 0));
+        vm.expectRevert(Shoal.WrongMessage.selector);
+        shoal.refund(id, p, fresh, address(0), 0);
+    }
+
+    // ---------------------------------------------------------------- isBacker
+
+    function test_backer_proofs_are_refused_under_the_spend_scope_and_while_open() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 2);
+        Shoal.Proof memory p = _proof(id, 9, 1);
+        p.scope = 12345;
+        assertFalse(shoal.isBacker(id, p)); // still open
+        vm.warp(block.timestamp + 1 hours);
+        p = _proof(id, 9, 1);
+        assertFalse(shoal.isBacker(id, p)); // the spend scope
+        p.scope = 12345;
+        assertTrue(shoal.isBacker(id, p));
+        p.merkleTreeRoot += 1;
+        assertFalse(shoal.isBacker(id, p));
+        assertFalse(shoal.isBacker(99, p));
+    }
+
+    // ---------------------------------------------------------------- scopes
+
+    function test_spend_scopes_differ_by_round_contract_and_chain() public {
+        uint256 a = shoal.spendScope(1);
+        assertTrue(a != shoal.spendScope(2));
+        Shoal other = new Shoal(shoal.registry(), shoal.verifier());
+        assertTrue(a != other.spendScope(1));
+        vm.chainId(56);
+        assertTrue(a != shoal.spendScope(1));
+    }
+
+    // ------------------------------------------------------------------- fuzz
+
+    /// Whatever the tickets, the price and the stock, a round that buys never
+    /// promises more than it holds, and every ticket can be claimed.
+    function testFuzz_a_bought_round_is_always_solvent(uint8 nA, uint8 nB, uint64 price, uint96 stock) public {
+        uint256 a = bound(nA, 1, 32);
+        uint256 b = bound(nB, 1, 32);
+        core.setPrice(bound(price, 1e9, 2e12));
+        core.setStock(bound(stock, (a + b) * MIN_OUT, type(uint96).max));
+        uint256 id = _create(2, 100);
+        _buy(alice, id, a);
+        _buy(bob, id, b);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        Shoal.Round memory r = shoal.roundOf(id);
+        uint256 n = a + b;
+        assertGe(token.balanceOf(address(shoal)), r.tokensPerTicket * n);
+        assertGe(address(shoal).balance, r.nativeBackPerTicket * n);
+        assertGe(r.tokensPerTicket, MIN_OUT);
+        for (uint256 i; i < n; ++i) {
+            address to = address(uint160(0x10000 + i));
+            Shoal.Proof memory p = _proof(id, 7000 + i, _claimMsg(to, address(0), 0));
+            shoal.claim(id, p, to, address(0), 0);
+            assertEq(token.balanceOf(to), r.tokensPerTicket);
+            assertEq(to.balance, r.nativeBackPerTicket);
+        }
+        // what is left is only rounding dust, under one unit per ticket
+        assertLt(token.balanceOf(address(shoal)), n);
+        assertLt(address(shoal).balance, n);
+    }
+
+    /// A failed round pays every ticket back in full and ends empty.
+    function testFuzz_a_failed_round_pays_everything_back(uint8 nA, uint8 nB) public {
+        uint256 a = bound(nA, 1, 32);
+        uint256 b = bound(nB, 1, 32);
+        uint256 id = _create(2, 100);
+        _buy(alice, id, a);
+        _buy(bob, id, b);
+        vm.warp(block.timestamp + 2 hours);
+        uint256 n = a + b;
+        for (uint256 i; i < n; ++i) {
+            address to = address(uint160(0x20000 + i));
+            Shoal.Proof memory p = _proof(id, 8000 + i, _refundMsg(to, address(0), 0));
+            shoal.refund(id, p, to, address(0), 0);
+            assertEq(to.balance, SIZE);
+        }
+        assertEq(address(shoal).balance, 0);
+    }
+
+    /// Two rounds on one contract never touch each other's money.
+    function test_rounds_are_kept_apart() public {
+        uint256 a = _create(2, 100);
+        uint256 b = _create(3, 100);
+        _buy(alice, a, 2);
+        _buy(bob, b, 2); // b will fail: too few tickets
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(a);
+        assertEq(address(shoal).balance, 2 * SIZE); // b's money is untouched
+        Shoal.Proof memory p = _proof(b, 1, _refundMsg(bob, address(0), 0));
+        shoal.refund(b, p, bob, address(0), 0);
+        p = _proof(b, 2, _refundMsg(bob, address(0), 0));
+        shoal.refund(b, p, bob, address(0), 0);
+        assertEq(address(shoal).balance, 0);
+        assertEq(token.balanceOf(address(shoal)), 20_000e18);
+    }
+}
