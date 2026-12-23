@@ -6,7 +6,7 @@ Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Chain P
 
 - Live site: _added at deployment_
 - Demo video: _added at submission_
-- Contract: _added at deployment_
+- Contract: [`0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922`](https://testnet.bscscan.com/address/0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922) on BNB Chain testnet, see [On BNB Chain testnet](#on-bnb-chain-testnet)
 
 ## The problem
 
@@ -117,6 +117,19 @@ scripts/                       local setup, end-to-end runs, the check script
 - **Keys.** One 32-byte secret per wallet, from a signature over a message that names the chain and the contract, or random. Each ticket's key is derived from it by round and number, so nothing has to be stored per ticket.
 - **Proofs** are made in the browser in about a second. The proving files are served with the site.
 - **Relayer.** Checks a request, simulates it, sends it, one at a time. It prices a gift by what OpenFour would pay for the tokens it takes. It holds no user funds.
+
+## On BNB Chain testnet
+
+| What                           | Address                                                                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| Shoal                          | [`0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922`](https://testnet.bscscan.com/address/0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922) |
+| Semaphore verifier             | [`0x1dd6c87c3fb324cd78081ffcbed33898e2584af9`](https://testnet.bscscan.com/address/0x1dd6c87c3fb324cd78081ffcbed33898e2584af9) |
+| OpenFour Registry              | [`0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335`](https://testnet.bscscan.com/address/0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335) |
+| REEF, a test token on OpenFour | [`0x1e6B1692e57516e7CA97333D38677Db52283fA36`](https://testnet.bscscan.com/address/0x1e6B1692e57516e7CA97333D38677Db52283fA36) |
+
+The OpenFour contracts here are OpenFour's own code. Its public testnet set had no token to trade, so this set was made with the fork-deploy kit from OpenFour's developer repository, which creates a developer-owned copy from the implementations already on chain, and REEF was created on it with the kit's test-token script. Shoal talks to it exactly as it talks to OpenFour on BNB Chain, which the fork tests check against the live contracts.
+
+Three rounds are there to look at: one that bought, one that failed and pays back, and one that is open. The demo wallets and the demo relayer on this network use published test keys that hold only free test coin; `scripts/deploy.ts` refuses to make such keys on a network with real coin. The whole deployment can be repeated with `scripts/deploy.ts`; its header lists the settings.
 
 ## Run it
 

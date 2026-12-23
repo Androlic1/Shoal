@@ -4,12 +4,29 @@
   "chainId": 97,
   "test": true,
   "currency": "tBNB",
-  "rpc": ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
+  "rpc": [
+    "https://bsc-testnet-rpc.publicnode.com",
+    "https://bsc-testnet.drpc.org"
+  ],
   "explorer": "https://testnet.bscscan.com",
-  "registry": "0x0000000000000000000000000000000000000000",
-  "verifier": "0x0000000000000000000000000000000000000000",
-  "shoal": "0x0000000000000000000000000000000000000000",
-  "tokens": [],
+  "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
+  "verifier": "0x1dd6c87c3fb324cd78081ffcbed33898e2584af9",
+  "shoal": "0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922",
+  "tokens": [
+    {
+      "address": "0x1e6B1692e57516e7CA97333D38677Db52283fA36",
+      "note": "REEF, a test token on OpenFour"
+    }
+  ],
   "relayerUrl": "",
-  "demo": null
+  "demo": {
+    "relayerKey": "0xf599f80c41bcd293c151f3a96c5baf1c3c2bdd01db51e12f581c397854764faf",
+    "wallets": [
+      "0x7e9af4ed7e3a09ce829ea151f7e68df42953a61d03a656abde91fc6fcf3033e6",
+      "0x2214c73ace522faa0712bb066c85ba3b155f317fc043b0592334b35a386f4f85",
+      "0x31158670b329250a51abca45bf57f553a1f1a78afa218e33617d4700fc619712"
+    ],
+    "feeBps": 100,
+    "gift": "20000000000000"
+  }
 }
