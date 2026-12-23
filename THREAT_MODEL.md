@@ -27,6 +27,8 @@ Nobody is trusted with a key. The contract has no owner, no upgrade and no pause
 
 ## Who might attack, and what happens
 
+The test that shows each of these stopped is named in [docs/THREAT_TESTS.md](docs/THREAT_TESTS.md).
+
 ### Someone watching the chain
 
 - **Joins payers to holders.** Sees both lists. A proof says "one of this round's tickets" and carries a nullifier that is a hash of the ticket's secret and the round, which tells nothing about which ticket. The join is left to guessing among the round's tickets. How good a guess is depends on the round, see [What narrows the guess](#what-narrows-the-guess).
