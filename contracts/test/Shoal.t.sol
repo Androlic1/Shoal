@@ -147,6 +147,22 @@ contract ShoalTest is Test {
         assertTrue(root != 0);
     }
 
+    function test_tickets_can_be_read_back_in_pages() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 5);
+        uint256[] memory all = shoal.ticketsOf(id, 0, 100);
+        assertEq(all.length, 5);
+        assertEq(all[0], 1000);
+        assertEq(all[4], 1004);
+        uint256[] memory page = shoal.ticketsOf(id, 3, 10);
+        assertEq(page.length, 2);
+        assertEq(page[0], 1003);
+        assertEq(shoal.ticketsOf(id, 5, 10).length, 0);
+        assertEq(shoal.ticketsOf(id, 9, 1).length, 0);
+        assertEq(shoal.ticketsOf(99, 0, 10).length, 0);
+        assertEq(shoal.ticketsOf(id, 2, 0).length, 0);
+    }
+
     function test_tickets_refuse_wrong_payment() public {
         uint256 id = _create(2, 100);
         uint256[] memory c = new uint256[](2);

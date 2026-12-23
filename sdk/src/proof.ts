@@ -1,0 +1,192 @@
+import { Group } from '@semaphore-protocol/group'
+import type { Identity } from '@semaphore-protocol/identity'
+import { generateProof, verifyProof } from '@semaphore-protocol/proof'
+import { encodeAbiParameters, keccak256, zeroAddress, type Address } from 'viem'
+import { ACTION_CLAIM, ACTION_REFUND, EMPTY_LEAF, MAX_DEPTH } from './constants.js'
+
+/// A proof in the shape the contract takes.
+export type Proof = {
+  merkleTreeDepth: bigint
+  merkleTreeRoot: bigint
+  nullifier: bigint
+  message: bigint
+  scope: bigint
+  points: readonly [bigint, bigint, bigint, bigint, bigint, bigint, bigint, bigint]
+}
+
+/// Where the proving files are: a folder path in node, a base URL in a browser.
+export type Artifacts = { base: string }
+
+export function groupOf(tickets: readonly bigint[]): Group {
+  return new Group([EMPTY_LEAF, ...tickets])
+}
+
+/// Same value as the contract's spendScope(id).
+export function spendScope(chainId: number, shoal: Address, round: bigint): bigint {
+  return BigInt(
+    keccak256(
+      encodeAbiParameters(
+        [{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }],
+        ['shoal.spend', BigInt(chainId), shoal, round],
+      ),
+    ),
+  )
+}
+
+/// Same value as the contract's messageFor(action, to, relayer, fee).
+export function messageFor(action: number, to: Address, relayer: Address, fee: bigint): bigint {
+  return BigInt(
+    keccak256(
+      encodeAbiParameters([{ type: 'uint8' }, { type: 'address' }, { type: 'address' }, { type: 'uint256' }], [action, to, relayer, fee]),
+    ),
+  )
+}
+
+/// The scope of a backer pass: a text an application picks, tied to the round's
+/// contract and chain so that a pass made for one place is no pass elsewhere.
+export function passScope(chainId: number, shoal: Address, round: bigint, label: string): bigint {
+  return BigInt(
+    keccak256(
+      encodeAbiParameters(
+        [{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }, { type: 'string' }],
+        ['shoal.pass', BigInt(chainId), shoal, round, label],
+      ),
+    ),
+  )
+}
+
+async function prove(identity: Identity, tickets: readonly bigint[], message: bigint, scope: bigint, artifacts: Artifacts): Promise<Proof> {
+  const group = groupOf(tickets)
+  if (group.indexOf(identity.commitment) < 0) throw new Error('This key holds no ticket in the round.')
+  const depth = Math.max(group.depth, 1)
+  if (depth > MAX_DEPTH) throw new Error(`A tree of depth ${depth} is deeper than the bundled proving files.`)
+  const base = artifacts.base.replace(/\/$/, '')
+  const p = await generateProof(identity, group, message, scope, depth, {
+    wasm: `${base}/semaphore-${depth}.wasm`,
+    zkey: `${base}/semaphore-${depth}.zkey`,
+  })
+  return {
+    merkleTreeDepth: BigInt(p.merkleTreeDepth),
+    merkleTreeRoot: BigInt(p.merkleTreeRoot),
+    nullifier: BigInt(p.nullifier),
+    message: BigInt(p.message),
+    scope: BigInt(p.scope),
+    points: p.points.map((x) => BigInt(x)) as unknown as Proof['points'],
+  }
+}
+
+export type SpendRequest = {
+  chainId: number
+  shoal: Address
+  round: bigint
+  action: typeof ACTION_CLAIM | typeof ACTION_REFUND
+  to: Address
+  relayer?: Address
+  fee?: bigint
+}
+
+/// A proof that spends one ticket: a claim of its share, or its refund.
+export async function proveSpend(identity: Identity, tickets: readonly bigint[], req: SpendRequest, artifacts: Artifacts): Promise<Proof> {
+  const relayer = req.relayer ?? zeroAddress
+  const fee = req.fee ?? 0n
+  if (relayer === zeroAddress && fee !== 0n) throw new Error('A fee needs a relayer.')
+  return prove(identity, tickets, messageFor(req.action, req.to, relayer, fee), spendScope(req.chainId, req.shoal, req.round), artifacts)
+}
+
+/// A backer pass: proof of holding a ticket of the round, good once per label.
+/// `holder` is bound into the proof so that nobody else can present the pass.
+export type Pass = {
+  kind: 'shoal-pass'
+  version: 1
+  chainId: number
+  shoal: Address
+  round: string
+  label: string
+  holder: Address
+  proof: { [K in keyof Proof]: K extends 'points' ? string[] : string }
+}
+
+export async function provePass(
+  identity: Identity,
+  tickets: readonly bigint[],
+  where: { chainId: number; shoal: Address; round: bigint; label: string; holder: Address },
+  artifacts: Artifacts,
+): Promise<Pass> {
+  const scope = passScope(where.chainId, where.shoal, where.round, where.label)
+  const p = await prove(identity, tickets, BigInt(where.holder), scope, artifacts)
+  return {
+    kind: 'shoal-pass',
+    version: 1,
+    chainId: where.chainId,
+    shoal: where.shoal,
+    round: where.round.toString(),
+    label: where.label,
+    holder: where.holder,
+    proof: proofToJson(p),
+  }
+}
+
+export function proofToJson(p: Proof): Pass['proof'] {
+  return {
+    merkleTreeDepth: p.merkleTreeDepth.toString(),
+    merkleTreeRoot: p.merkleTreeRoot.toString(),
+    nullifier: p.nullifier.toString(),
+    message: p.message.toString(),
+    scope: p.scope.toString(),
+    points: p.points.map((x) => x.toString()),
+  }
+}
+
+export function proofFromJson(j: Pass['proof']): Proof {
+  const n = (v: unknown, name: string): bigint => {
+    if (typeof v !== 'string' || !/^\d{1,80}$/.test(v)) throw new Error(`Bad proof field: ${name}`)
+    return BigInt(v)
+  }
+  if (!j || !Array.isArray(j.points) || j.points.length !== 8) throw new Error('Bad proof field: points')
+  return {
+    merkleTreeDepth: n(j.merkleTreeDepth, 'merkleTreeDepth'),
+    merkleTreeRoot: n(j.merkleTreeRoot, 'merkleTreeRoot'),
+    nullifier: n(j.nullifier, 'nullifier'),
+    message: n(j.message, 'message'),
+    scope: n(j.scope, 'scope'),
+    points: j.points.map((x, i) => n(x, `points[${i}]`)) as unknown as Proof['points'],
+  }
+}
+
+export function parsePass(text: string): Pass {
+  let o: Partial<Pass>
+  try {
+    o = JSON.parse(text)
+  } catch {
+    throw new Error('This is not a Shoal pass.')
+  }
+  if (
+    o?.kind !== 'shoal-pass' ||
+    o.version !== 1 ||
+    typeof o.chainId !== 'number' ||
+    typeof o.shoal !== 'string' ||
+    typeof o.round !== 'string' ||
+    !/^\d{1,30}$/.test(o.round) ||
+    typeof o.label !== 'string' ||
+    typeof o.holder !== 'string' ||
+    !/^0x[0-9a-fA-F]{40}$/.test(o.holder) ||
+    !/^0x[0-9a-fA-F]{40}$/.test(o.shoal)
+  ) {
+    throw new Error('This is not a Shoal pass.')
+  }
+  proofFromJson(o.proof as Pass['proof'])
+  return o as Pass
+}
+
+/// Checks a proof off-chain against the bundled verification key.
+export async function verifyOffchain(p: Proof): Promise<boolean> {
+  return verifyProof({
+    merkleTreeDepth: Number(p.merkleTreeDepth),
+    merkleTreeRoot: p.merkleTreeRoot.toString(),
+    nullifier: p.nullifier.toString(),
+    message: p.message.toString(),
+    scope: p.scope.toString(),
+    points: p.points.map((x) => x.toString()) as never,
+  })
+}
+

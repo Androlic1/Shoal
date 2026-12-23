@@ -91,6 +91,9 @@ contract Shoal {
     uint256 public roundCount;
     mapping(uint256 => Round) private _rounds;
     mapping(uint256 => LeanIMTData) private _trees;
+    /// round => its tickets in order, so that anyone can rebuild the tree from
+    /// the contract alone, without an indexer.
+    mapping(uint256 => uint256[]) private _tickets;
     /// round => nullifier => used. One ticket is spent once: claimed or paid back.
     mapping(uint256 => mapping(uint256 => bool)) public nullifierUsed;
 
@@ -215,6 +218,7 @@ contract Shoal {
         for (uint256 i; i < n; ++i) {
             // The tree refuses zero, values outside the field, and repeats.
             tree._insert(commitments[i]);
+            _tickets[id].push(commitments[i]);
             emit Ticket(id, index + i, commitments[i], msg.sender);
         }
         r.tickets = uint32(index + n);
@@ -325,6 +329,18 @@ contract Shoal {
     function treeOf(uint256 id) external view returns (uint256 root, uint256 depth, uint256 size) {
         LeanIMTData storage tree = _trees[id];
         return (tree.size == 0 ? 0 : tree._root(), tree.depth, tree.size);
+    }
+
+    /// The round's tickets from `start`, at most `count` of them, in the order
+    /// they were bought. With the empty first leaf in front, these are the
+    /// leaves of the round's tree.
+    function ticketsOf(uint256 id, uint256 start, uint256 count) external view returns (uint256[] memory out) {
+        uint256[] storage all = _tickets[id];
+        uint256 end = start + count;
+        if (end > all.length) end = all.length;
+        if (start >= end) return new uint256[](0);
+        out = new uint256[](end - start);
+        for (uint256 i = start; i < end; ++i) out[i - start] = all[i];
     }
 
     /// The scope under which a ticket is spent. It names the chain, this

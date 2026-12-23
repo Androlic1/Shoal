@@ -21,3 +21,6 @@ remappings = [
 
 [fuzz]
 runs = 256
+
+[lint]
+lint_on_build = false
