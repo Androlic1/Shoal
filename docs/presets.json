@@ -1,0 +1,128 @@
+{
+  "registry": "0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94",
+  "core": "0xebe7b6C1089D9F72aD07f34E36d898e44E5e27f3",
+  "block": 141088419,
+  "lookedBack": 600000,
+  "rows": [
+    {
+      "preset": "1778027615722",
+      "name": "Bonding V1",
+      "result": "not tried",
+      "detail": "The test could not give a wallet RYDE4 on the local copy.",
+      "token": "0x092e3713560e1f659dce5ef558e547b162fc4444",
+      "symbol": "羊帆起航",
+      "paidIn": "RYDE4"
+    },
+    {
+      "preset": "1778027615725",
+      "name": "Likwid Dex",
+      "result": "works",
+      "detail": "Bought, 1694588.968173249316670296 air a ticket; a claim paid a new address in full; all 8 audit checks pass.",
+      "token": "0x43a0efa9f59f2120501f124f916060c12a405748",
+      "symbol": "air",
+      "paidIn": "BNB"
+    },
+    {
+      "preset": "1778027615723",
+      "name": "Royalty",
+      "result": "works",
+      "detail": "Bought, 1663570.470286353408897381 JEPA a ticket; a claim paid a new address in full; all 8 audit checks pass.",
+      "token": "0x538a5cadfada52e4d87069456b542c74725bffff",
+      "symbol": "JEPA",
+      "paidIn": "BNB"
+    },
+    {
+      "preset": "1778027615724",
+      "name": "Goplus Creator Incentives",
+      "result": "works",
+      "detail": "Bought, 1743400.713582503825596249 HALO a ticket; a claim paid a new address in full; all 8 audit checks pass.",
+      "token": "0xbaa810e59a711160cdfe55656efd007cbccadf6b",
+      "symbol": "HALO",
+      "paidIn": "BNB"
+    },
+    {
+      "preset": "1778027615728",
+      "name": "Cubepeg",
+      "result": "works",
+      "detail": "Bought, 1699225.901771518877670694 CZ APES a ticket; a claim paid a new address in full; all 8 audit checks pass.",
+      "token": "0x8e0e2e2c317d64f1bfa0611f8d22fea037314d45",
+      "symbol": "CZ APES",
+      "paidIn": "BNB"
+    },
+    {
+      "preset": "1778027615726",
+      "name": "Divflex Basket",
+      "result": "not tried",
+      "detail": "No token of this preset traded in the window."
+    },
+    {
+      "preset": "1778027615732",
+      "name": "Bonding Lista V2 Stake Tax V1",
+      "result": "works",
+      "detail": "Bought, 176265.603645105146205945 UU a ticket; a claim paid a new address in full; all 9 audit checks pass.",
+      "token": "0x7d7b00db063a0ff8ee7978e20bdc2cabcc4cffff",
+      "symbol": "UU",
+      "paidIn": "U"
+    },
+    {
+      "preset": "1778027615733",
+      "name": "Bonding Tax4Stock SIH V1",
+      "result": "works",
+      "detail": "Bought, 27.634487364932571507 Bringer a ticket; a claim paid a new address in full; all 9 audit checks pass.",
+      "token": "0x113d7364159e5e533127892dc4afe1dd91abffff",
+      "symbol": "Bringer",
+      "paidIn": "BNC4"
+    },
+    {
+      "preset": "1778027615734",
+      "name": "Tapeout Meme V1",
+      "result": "not tried",
+      "detail": "No token of this preset traded in the window."
+    },
+    {
+      "preset": "1778027615735",
+      "name": "Binance Agent ID Exclusive",
+      "result": "not tried",
+      "detail": "No token of this preset traded in the window."
+    },
+    {
+      "preset": "1778027615737",
+      "name": "Pika",
+      "result": "works",
+      "detail": "Bought, 15.874865306064836442 4OS a ticket; a claim paid a new address in full; all 9 audit checks pass.",
+      "token": "0x2dab241644b4c645b3cc3d72fecf7df2cf116666",
+      "symbol": "4OS",
+      "paidIn": "USDT"
+    },
+    {
+      "preset": "1778027615738",
+      "name": "Tax Credit",
+      "result": "works",
+      "detail": "Bought, 33017.648312456501592331 LARVA a ticket; a claim paid a new address in full; all 9 audit checks pass.",
+      "token": "0xfc1e49a93d39d7b92804918aab9ee21b3eddffff",
+      "symbol": "LARVA",
+      "paidIn": "USDT"
+    },
+    {
+      "preset": "1778027615739",
+      "name": "BAKE4 Presale",
+      "result": "not tried",
+      "detail": "No token of this preset traded in the window."
+    },
+    {
+      "preset": "1778027615751",
+      "name": "(no name)",
+      "result": "not tried",
+      "detail": "No token of this preset traded in the window."
+    },
+    {
+      "preset": "1778027615736",
+      "name": "Debox",
+      "result": "not tried",
+      "detail": "OpenFour gives no quote for a buy of its one live token, to a wallet or to a contract.",
+      "token": "0x309a1701f3744ecbb316b308e67a6b02a8534444",
+      "symbol": "Test",
+      "paidIn": "BNB"
+    }
+  ]
+}

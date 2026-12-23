@@ -22,6 +22,7 @@
     "launch": "tsx scripts/sealed-launch.ts",
     "dollar-round": "tsx scripts/dollar-round.ts",
     "runner-round": "tsx scripts/runner-round.ts",
+    "presets": "scripts/presets.sh",
     "measure": "tsx scripts/measure.ts"
   },
   "license": "MIT",
