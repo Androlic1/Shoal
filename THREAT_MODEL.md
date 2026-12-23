@@ -11,6 +11,8 @@ This file goes through Shoal the way an attacker would: what there is to take or
 
 Not protected, and not claimed: that a wallet took tickets and how many, the size and price of the buy, and that an address received a share. These are public on purpose, so that a round can be checked.
 
+This is a choice between two kinds of privacy. Designs that encrypt each order hide how much a buyer put in, and leave the buyer's wallet as the holder for everyone to see afterwards. Shoal does the other half: what a wallet paid is public, in equal tickets so that no single order stands out, and who holds the tokens afterwards is not. The two do not exclude each other.
+
 ## What is trusted
 
 | What                                    | Why it has to be trusted                                                                       | What limits the trust                                                                                                                   |
@@ -98,4 +100,4 @@ A claim hides among the tickets of its round, and no better than that.
 
 ## Reviews so far
 
-The round contract has tests and two adversarial reviews made during the hackathon, and no external audit. What those reviews found in the relayer is fixed and tested; what they found in the contract is in this file.
+The round contract has tests and two adversarial reviews made during the hackathon, and no external audit. What they found and what was done is in [SECURITY_REVIEW.md](SECURITY_REVIEW.md).

@@ -7,16 +7,20 @@
   "rpc": ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
   "explorer": "https://testnet.bscscan.com",
   "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
-  "verifier": "0x9af63bf25c072c761531901bfd231d2a75fe9a96",
-  "shoal": "0x89b2784c48344be43a067adb055b06141999cfa7",
+  "verifier": "0x07395ad07af2269bdfda6dd0aeaa39f68c1e5684",
+  "shoal": "0x6e69c1bc24ad8c005248cee7d37dc7632c66d5b8",
   "tokens": [
     {
       "address": "0x1e6B1692e57516e7CA97333D38677Db52283fA36",
       "note": "REEF, a test token on OpenFour"
     },
     {
-      "address": "0x079710C0d73f2C88Bd78f71D9289b0bAeffF89c5",
-      "note": "TIDE, launched with the sealed-opening module"
+      "address": "0x331a76a1Fd4F82C278C75cA3fB6e41eF0326F706",
+      "note": "TIDE, launched sealed: its first buy was round 5"
+    },
+    {
+      "address": "0x78a68A0f4fD8662Df1DB2ab580e0A87c6712f436",
+      "note": "KELP, priced in test dollars"
     }
   ],
   "relayerUrl": "",

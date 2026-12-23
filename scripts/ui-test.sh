@@ -9,6 +9,11 @@ cd "$(dirname "$0")/.."
 CHAIN_PORT="${CHAIN_PORT:-8547}"
 SITE_PORT="${SITE_PORT:-4173}"
 forge build >/dev/null
+# Wait for an earlier copy on this port to stop, so that this run does not talk to it.
+for _ in $(seq 1 60); do
+  cast block-number --rpc-url "http://127.0.0.1:$CHAIN_PORT" >/dev/null 2>&1 || break
+  sleep 0.5
+done
 anvil --fork-url "$BSC_RPC_URL" --port "$CHAIN_PORT" --block-time 1 --silent &
 ANVIL=$!
 SITE=""

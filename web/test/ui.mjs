@@ -210,6 +210,16 @@ try {
     check('A wallet at its limit is told so', true)
     await shot('round-dollars')
   }
+  await useDemo(1)
+  await go('/round/5')
+  await page.getByTestId('short-of-quote').waitFor()
+  check('A wallet without test dollars is told so and offered some', await page.getByTestId('mint').isVisible())
+  await page.getByTestId('mint').click()
+  await toast('1,000 more test dollars')
+  await page.getByTestId('short-of-quote').waitFor({ state: 'detached' })
+  await page.getByTestId('buy').click()
+  await toast('You hold 2 more tickets')
+  check('With test dollars from the button the wallet takes its tickets', true)
 
   // ---- opening a round
   await go('/new')
@@ -260,6 +270,7 @@ try {
   check('An unknown page says so', true)
 } catch (e) {
   check('The run completed', false, e.message.split('\n')[0])
+  console.log(e.stack?.split('\n').slice(0, 12).join('\n'))
   await shot('failure')
 }
 

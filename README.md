@@ -6,7 +6,23 @@ Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Chain P
 
 - Live site: _added at deployment_
 - Demo video: _added at submission_
-- Contract: [`0x89b2784c48344be43a067adb055b06141999cfa7`](https://testnet.bscscan.com/address/0x89b2784c48344be43a067adb055b06141999cfa7) on BNB Chain testnet, see [On BNB Chain testnet](#on-bnb-chain-testnet)
+- Contract: [`0x6e69c1bc24ad8c005248cee7d37dc7632c66d5b8`](https://testnet.bscscan.com/address/0x6e69c1bc24ad8c005248cee7d37dc7632c66d5b8) on BNB Chain testnet, see [On BNB Chain testnet](#on-bnb-chain-testnet)
+
+### In one minute
+
+1. Open the live site and press **Live demo**. Three demo wallets take tickets, the round buys once on OpenFour, and the shares are claimed to new addresses through a relayer. It ends with two lists side by side: the wallets that paid and the addresses that hold. Nothing joins them. No wallet extension is needed.
+2. Open round 5. It is the opening round of a token launched with our OpenFour trade module: [its buy](https://testnet.bscscan.com/tx/0xbca5296a83317fa3bac068d77a1c9deb5c2d6a49f1c4b5481bba86ee7d62f811) was the first buy of that token, and OpenFour refused everyone who tried before it.
+3. Press **Run the checks** on any round page. The browser rebuilds the round from the contract and reckons what the contract owes against what it holds.
+
+### Where to look, by judging criterion
+
+| Criterion                | Where                                                                                                                                                                                                                                                          |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Privacy and threat model | [Privacy model](#privacy-model) below, [THREAT_MODEL.md](THREAT_MODEL.md), [LIMITS.md](LIMITS.md), [SECURITY_REVIEW.md](SECURITY_REVIEW.md)                                                                                                                    |
+| Fit with OpenFour        | [Where OpenFour comes in](#where-openfour-comes-in), the [SealedOpening module](#a-launch-that-opens-with-a-round-the-sealedopening-module), tests against the official Registry and Core in `contracts/test/Fork.t.sol` and `contracts/test/SealedFork.t.sol` |
+| What is new              | [Prior work, and what is new here](#prior-work-and-what-is-new-here)                                                                                                                                                                                           |
+| Execution                | [On BNB Chain testnet](#on-bnb-chain-testnet), [Tests](#tests), `npm run check`                                                                                                                                                                                |
+| Ease of use              | The live site: demo wallets, one-button demo, every amount shown in the round's own asset                                                                                                                                                                      |
 
 ## The problem
 
@@ -49,7 +65,7 @@ Around that core:
 | Which paying wallet is behind a receiving address | cannot                    | cannot      | cannot             |
 | The internet address a claim was sent from        | cannot                    | sees        | cannot             |
 
-The full threat model, attacker by attacker, is in [THREAT_MODEL.md](THREAT_MODEL.md); what Shoal does not do is in [LIMITS.md](LIMITS.md).
+The full threat model, attacker by attacker, is in [THREAT_MODEL.md](THREAT_MODEL.md); what Shoal does not do is in [LIMITS.md](LIMITS.md); what two adversarial reviews found and what was done is in [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
 
 The opener of a round is only the wallet that set its terms. It holds no key, gets no fee and cannot touch the money. The same goes for whoever presses the buy button. There is no operator, and the contract has no owner.
 
@@ -114,7 +130,7 @@ OpenFour presets are built from modules, and the trade module decides who may bu
 
 This removes the first-block race from a launch: there is no first buyer to be, and who holds what afterwards is not readable from who paid.
 
-On BNB Chain testnet the module is registered on our OpenFour Registry as `module.trade.shoal_sealed_opening`, with a preset that is OpenFour's bonding preset with this one slot changed, and the token TIDE was launched with it. `npm run launch` repeats the whole thing against the real Core and checks each claim above; see [On BNB Chain testnet](#on-bnb-chain-testnet). On BNB Chain itself modules are registered by OpenFour after its review, which is the next milestone.
+On BNB Chain testnet the module is registered on a developer-owned OpenFour Registry as `module.trade.shoal_sealed_opening`, with a preset that is OpenFour's bonding preset with this one slot changed, and the token TIDE was launched with it. `npm run launch` repeats the whole thing against the real Core and checks each claim above; see [On BNB Chain testnet](#on-bnb-chain-testnet). Against the official Registry and Core the same is tested on a copy of BNB Chain (`contracts/test/SealedFork.t.sol`). On BNB Chain itself modules are registered by OpenFour after its review, which is the next milestone.
 
 ## Architecture
 
@@ -137,19 +153,34 @@ scripts/                       local setup, end-to-end runs, the check script
 
 ## On BNB Chain testnet
 
-| What                                  | Address                                                                                                                        |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Shoal                                 | [`0x89b2784c48344be43a067adb055b06141999cfa7`](https://testnet.bscscan.com/address/0x89b2784c48344be43a067adb055b06141999cfa7) |
-| Semaphore verifier                    | [`0x9af63bf25c072c761531901bfd231d2a75fe9a96`](https://testnet.bscscan.com/address/0x9af63bf25c072c761531901bfd231d2a75fe9a96) |
-| OpenFour Registry                     | [`0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335`](https://testnet.bscscan.com/address/0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335) |
-| REEF, a test token on OpenFour        | [`0x1e6B1692e57516e7CA97333D38677Db52283fA36`](https://testnet.bscscan.com/address/0x1e6B1692e57516e7CA97333D38677Db52283fA36) |
-| SealedOpening module (implementation) | [`0x8af4158a5d0913ab6d5f57288eb072593860f244`](https://testnet.bscscan.com/address/0x8af4158a5d0913ab6d5f57288eb072593860f244) |
-| TIDE, launched with the module        | [`0x079710C0d73f2C88Bd78f71D9289b0bAeffF89c5`](https://testnet.bscscan.com/address/0x079710C0d73f2C88Bd78f71D9289b0bAeffF89c5) |
-| TIDE's own copy of the module         | [`0xc25e3AadEfd7BefB8Cc5Be9755a7C13ff743fc8F`](https://testnet.bscscan.com/address/0xc25e3AadEfd7BefB8Cc5Be9755a7C13ff743fc8F) |
+| What                                         | Address                                                                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Shoal                                        | [`0x6e69c1bc24ad8c005248cee7d37dc7632c66d5b8`](https://testnet.bscscan.com/address/0x6e69c1bc24ad8c005248cee7d37dc7632c66d5b8) |
+| Semaphore verifier                           | [`0x07395ad07af2269bdfda6dd0aeaa39f68c1e5684`](https://testnet.bscscan.com/address/0x07395ad07af2269bdfda6dd0aeaa39f68c1e5684) |
+| OpenFour Registry                            | [`0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335`](https://testnet.bscscan.com/address/0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335) |
+| OpenFour Core                                | [`0x758CE1505aF88ed451Bd9FFc3969bcc9AF2B42ff`](https://testnet.bscscan.com/address/0x758CE1505aF88ed451Bd9FFc3969bcc9AF2B42ff) |
+| REEF, a test token on OpenFour               | [`0x1e6B1692e57516e7CA97333D38677Db52283fA36`](https://testnet.bscscan.com/address/0x1e6B1692e57516e7CA97333D38677Db52283fA36) |
+| SealedOpening module (implementation)        | [`0xfbc248932949249430bf6499b1e83d8d1b7aeed6`](https://testnet.bscscan.com/address/0xfbc248932949249430bf6499b1e83d8d1b7aeed6) |
+| TIDE, launched with the module               | [`0x331a76a1Fd4F82C278C75cA3fB6e41eF0326F706`](https://testnet.bscscan.com/address/0x331a76a1Fd4F82C278C75cA3fB6e41eF0326F706) |
+| TIDE's own copy of the module                | [`0x86c11fF42Ea1576F4C494a1AFAaD49A632771beE`](https://testnet.bscscan.com/address/0x86c11fF42Ea1576F4C494a1AFAaD49A632771beE) |
+| Test dollar, a stand-in that anyone can mint | [`0x8ac09333d3c0480e7a9dd2a98613041eabcac874`](https://testnet.bscscan.com/address/0x8ac09333d3c0480e7a9dd2a98613041eabcac874) |
+| KELP, a token priced in the test dollar      | [`0x78a68A0f4fD8662Df1DB2ab580e0A87c6712f436`](https://testnet.bscscan.com/address/0x78a68A0f4fD8662Df1DB2ab580e0A87c6712f436) |
 
-The OpenFour contracts here are OpenFour's own code. Its public testnet set had no token to trade, so this set was made with the fork-deploy kit from OpenFour's developer repository, which creates a developer-owned copy from the implementations already on chain, and REEF was created on it with the kit's test-token script. Shoal talks to it exactly as it talks to OpenFour on BNB Chain, which the fork tests check against the live contracts.
+The OpenFour contracts here are OpenFour's own code, on a **developer-owned** set, not on OpenFour's official Registry. OpenFour's public testnet set had no token to trade, so this set was made with the fork-deploy kit from OpenFour's developer repository, which creates a developer-owned copy from the implementations already on chain. REEF was created on it with the kit's test-token script. On such a set the developer registers modules; on BNB Chain itself OpenFour does, after its review. What Shoal and the module do against the **official** Registry and Core is shown by the fork tests, on a copy of BNB Chain.
 
-Three rounds for REEF are there to look at: one that bought, one that failed and pays back, and one that is open. Round 2 is the opening round of TIDE: [its buy](https://testnet.bscscan.com/tx/0x0149ba0fea4ba6c8c6e970288280f9bc9bef38b80303c4f45aa4fadea8723774) was the first buy of that token, and round 1 is a stranger's round for TIDE that the Core refused. The preset is number 57484000927 on the Registry. The demo wallets and the demo relayer on this network use published test keys that hold only free test coin; `scripts/deploy.ts` refuses to make such keys on a network with real coin. The whole deployment can be repeated with `scripts/deploy.ts`; its header lists the settings.
+The rounds there:
+
+| Round | What it shows                                                                                                                                                                                                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | REEF, bought. Tickets can be claimed.                                                                                                                                                                                                                   |
+| 2     | REEF, failed. Tickets are paid back.                                                                                                                                                                                                                    |
+| 3     | REEF, open for visitors.                                                                                                                                                                                                                                |
+| 4     | TIDE, opened by a stranger. OpenFour refused its buy: the launch was sealed.                                                                                                                                                                            |
+| 5     | TIDE, opened by the launcher. [Its buy](https://testnet.bscscan.com/tx/0xbca5296a83317fa3bac068d77a1c9deb5c2d6a49f1c4b5481bba86ee7d62f811) was the token's first.                                                                                       |
+| 6     | KELP, paid in test dollars, at most 3 tickets a wallet. [Its buy](https://testnet.bscscan.com/tx/0xef825d3648855977027bc1688349273529381709103ffce49d544cb02001fd10) spent dollars, and the claim paid tokens and the unspent dollars to a new address. |
+| 7     | KELP, open for visitors, paid in test dollars, at most 5 tickets a wallet. The site gives test dollars on a button.                                                                                                                                     |
+
+The module is registered as `module.trade.shoal_sealed_opening`, in preset number 57484000927. The demo wallets and the demo relayer on this network use published test keys that hold only free test coin; `scripts/deploy.ts` refuses to make such keys on a network with real coin. The whole deployment can be repeated with `scripts/deploy.ts`, `npm run launch` and `npm run dollar-round`; their headers list the settings.
 
 ## Run it
 

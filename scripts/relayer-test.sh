@@ -7,6 +7,11 @@ cd "$(dirname "$0")/.."
 : "${TOKEN:?set TOKEN to an OpenFour token that is trading}"
 PORT="${PORT:-8547}"
 forge build >/dev/null
+# Wait for an earlier copy on this port to stop, so that this run does not talk to it.
+for _ in $(seq 1 60); do
+  cast block-number --rpc-url "http://127.0.0.1:$PORT" >/dev/null 2>&1 || break
+  sleep 0.5
+done
 anvil --fork-url "$BSC_RPC_URL" --port "$PORT" --block-time 1 --silent &
 ANVIL=$!
 trap 'kill $ANVIL 2>/dev/null || true' EXIT

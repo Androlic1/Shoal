@@ -112,7 +112,8 @@ if (process.env.SEED !== '0') {
     quoteAsset: dollar,
   })
   const mintAbi = parseAbi(['function mint(uint256 amount)'])
-  for (const k of keys.demo) {
+  // The second demo wallet gets none, so that the site's own button for test dollars has something to do.
+  for (const k of [keys.demo[0]!, keys.demo[2]!]) {
     await publicClient.waitForTransactionReceipt({ hash: await walletOf(k).writeContract({ address: dollar, abi: mintAbi, functionName: 'mint', args: [parseUnits('1000', 18)] }) })
   }
   const DOLLARS = parseUnits('5', 18)

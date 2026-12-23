@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { Address } from 'viem'
+import { erc20Abi, type Address } from 'viem'
 import { auditRound, type Check } from '../../../sdk/src/audit'
 import { shoalAbi } from '../../../sdk/src/abi'
 import * as actions from '../../../sdk/src/actions'
@@ -303,6 +303,39 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
       live = false
     }
   }, [session?.address, round.id, round.maxPerWallet, round.tickets])
+  // On a test network the stand-in dollar can be minted by anyone, so a visitor can try a round paid in it.
+  const [dollars, setDollars] = useState<bigint | null>(null)
+  const [minted, setMinted] = useState(0)
+  const testDollar = network.test && round.quote !== null && round.pay.symbol === 'tUSD'
+  useEffect(() => {
+    setDollars(null)
+    if (!session || !round.quote) return
+    let live = true
+    void publicClient.readContract({ address: round.quote, abi: erc20Abi, functionName: 'balanceOf', args: [session.address] }).then((b) => live && setDollars(b))
+    return () => {
+      live = false
+    }
+  }, [session?.address, round.quote, round.tickets, minted])
+  const mint = async () => {
+    if (!session || !round.quote) return
+    try {
+      setBusy('Getting test dollars…')
+      const { request } = await publicClient.simulateContract({
+        address: round.quote,
+        abi: [{ type: 'function', name: 'mint', stateMutability: 'nonpayable', inputs: [{ type: 'uint256' }], outputs: [] }] as const,
+        functionName: 'mint',
+        args: [1000n * 10n ** BigInt(round.pay.decimals)],
+        account: session.wallet.account!,
+      })
+      await publicClient.waitForTransactionReceipt({ hash: await session.wallet.writeContract(request as never) })
+      setMinted((m) => m + 1)
+      toast({ kind: 'good', text: 'Your wallet holds 1,000 more test dollars.' })
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
   const left = round.maxPerWallet === 0 ? Infinity : Math.max(round.maxPerWallet - taken, 0)
   const room = Math.min(MAX_TICKETS_PER_CALL, round.maxTickets - round.tickets, left)
   const [count, setCount] = useState(1)
@@ -359,6 +392,16 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
             </div>
           </div>
           <QuoteLine round={round} quote={quote} />
+          {session && round.quote && dollars !== null && dollars < cost && (
+            <div className="note warn" data-testid="short-of-quote">
+              Your wallet holds {amount(dollars, round.pay.decimals)} {round.pay.symbol}, less than these tickets cost.{' '}
+              {testDollar && (
+                <button type="button" className="btn" onClick={() => void mint()} disabled={busy !== null} data-testid="mint">
+                  Get 1,000 test dollars
+                </button>
+              )}
+            </div>
+          )}
           {session ? (
             <button type="button" className="btn primary big wide" onClick={() => void buy()} disabled={busy !== null} data-testid="buy">
               <Busy busy={busy !== null}>{busy ?? `Take ${n} ticket${n === 1 ? '' : 's'}`}</Busy>
