@@ -1,5 +1,5 @@
 // Drives the site in a real browser against the local copy of BNB Chain that
-// scripts/local.ts sets up (rounds 1 bought, 2 failed, 3 ready, 4 open).
+// scripts/local.ts sets up (rounds 1 bought, 2 failed, 3 ready, 4 open, 5 open and paid in test dollars).
 //   URL=http://127.0.0.1:5173 node web/test/ui.mjs
 import { createRequire } from 'node:module'
 const { chromium } = createRequire(import.meta.url)('playwright')
@@ -49,7 +49,7 @@ try {
   // ---- home
   await go('/')
   await page.getByTestId('rounds').waitFor()
-  check('The home page lists the four rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 4)
+  check('The home page lists the five rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 5)
   await shot('home')
 
   // ---- an open round: take tickets
@@ -192,6 +192,25 @@ try {
   check('A ticket that is not paid out cannot be opened', await page.getByTestId('disclose-list').locator('button').first().isDisabled())
   await shot('disclose')
 
+  // ---- a round paid in another asset, with a limit of two tickets a wallet
+  await useDemo(0)
+  await go('/round/5')
+  await page.getByTestId('buy-panel').waitFor()
+  check('A round priced in dollars shows its tickets in dollars', /5 tUSD/.test(await page.getByTestId('buy-panel').innerText()))
+  check('The round says how many tickets a wallet may take', (await page.getByTestId('wallet-limit').innerText()).includes('at most 2 tickets'))
+  {
+    const sold = Number(await page.getByTestId('tickets-sold').innerText())
+    await page.getByRole('button', { name: 'One ticket more' }).click()
+    check('The stepper stops at the wallet limit', await page.getByRole('button', { name: 'One ticket more' }).isDisabled())
+    await page.getByTestId('buy').click()
+    await toast('You hold 2 more tickets')
+    await page.waitForFunction((n) => Number(document.querySelector('[data-testid="tickets-sold"]')?.textContent) === n, sold + 2)
+    check('Two tickets are paid in dollars after the wallet allows it', true)
+    await page.waitForFunction(() => document.querySelector('[data-testid="buy-panel"]')?.textContent?.includes('reached this round'))
+    check('A wallet at its limit is told so', true)
+    await shot('round-dollars')
+  }
+
   // ---- opening a round
   await go('/new')
   await page.getByTestId('token-status').waitFor()
@@ -204,6 +223,9 @@ try {
   await page.getByTestId('min').fill('1')
   check('Fewer than two tickets is refused', await page.getByTestId('create').isDisabled())
   await page.getByTestId('min').fill('2')
+  await page.getByTestId('per-wallet').fill('x')
+  check('A wallet limit that is not a number is refused', await page.getByTestId('create').isDisabled())
+  await page.getByTestId('per-wallet').fill('1')
   await page.getByRole('button', { name: '2 min' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="limit"]')?.value?.length > 0)
   await shot('new')
@@ -211,6 +233,7 @@ try {
   await page.waitForURL(/#\/round\/\d+$/)
   await page.getByTestId('buy-panel').waitFor()
   check('A new round opens and its page shows', true)
+  check('The new round carries its wallet limit', (await page.getByTestId('wallet-limit').innerText()).includes('at most 1 ticket'))
 
   // ---- the whole story on one button
   await go('/demo')

@@ -1,0 +1,101 @@
+# Threat model
+
+This file goes through Shoal the way an attacker would: what there is to take or to learn, who might try, what each of them can do, and what stops them or does not. The [README](README.md#privacy-model) has the short version. [LIMITS.md](LIMITS.md) lists what Shoal does not do.
+
+## What is protected
+
+1. **The money.** Tickets paid into a round, the tokens the round bought, and what the buy left unspent. All rounds keep their money in the one contract.
+2. **The link between payer and holder.** Which paying wallet is behind an address that receives a share.
+3. **The price.** Every ticket of a round gets the same number of tokens, and no fewer than the round's price limit.
+4. **The right to disclose.** Only the holder of a ticket can open it to someone else, and only that ticket.
+
+Not protected, and not claimed: that a wallet took tickets and how many, the size and price of the buy, and that an address received a share. These are public on purpose, so that a round can be checked.
+
+## What is trusted
+
+| What                                    | Why it has to be trusted                                                                       | What limits the trust                                                                                                                   |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| The chain                               | Orders transactions and keeps the record.                                                      | The same trust every contract on it needs.                                                                                              |
+| OpenFour's Registry and Core            | Shoal asks the Registry for the Core and the Core for a token's state, and buys from it.       | A round checks what it received by its own balance, never by what the Core says. A Core that takes more than the pot cannot: see below. |
+| Semaphore v4 and its trusted setup      | Proofs are sound only if the setup's secret was destroyed by at least one of its participants. | The circuit, the setup and the verifier are the audited ones, unchanged. Shoal adds no cryptography.                                    |
+| The token and the asset it is priced in | A token contract can do what it likes with its own balances.                                   | It can only hurt rounds of that token. Other rounds are reckoned by what arrived for them.                                              |
+| The browser that makes the proof        | It holds the ticket key.                                                                       | The key never leaves it. The site has no backend.                                                                                       |
+
+Nobody is trusted with a key. The contract has no owner, no upgrade and no pause. The opener of a round sets its terms and nothing more.
+
+## Who might attack, and what happens
+
+### Someone watching the chain
+
+- **Joins payers to holders.** Sees both lists. A proof says "one of this round's tickets" and carries a nullifier that is a hash of the ticket's secret and the round, which tells nothing about which ticket. The join is left to guessing among the round's tickets. How good a guess is depends on the round, see [What narrows the guess](#what-narrows-the-guess).
+- **Replays a claim**, in this round, another round or another chain. The nullifier is spent; the proof's scope names the chain, the contract and the round.
+- **Copies a pending claim and changes where it pays.** The proof signs the action, the recipient, the relayer, the fee and the gift. Any change and it no longer verifies.
+
+### A relayer
+
+- **Redirects a payout, raises its fee, keeps the gift.** All signed by the proof.
+- **Refuses to serve.** Can. The holder uses another relayer or sends from a wallet. Claims and refunds have no deadline.
+- **Logs who connects.** Sees an internet address and a receiving address. Does not see the ticket. A holder for whom this matters connects through a VPN or Tor.
+
+### Someone who wants the relayer's coin
+
+A relayer pays gas for strangers. The attacks are requests that cost it more than they pay: a recipient contract that burns gas when paid, a request that passes a check and fails when sent, a round with tickets too small to cover gas, a gift priced too low. The relayer prices its fee by what OpenFour would pay for the tokens now, with a margin on the gift; fixes and caps the gas before sending; refuses recipients that need more; and refuses rounds too small to serve. The end-to-end test includes a recipient built to burn gas. A relayer serves rounds paid in another asset only if it does not charge for gas, because a sale on OpenFour then pays in that asset and says nothing about the price of gas.
+
+### A trader who sees the round coming
+
+- **Buys before the round's buy and sells after it.** The buy is one public transaction, and the round's size is public before it. The price limit is the least every ticket accepts; past it the buy is not made and tickets are paid back in full. Inside the limit a sandwich is possible. A launch made with the SealedOpening module has no one in front: OpenFour refuses every buy before the opening round's.
+- **Chooses the moment of the buy.** Anyone can make the buy, inside a window the round fixed. The limit holds whoever does.
+- **Makes the buy fail on purpose** by pushing the price past the limit for the whole window. Costs the attacker the price move for as long as it lasts; tickets are paid back in full.
+
+### Someone who sees a ticket purchase before it is mined
+
+- **Sends the same commitment first.** The contract takes each commitment once per round, so the copied purchase lands and the original fails. The attacker has paid for a ticket whose key only the original buyer holds, so the ticket is the buyer's. The buyer sends again with the next commitment.
+
+### The opener of a round
+
+- **Sets terms that hurt buyers.** Terms are fixed and public before anyone pays. The site shows the price limit against OpenFour's quote at that moment.
+- **Opens a round that cannot succeed.** Tickets are paid back in full.
+- **Takes most of a round under one wallet.** A round can set a per-wallet limit. It raises the cost, since each further wallet has to be funded and is seen buying, and it does not prove one person.
+
+### A hostile token, or a hostile asset it is priced in
+
+- **Re-enters during a payout or the buy.** Every function that moves money is guarded against re-entry, and state is written before any transfer.
+- **Delivers less than was sent** (a tax on transfer). For the token: a ticket's share is what the contract received, measured by its balance. For the asset tickets are paid in: a ticket that arrives short is refused.
+- **Reports false balances.** It can break rounds of that token, or rounds paid in that asset. A round's share is fixed from the change in the contract's balance during its own buy, so a lie costs the rounds that use the liar.
+- **Freezes the contract's balance** (an issuer that can blacklist holders). That asset's rounds cannot pay out until it is lifted. Other rounds are untouched.
+- **Takes more than the pot through the allowance.** For the one call, the Core is allowed exactly the pot, and the allowance is set back to zero in the same transaction.
+
+### Someone who demands proof of origin
+
+A holder opens one ticket with a disclosure: which wallet paid for it and where it was paid out, checked by the reader against the contract. Each ticket has its own secret, so the same wallet's other tickets stay closed. The site refuses to open a ticket that is not paid out, because the disclosure holds that ticket's secret.
+
+### A future quantum computer
+
+Which ticket a claim used is hidden by a hash and by the zero-knowledge property of the proof. A recording of today's chain does not give it up later, as long as the ticket key stays secret. A key derived from a wallet signature is as secret as the wallet's key, which such a machine could recover; a random key file does not depend on the wallet, and the site offers both. Forging a proof is another matter: Groth16 rests on pairings, as the chain's own signatures rest on curves. A forger could take a round's unclaimed money. Shoal is not post-quantum secure; the privacy of past claims does not expire.
+
+## What narrows the guess
+
+A claim hides among the tickets of its round, and no better than that.
+
+- **A small or lopsided round.** If one wallet took nine of ten tickets, nine of ten claims are that wallet's. With `n` tickets of which a wallet took `k`, a claim is that wallet's with chance `k/n` before anything else is known. Every round page shows the two numbers.
+- **Timing.** A claim minutes after a purchase, or the first claim after the buy, stands out.
+- **What the new address does next.** Tokens sent to the paying wallet, or coin received from it, restore the link. Several tickets claimed to one address are seen to belong together.
+- **Sending the claim from the paying wallet.** The sender is public. The site warns before it.
+- **Coin for fees.** An address funded from the owner's wallet is linked to it. A claim can carry a gift of coin that the relayer adds and the proof signs, so the address never needs funding.
+
+## How anyone checks a round
+
+- Every ticket is readable from the contract. The site rebuilds the round's tree in the browser and compares the root with the one proofs are checked against.
+- What the contract owes is added up over all rounds, per asset, and set against what it holds.
+- `sdk/src/audit.ts` does the same from a script.
+
+## Misuse
+
+- **Passing money through.** A round that fails pays tickets back to any address, so a round with terms that cannot be met could be used to move coin, or the asset it is paid in, from one address to another unseen. Deposits are public and in fixed sizes, the hiding set is one round's tickets, and a relayer can refuse what it is not allowed to serve. A deployment that needs more runs a screening relayer and a site that lists only rounds it has checked; the contract leaves room for both and owns neither.
+- **Hiding insiders.** A team can buy its own launch through a round. That the round bought, how much and at what price stays public, and every ticket paid the same.
+- **A disclosure in the wrong hands** shows its link for good and lets the reader make backer passes from that ticket. Nothing can be taken with it.
+- **Passes are per ticket, not per person.**
+
+## Reviews so far
+
+The round contract has tests and two adversarial reviews made during the hackathon, and no external audit. What those reviews found in the relayer is fixed and tested; what they found in the contract is in this file.

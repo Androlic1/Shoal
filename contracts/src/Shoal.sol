@@ -320,7 +320,8 @@ contract Shoal {
         r.tokensPerTicket = bought / tickets;
         r.backPerTicket = back / tickets;
 
-        emit Bought(id, tickets, pot - back, bought, r.tokensPerTicket, r.backPerTicket);
+        // Anything sent to the contract during the buy counts as left over, so it can exceed the pot.
+        emit Bought(id, tickets, back > pot ? 0 : pot - back, bought, r.tokensPerTicket, r.backPerTicket);
     }
 
     // ------------------------------------------------------------------ spend
@@ -359,7 +360,7 @@ contract Shoal {
         if (r.quote == address(0)) {
             if (back + gift != 0) _sendNative(to, back + gift);
         } else {
-            _sendToken(r.quote, to, back);
+            if (back != 0) _sendToken(r.quote, to, back);
             if (gift != 0) _sendNative(to, gift);
         }
     }
@@ -382,7 +383,7 @@ contract Shoal {
             if (fee != 0) _sendNative(relayer, fee);
         } else {
             _sendToken(r.quote, to, amount - fee);
-            _sendToken(r.quote, relayer, fee);
+            if (fee != 0) _sendToken(r.quote, relayer, fee);
         }
     }
 

@@ -184,6 +184,12 @@ export function How() {
           be bought by anyone, not by a bot and not by its own creator, until the creator's round here has made its one buy at one price for every ticket. Then it trades like any
           other. If the round never buys, the token opens by itself when the sealed time runs out. There is no first buyer to race to be.
         </p>
+        <h3>Tokens priced in something else, and a limit per wallet</h3>
+        <p>
+          OpenFour prices some tokens in another asset than {network.currency}, as Stock Meme tokens are. A round for such a token takes its tickets in that asset, buys with it and
+          pays back in it; your wallet first allows Shoal to take exactly the price of your tickets. A round can also cap how many tickets one wallet may take, so that a launch is
+          not mostly one buyer. The cap counts paying wallets, not people: it makes taking a round cost more, and each further wallet is seen buying.
+        </p>
       </div>
     </div>
   )

@@ -193,6 +193,33 @@ contract ShoalTest is Test {
         assertEq(usd.balanceOf(address(shoal)), 0);
     }
 
+    function test_quoted_round_with_nothing_left_and_no_fee_makes_no_empty_transfer() public {
+        MockToken usd = _quoted();
+        uint256 id = _create(2, 100);
+        _buyQuoted(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        assertEq(shoal.roundOf(id).backPerTicket, 0);
+        shoal.claim(id, _proof(id, 1, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
+        assertEq(token.balanceOf(fresh), 10_000e18);
+        assertEq(usd.balanceOf(fresh), 0);
+
+        uint256 failing = shoal.createRound(
+            address(token),
+            SIZE,
+            MIN_OUT,
+            5,
+            100,
+            uint64(vm.getBlockTimestamp() + 1 hours),
+            uint64(vm.getBlockTimestamp() + 2 hours),
+            0
+        );
+        _buyQuoted(alice, failing, 1);
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        shoal.refund(failing, _proof(failing, 1, _refundMsg(fresh, address(0), 0)), fresh, address(0), 0);
+        assertEq(usd.balanceOf(fresh), SIZE);
+    }
+
     function test_quoted_round_refuses_an_asset_that_delivers_less() public {
         MockToken usd = _quoted();
         uint256 id = _create(2, 100);
@@ -218,6 +245,20 @@ contract ShoalTest is Test {
         shoal.execute(nativeId);
         assertEq(address(shoal).balance, 0);
         assertEq(token.balanceOf(address(shoal)), 7 * 10_000e18);
+    }
+
+    function test_coin_arriving_during_the_buy_goes_to_the_tickets() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 2);
+        // More than the whole pot comes back during the buy.
+        core.setBonus{value: 1 ether}(1 ether);
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        shoal.execute(id);
+        Shoal.Round memory r = shoal.roundOf(id);
+        assertTrue(r.bought);
+        assertEq(r.backPerTicket, 0.5 ether);
+        shoal.claim(id, _proof(id, 1, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
+        assertEq(fresh.balance, 0.5 ether);
     }
 
     // ------------------------------------------------------ per-wallet limit

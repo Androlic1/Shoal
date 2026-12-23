@@ -31,6 +31,9 @@ Around that core:
 - **Selective disclosure.** Privacy that cannot be lifted when it has to be is a problem of its own. A holder can open exactly one ticket to an accountant, an auditor or an exchange. The reader checks it against the contract and sees which wallet paid for that ticket and where its payout went. Nothing else opens, not even the same wallet's other tickets, and nobody but the holder can make one.
 - **Check it yourself.** Every round page has a button that reads all tickets from the contract, rebuilds the round's tree in the browser, and sets what the contract owes over all rounds against what it holds.
 - **Ticket keys you cannot lose by accident.** By default the key comes from one wallet signature, so the same wallet finds its tickets again on any device. Someone who wants a key that does not depend on the wallet can use a random key file instead.
+- **Tokens priced in something else.** OpenFour prices some tokens in another asset than BNB, as Stock Meme tokens are. A round for such a token takes its tickets in that asset, buys with it, and pays back in it. The site shows every amount in the round's own asset.
+- **A limit per wallet.** A round can cap the tickets one wallet may take, so that a launch is not mostly one buyer. It raises the cost of taking a round; it does not prove one person.
+- **Sealed launches.** A token can be launched so that nobody can buy it on OpenFour before its opening round has. See [the SealedOpening module](#a-launch-that-opens-with-a-round-the-sealedopening-module).
 - **Live demo.** One button runs a whole round with three demo wallets on a test network and ends with two lists side by side: the wallets that paid, and the addresses that hold the tokens.
 
 ## Privacy model
@@ -45,6 +48,8 @@ Around that core:
 | Which ticket a claim used                         | cannot                    | cannot      | cannot             |
 | Which paying wallet is behind a receiving address | cannot                    | cannot      | cannot             |
 | The internet address a claim was sent from        | cannot                    | sees        | cannot             |
+
+The full threat model, attacker by attacker, is in [THREAT_MODEL.md](THREAT_MODEL.md); what Shoal does not do is in [LIMITS.md](LIMITS.md).
 
 The opener of a round is only the wallet that set its terms. It holds no key, gets no fee and cannot touch the money. The same goes for whoever presses the buy button. There is no operator, and the contract has no owner.
 
@@ -93,8 +98,8 @@ Forging a proof is another matter. Groth16 rests on elliptic-curve pairings, as 
 Shoal is built on OpenFour as it is deployed, through its public interfaces:
 
 - It reads the **Registry** for the Core (`openFourCore()`).
-- `createRound` asks the **Core** (`tokens(token)`) whether the token is OpenFour's own, not paused, priced in BNB, and whether its vault is still in the trading phase. Anything else is refused.
-- `execute` makes the round's buy with the Core's `buyByBudget`, with the price limit as `minAmountOut`, and takes whatever BNB the Core returns as unused.
+- `createRound` asks the **Core** (`tokens(token)`) whether the token is OpenFour's own, not paused, and whether its vault is still in the trading phase, and what it is priced in. Anything else is refused.
+- `execute` makes the round's buy with the Core's `buyByBudget`, with the price limit as `minAmountOut`, and keeps for the tickets whatever the Core leaves unspent. For a token priced in another asset it allows the Core exactly the pot for that one call and withdraws the allowance in the same transaction.
 - The site and the relayer price buys and gifts with OpenFour's **Tools** (`estimateBuyByBudget`, `estimateSell`).
 
 The tokens are the token's own; nothing is wrapped. They leave the contract only to addresses that proofs name.
@@ -117,13 +122,14 @@ On BNB Chain testnet the module is registered on our OpenFour Registry as `modul
 contracts/src/Shoal.sol        the round contract: tickets, the buy, claims, refunds, passes
 contracts/src/SealedOpening.sol  an OpenFour trade module: the launch stays shut until a round has bought
 contracts/src/interfaces/      the parts of OpenFour's interfaces that Shoal calls
+contracts/src/demo/            a test dollar for test networks, not part of Shoal
 sdk/src/                       TypeScript library: ticket keys, proofs, reads, writes, relaying, audit
 relayer/server.ts              the relayer as an HTTP service
 web/                           the site (React, Vite); talks to the chain directly, no backend
 scripts/                       local setup, end-to-end runs, the check script
 ```
 
-- **Contract.** About 8 KB of bytecode. Rounds keep their tickets in an incremental Merkle tree (zk-kit LeanIMT, Poseidon). Proofs are checked by Semaphore's verifier. No owner, no upgrade, no pause, no fee to anyone but an optional relayer the claimer chose.
+- **Contract.** About 10 KB of bytecode. Rounds keep their tickets in an incremental Merkle tree (zk-kit LeanIMT, Poseidon). Proofs are checked by Semaphore's verifier. No owner, no upgrade, no pause, no fee to anyone but an optional relayer the claimer chose.
 - **Limits fixed in the contract.** 2 to 4,095 tickets a round; up to 32 tickets a call; ticket sale up to 30 days; buy window 10 minutes to 7 days; relayer fee at most 10% of a payout.
 - **Keys.** One 32-byte secret per wallet, from a signature over a message that names the chain and the contract, or random. Each ticket's key is derived from it by round and number, so nothing has to be stored per ticket.
 - **Proofs** are made in the browser in about a second. The proving files are served with the site.
@@ -175,14 +181,15 @@ BSC_RPC_URL=https://bsc-rpc.publicnode.com TOKEN=0xbaa810e59a711160cdfe55656efd0
 
 runs everything:
 
-| What                                    | How                                                                                                                                                                                             |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Contract, 69 tests                      | Foundry. Every rule and every refusal, two fuzz tests for solvency, and ten tests with real Semaphore proofs against the real verifier, and fourteen for the SealedOpening module.              |
-| Contract against live OpenFour, 3 tests | Foundry on a copy of BNB Chain: a round buys a real OpenFour token through the real Core and pays it out through proofs; an unmeetable limit pays back; an unknown token is refused.            |
-| Library, 19 tests                       | Vitest. Keys, what proofs sign, real proofs, passes, disclosures, fees.                                                                                                                         |
-| End to end                              | A script plays three buyers, the buy, relayed claims with and without a gift, what a relayer must refuse, a disclosure, a pass, a failed round, and the audit, against live OpenFour on a copy. |
-| Relayer service                         | Over HTTP: quotes, sends, refusals, size and rate limits, two identical requests at once.                                                                                                       |
-| Site                                    | Playwright drives every flow in a real browser: tickets, the buy, claims through the relayer and directly, refunds, pass, disclosure, audit, opening a round, the live demo, bad input.         |
+| What                                    | How                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Contract, 77 tests                      | Foundry. Every rule and every refusal, fuzz tests for solvency, ten tests with real Semaphore proofs against the real verifier, rounds paid in another asset, the per-wallet limit, and fourteen for the SealedOpening module.                                                                                                                                                                                                 |
+| Contract against live OpenFour, 8 tests | Foundry on a copy of BNB Chain. A round buys a real OpenFour token through the real Core and pays it out through proofs; an unmeetable limit pays back; an unknown token is refused. The SealedOpening module is registered on the official Registry and a token launched with it on the official Core: nobody buys before the opening round. The official Core launches a token priced in USDT and a round buys it with USDT. |
+| Library, 19 tests                       | Vitest. Keys, what proofs sign, real proofs, passes, disclosures, fees.                                                                                                                                                                                                                                                                                                                                                        |
+| End to end                              | A script plays three buyers, the buy, relayed claims with and without a gift, what a relayer must refuse, a disclosure, a pass, a failed round, and the audit, against live OpenFour on a copy.                                                                                                                                                                                                                                |
+| Relayer service                         | Over HTTP: quotes, sends, refusals, size and rate limits, two identical requests at once.                                                                                                                                                                                                                                                                                                                                      |
+| Site                                    | Playwright drives every flow in a real browser: tickets, the buy, claims through the relayer and directly, refunds, pass, disclosure, audit, opening a round, the live demo, bad input.                                                                                                                                                                                                                                        |
+| On the test network                     | `npm run launch` and `npm run dollar-round` repeat a sealed launch and a round paid in a test dollar against the real Core there, and check every step.                                                                                                                                                                                                                                                                        |
 
 Without `BSC_RPC_URL` and `TOKEN` the first three run and the rest are skipped.
 
@@ -198,16 +205,18 @@ A relayer pays gas for strangers, so it checks every request before it sends any
 
 ## Known limitations
 
-- **BNB-priced tokens only.** Tokens that OpenFour prices in another asset (some Stock Meme presets) are refused for now. The buy path is the same; the round would hold an ERC-20 pot.
-- **Tokens that cannot be transferred wallet to wallet** before they graduate cannot be paid out. OpenFour's standard preset allows transfers; a preset that locks them does not fit. Do not open a round for such a token: its buy would succeed and its claims would fail until the token graduates.
-- **The buy can be front-run within the price limit.** A private mempool for the one buy transaction removes most of this and needs no change to the contract.
-- **Rounding.** A pot's tokens divide by the ticket count; the remainder, below one ticket's smallest unit times the ticket count, stays in the contract.
-- **Anti-sniper and per-wallet limits.** Where a token limits how much one address may buy early, the round is one address and may be refused; the round then fails and pays back.
-- **Not audited.** The proof system is; the round contract has tests and no audit.
+The full list is in [LIMITS.md](LIMITS.md). The ones that matter most:
+
+- **Not audited.** The proof system is; the round contract has tests and reviews, and no audit.
+- **Tokens that cannot be transferred wallet to wallet** before they graduate cannot be paid out. Do not open a round for a token whose preset locks transfers.
+- **The buy can be front-run within the price limit**, except for the opening round of a sealed launch.
+- **A claim hides among its round's tickets and no better.** Small or lopsided rounds hide little.
+- **Rounds paid in another asset** are served by a relayer only if it does not charge for gas, and cannot carry a gift of BNB. An asset that takes a cut on transfer, or whose issuer freezes holders, does not fit.
+- **The per-wallet limit** counts paying addresses, not people.
 
 ## Misuse risks
 
-- **Hiding the source of funds.** A round that fails pays BNB back to any address, so a round opened with terms that cannot be met could be used to pass BNB through. What limits this: deposits are public and in fixed ticket sizes, rounds are short-lived, the hiding set is only that round's tickets, and relayers can and should refuse requests they are not allowed to serve. A deployment that needs more can run a screening relayer and a front end that lists only rounds it has checked; the contract leaves room for both without owning either.
+- **Hiding the source of funds.** A round that fails pays tickets back to any address, so a round opened with terms that cannot be met could be used to pass BNB, or the asset the round is paid in, through. What limits this: deposits are public and in fixed ticket sizes, rounds are short-lived, the hiding set is only that round's tickets, and relayers can and should refuse requests they are not allowed to serve. A deployment that needs more can run a screening relayer and a front end that lists only rounds it has checked; the contract leaves room for both without owning either.
 - **Hiding insiders.** A team could buy its own launch through a round. It hides which address got what, not that the round bought, how much, or at what price, and every ticket paid the same.
 - **A disclosure in the wrong hands.** It holds the opened ticket's secret. The payout is already made, so nothing can be taken, but the reader could make backer passes from that ticket, and the link it shows is shown for good. The site refuses to open a ticket that is not paid out yet.
 - **Sybil passes.** A backer pass proves one ticket, not one person. A wallet with ten tickets can make ten passes.
@@ -219,15 +228,15 @@ A relayer pays gas for strangers, so it checks every request before it sends any
 - **OpenFour**: its Registry, Core and Tools interfaces, from the public documentation repository.
 - **viem, React, Vite, Foundry.**
 
-Everything else in this repository was written for this hackathon: the round contract and its tests, the library, the relayer, the site.
+Everything else in this repository was written for this hackathon: the round contract and its tests, the SealedOpening module, the library, the relayer, the site.
 
 What we believe is new: using a membership proof to separate _paying into_ a launch from _holding_ its token, with one equal-price buy in between; proofs that bind relayer, fee and a fee-coin gift, so that a fresh address can be made usable without ever being funded by its owner; a pass that proves backing without a wallet; and a disclosure that lets the holder, and only the holder, open one ticket to one reader.
 
 ## Next milestone
 
 1. Review and registration of the SealedOpening module by OpenFour, so that launches on BNB Chain can use it.
-2. Rounds for tokens priced in other assets.
-3. Sending the buy through a private mempool by default.
+2. Sending the buy through a private mempool by default.
+3. Relayers that price gas for rounds paid in another asset.
 4. An external review of the round contract.
 
 ## Licence

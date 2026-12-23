@@ -4,11 +4,12 @@
 //   anvil --fork-url <bsc rpc> --port 8547 --block-time 1
 //   TOKEN=0x... npx tsx scripts/local.ts
 import fs from 'node:fs'
-import { createPublicClient, createTestClient, createWalletClient, http, keccak256, parseEther, toHex, type Address, type Hex } from 'viem'
+import { createPublicClient, createTestClient, createWalletClient, http, keccak256, parseAbi, parseEther, parseUnits, toHex, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
-import { deployShoal } from './lib/deploy.js'
+import { artifact, deployShoal, link } from './lib/deploy.js'
+import { launchToken } from './lib/openfour.js'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8547'
 const TOKEN = process.env.TOKEN as Address
@@ -78,6 +79,60 @@ if (process.env.SEED !== '0') {
   console.log(`rounds: bought ${bought}, failed ${failed}, ready ${ready}, open ${live}`)
 }
 
+// A token priced in a dollar token, as Stock Meme tokens are priced in another
+// asset, and an open round for it with a limit of two tickets a wallet. On this
+// private copy the Core is told to accept launches signed by the local deployer.
+const tokens = [{ address: TOKEN, note: 'A token trading on OpenFour' }]
+if (process.env.SEED !== '0') {
+  const adminAbi = parseAbi(['function owner() view returns (address)', 'function setSigner(address signer)', 'function openFourCore() view returns (address)'])
+  const core = await publicClient.readContract({ address: REGISTRY, abi: adminAbi, functionName: 'openFourCore' })
+  const coreOwner = await publicClient.readContract({ address: core, abi: adminAbi, functionName: 'owner' })
+  await test.setBalance({ address: coreOwner, value: parseEther('1') })
+  await test.impersonateAccount({ address: coreOwner })
+  const set = await createWalletClient({ account: coreOwner, chain, transport: http(RPC) }).writeContract({
+    address: core,
+    abi: adminAbi,
+    functionName: 'setSigner',
+    args: [deployer.account.address],
+  })
+  await publicClient.waitForTransactionReceipt({ hash: set })
+  await test.stopImpersonatingAccount({ address: coreOwner })
+
+  const a = artifact('TestDollar')
+  const made = await publicClient.waitForTransactionReceipt({ hash: await deployer.deployContract({ abi: a.abi, bytecode: link(a, {}) } as never) })
+  const dollar = made.contractAddress as Address
+  const live = await publicClient.readContract({ address: core, abi: sdk.coreAbi, functionName: 'tokens', args: [TOKEN] })
+  const priced = await launchToken(publicClient, deployer, deployer, core, {
+    presetId: live[2],
+    name: 'Kelp',
+    symbol: 'KELP',
+    maxSupply: live[6],
+    saleAmount: live[7],
+    raiseAmount: live[8] * 600n,
+    quoteAsset: dollar,
+  })
+  const mintAbi = parseAbi(['function mint(uint256 amount)'])
+  for (const k of keys.demo) {
+    await publicClient.waitForTransactionReceipt({ hash: await walletOf(k).writeContract({ address: dollar, abi: mintAbi, functionName: 'mint', args: [parseUnits('1000', 18)] }) })
+  }
+  const DOLLARS = parseUnits('5', 18)
+  const quote = await sdk.estimateBuy(publicClient, REGISTRY, priced, DOLLARS, shoal)
+  const t = await now()
+  const { id } = await sdk.createRound(ctx(keys.deployer), {
+    token: priced,
+    ticketSize: DOLLARS,
+    minTokensPerTicket: quote ? (quote * 80n) / 100n : 1n,
+    minTickets: 2,
+    maxTickets: 200,
+    commitEnd: t + 1800n,
+    executeEnd: t + 1800n + 3600n,
+    maxPerWallet: 2,
+  })
+  await sdk.buyTickets(ctx(keys.demo[2]!), id, sdk.nextCommitments(await vaultOf(keys.demo[2]!), id, [], 1), DOLLARS, dollar)
+  tokens.push({ address: priced, note: 'A token priced in test dollars' })
+  console.log(`round ${id}: open, for ${priced}, paid in test dollars ${dollar}`)
+}
+
 const file = {
   key: 'local',
   name: 'Local copy of BNB Chain',
@@ -89,7 +144,7 @@ const file = {
   registry: REGISTRY,
   verifier: d.verifier,
   shoal,
-  tokens: [{ address: TOKEN, note: 'A token trading on OpenFour' }],
+  tokens,
   relayerUrl: process.env.RELAYER_URL ?? '',
   demo: { relayerKey: keys.relayer, wallets: keys.demo, feeBps: 100, gift: '20000000000000' },
 }

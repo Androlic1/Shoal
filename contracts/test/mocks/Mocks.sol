@@ -46,6 +46,8 @@ contract MockToken {
     }
 
     function _move(address from, address to, uint256 amount) private {
+        // As strict tokens do: nothing to nobody, and no empty transfers.
+        require(to != address(0) && amount != 0, "empty transfer");
         balanceOf[from] -= amount;
         uint256 tax = (amount * taxBps) / 10_000;
         balanceOf[to] += amount - tax;
@@ -73,12 +75,17 @@ contract MockCore {
     bool public exists = true;
     address public quote = address(0xBEEF);
     bool public reenter;
+    uint256 public bonus;
     address public victim;
     bytes public reenterData;
 
     constructor() {
         token = new MockToken();
         vault = new MockVault();
+    }
+
+    function setBonus(uint256 b) external payable {
+        bonus = b;
     }
 
     function setPrice(uint256 p) external {
@@ -173,6 +180,11 @@ contract MockCore {
         if (reenter) {
             (bool ok,) = victim.call(reenterData);
             require(!ok, "reentered");
+        }
+        // A Core that hands the buyer more than the buy cost, as a rebate might.
+        if (bonus != 0) {
+            (bool gave,) = msg.sender.call{value: bonus}("");
+            require(gave, "bonus");
         }
         if (!native) {
             // Priced in another asset: the Core takes what the buy costs from the buyer's allowance.
