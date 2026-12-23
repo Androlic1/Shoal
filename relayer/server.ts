@@ -1,7 +1,7 @@
 // The Shoal relayer: sends claims and refunds for ticket holders whose fresh
 // address has no coin for gas, and is paid the fee the proof names.
 //
-//   RPC_URL=...  SHOAL=0x...  REGISTRY=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [GIFT_WEI=20000000000000]
+//   RPC_URL=...  SHOAL=0x...  REGISTRY=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [GIFT_WEI=20000000000000] [COVER_GAS=1] [GAS_PRICE_WEI=...]
 //   [PORT=8787] [ORIGIN=*]  npx tsx relayer/server.ts
 //
 // It never learns which ticket a request spends, and cannot change where the
@@ -21,6 +21,9 @@ export type RelayerOptions = {
   feeBps: number
   /// The most native coin added to a claim for the new address, in wei.
   gift: bigint
+  /// Whether the fee must also pay for gas (default: yes), and the gas price to reckon with (default: the network's).
+  coverGas?: boolean
+  gasPrice?: bigint
   origin: string
   /// Requests one address may make per minute.
   perMinute: number
@@ -35,7 +38,17 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
   const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: { default: { http: [o.rpcUrl] } } }
   const wallet = createWalletClient({ account, chain, transport: transport(o.rpcUrl) })
   const info: RelayInfo = { chainId, shoal: o.shoal, relayer: account.address, feeBps: o.feeBps, gift: o.gift.toString() }
-  const ctx = { publicClient: createPublicClient({ chain, transport: transport(o.rpcUrl) }), wallet, shoal: o.shoal, registry: o.registry, chainId, feeBps: o.feeBps, gift: o.gift }
+  const ctx = {
+    publicClient: createPublicClient({ chain, transport: transport(o.rpcUrl) }),
+    wallet,
+    shoal: o.shoal,
+    registry: o.registry,
+    chainId,
+    feeBps: o.feeBps,
+    gift: o.gift,
+    coverGas: o.coverGas,
+    gasPrice: o.gasPrice,
+  }
 
   // One transaction at a time, so that nonces never collide.
   let queue: Promise<unknown> = Promise.resolve()
@@ -87,7 +100,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         })
         .then(
           (quote) => reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString() }),
-          () => reply(400, { error: 'No quote for this round.' }),
+          (e: unknown) => reply(400, { error: e instanceof RelayRefused ? e.message : 'No quote for this round.' }),
         )
       return
     }
@@ -170,6 +183,8 @@ if (isMain) {
       key: key as Hex,
       feeBps,
       gift: BigInt(process.env.GIFT_WEI ?? '20000000000000'),
+      coverGas: process.env.COVER_GAS !== '0',
+      gasPrice: /^\d{1,30}$/.test(process.env.GAS_PRICE_WEI ?? '') ? BigInt(process.env.GAS_PRICE_WEI!) : undefined,
       origin: process.env.ORIGIN ?? '*',
       perMinute: Number(process.env.PER_MINUTE ?? 20),
     },

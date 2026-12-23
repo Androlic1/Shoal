@@ -3,8 +3,8 @@ import type { Address, Hex, PublicClient, WalletClient } from 'viem'
 
 type Artifact = { abi: unknown[]; bytecode: { object: string; linkReferences: Record<string, Record<string, { start: number; length: number }[]>> } }
 
-export function artifact(name: string): Artifact {
-  return JSON.parse(fs.readFileSync(new URL(`../../contracts/out/${name}.sol/${name}.json`, import.meta.url), 'utf8'))
+export function artifact(name: string, file = name): Artifact {
+  return JSON.parse(fs.readFileSync(new URL(`../../contracts/out/${file}.sol/${name}.json`, import.meta.url), 'utf8'))
 }
 
 /// Puts library addresses into the places the compiler left for them.

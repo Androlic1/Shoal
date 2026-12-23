@@ -7,7 +7,7 @@ import { createPublicClient, createTestClient, createWalletClient, erc20Abi, for
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
-import { deployShoal } from './lib/deploy.js'
+import { artifact, deployShoal } from './lib/deploy.js'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8545'
 const TOKEN = process.env.TOKEN as Address
@@ -101,7 +101,10 @@ check(
 // Claims: through a relayer, to fresh addresses that have never held coin.
 const relayerWallet = await wallet()
 const GIFT = parseEther('0.00002')
-const relayCtx = { publicClient, wallet: relayerWallet, shoal, registry: REGISTRY, chainId, feeBps: 100, gift: GIFT }
+const relayCtx = { publicClient, wallet: relayerWallet, shoal, registry: REGISTRY, chainId, feeBps: 100, gift: GIFT, coverGas: false }
+// The same relayer when its fee must also pay for gas, as a real one does.
+const GAS_PRICE = 50_000_000n
+const paidCtx = { ...relayCtx, coverGas: true, gasPrice: GAS_PRICE }
 const me = relayerWallet.account.address
 const tickets = await sdk.readTickets(publicClient, shoal, id)
 const balanceOf = (a: Address) => publicClient.readContract({ address: TOKEN, abi: erc20Abi, functionName: 'balanceOf', args: [a] })
@@ -193,6 +196,43 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
     check('The relayer refuses a gift above its limit', big instanceof sdk.RelayRefused && /more than/.test(big.message), big?.message ?? 'it was sent')
   }
   await refused('a refund of a bought round', (r) => ({ ...r, action: 'refund' }))
+
+  // A relayer whose fee must pay for its gas.
+  const paid = await sdk.quoteSpend({ ...paidCtx, relayer: me }, round, 'claim', false)
+  const gasWei = 420_000n * GAS_PRICE
+  const worthOfExtra = await sdk.estimateSell(publicClient, REGISTRY, TOKEN, paid.fee - base, me)
+  check(
+    'A relayer that pays its own gas asks for the gas on top',
+    paid.fee > base && worthOfExtra !== null && worthOfExtra * 100n >= gasWei * 95n,
+    `${formatUnits(paid.fee - base, 18)} tokens for ${formatEther(gasWei)} BNB of gas`,
+  )
+  const low = await sdk.relay(paidCtx, sdk.relayRequest(chainId, shoal, id, 'claim', to, me, { fee, gift: 0n }, proof)).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check('It refuses a fee that does not cover the gas', low instanceof sdk.RelayRefused && /cost of sending/.test(low.message), low?.message ?? 'it was sent')
+  const noMargin = await sdk.estimateSell(publicClient, REGISTRY, TOKEN, round.tokensPerTicket, me)
+  if (noMargin !== null) {
+    // A gift priced at exactly its value, without the relayer's margin.
+    const bare = base + (GIFT * round.tokensPerTicket) / noMargin + 1n
+    const p = await sdk.proveSpend(t.identity, tickets, { chainId, shoal, round: id, action: sdk.ACTION_CLAIM, to, relayer: me, fee: bare, gift: GIFT }, ARTIFACTS)
+    const err = await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, id, 'claim', to, me, { fee: bare, gift: GIFT }, p)).then(
+      () => null,
+      (e: Error) => e,
+    )
+    check('It refuses a gift paid for without the margin', err instanceof sdk.RelayRefused && /cover the gift/.test(err.message), err?.message ?? 'it was sent')
+  }
+  const dust = { ...round, tokensPerTicket: 1000n }
+  const tooSmall = await sdk.quoteSpend({ ...paidCtx, relayer: me }, dust, 'claim', false).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check('It does not serve a round whose tickets cannot pay for the gas', tooSmall instanceof sdk.RelayRefused, tooSmall?.message ?? 'it quoted')
+  const dustRefund = await sdk.quoteSpend({ ...paidCtx, relayer: me }, { ...round, ticketSize: 100n }, 'refund', false).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check('Nor a refund of a ticket smaller than the gas', dustRefund instanceof sdk.RelayRefused)
 }
 
 // A disclosure: buyer 1 opens one ticket to an auditor, and only that one.
@@ -256,6 +296,28 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   const mine = sdk.findTickets(vaults[2]!, r2.id, t2)
   const to = privateKeyToAccount(generatePrivateKey()).address
   const rfee = sdk.relayFee(100, SIZE)
+  {
+    // A recipient that burns gas when it is paid must not cost the relayer more than its limit.
+    const a = artifact('Burner', 'Mocks')
+    const hash = await creator.deployContract({ abi: a.abi, bytecode: a.bytecode.object as `0x${string}`, account: creator.account, chain: creator.chain } as never)
+    const burner = (await publicClient.waitForTransactionReceipt({ hash })).contractAddress!
+    const p = await sdk.proveSpend(
+      mine[0]!.identity,
+      t2,
+      { chainId, shoal, round: r2.id, action: sdk.ACTION_REFUND, to: burner, relayer: relayerWallet.account.address, fee: rfee },
+      ARTIFACTS,
+    )
+    const before = await publicClient.getBalance({ address: relayerWallet.account.address })
+    const err = await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, r2.id, 'refund', burner, relayerWallet.account.address, { fee: rfee, gift: 0n }, p)).then(
+      () => null,
+      (e: Error) => e,
+    )
+    check(
+      'The relayer refuses a recipient that burns gas, and spends nothing on it',
+      err instanceof sdk.RelayRefused && /more gas/.test(err.message) && (await publicClient.getBalance({ address: relayerWallet.account.address })) === before,
+      err?.message ?? 'it was sent',
+    )
+  }
   const early = await sdk.disclose(publicClient, chainId, shoal, vaults[2]!, r2.id, mine[0]!.n).then(
     () => null,
     (e: Error) => e,

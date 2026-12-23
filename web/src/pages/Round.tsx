@@ -6,7 +6,7 @@ import { ACTION_CLAIM, ACTION_REFUND, MAX_TICKETS_PER_CALL } from '../../../sdk/
 import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
 import { estimateBuy } from '../../../sdk/src/openfour'
 import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
-import { relayFee, relayRequest, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
+import { relayRequest, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
 import { isSpent } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
@@ -386,6 +386,8 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   const [done, setDone] = useState<Done[]>([])
   const [wantGift, setWantGift] = useState(true)
   const [giftQuote, setGiftQuote] = useState<RelayQuote | null>(null)
+  const [plainQuote, setPlainQuote] = useState<RelayQuote | null>(null)
+  const [quoteError, setQuoteError] = useState<string | null>(null)
 
   useEffect(() => {
     if (relayer) void relayer.info().then(setInfo, () => setInfo(null))
@@ -397,8 +399,23 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   const sym = round.tokenInfo.symbol
   const decimals = round.tokenInfo.decimals
   const base = action === 'claim' ? round.tokensPerTicket : round.ticketSize
-  const useRelayer = via === 'relayer' && relayer !== null && info !== null
-  const fee = useRelayer ? relayFee(info.feeBps, base) : 0n
+  // What the relayer asks for one ticket, without a gift. A relayer may refuse
+  // a round whose tickets are too small to pay for its gas.
+  useEffect(() => {
+    let live = true
+    setPlainQuote(null)
+    setQuoteError(null)
+    if (relayer && via === 'relayer')
+      void relayer.quote(round, action, false).then(
+        (q) => live && setPlainQuote(q),
+        (e) => live && setQuoteError(reason(e)),
+      )
+    return () => {
+      live = false
+    }
+  }, [relayer, via, action, round.id, round.tokensPerTicket, round.state])
+  const useRelayer = via === 'relayer' && relayer !== null && info !== null && plainQuote !== null
+  const fee = useRelayer ? plainQuote.fee : 0n
   // Coin for network fees on the receiving address, added by the relayer to
   // the first claim and paid for in tokens.
   const giftOffered = action === 'claim' && useRelayer && BigInt(info.gift) > 0n && dest !== 'self'
@@ -423,7 +440,7 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   const typed = readAddress(pasted)
   const to: Address | null = dest === 'self' ? (session?.address ?? null) : dest === 'fresh' ? (fresh?.address ?? null) : typed.address
   const pastedIsPayer = dest === 'paste' && to !== null && session !== null && to.toLowerCase() === session.address.toLowerCase()
-  const ready = to !== null && (dest !== 'fresh' || saved) && unspent.length > 0
+  const ready = to !== null && (dest !== 'fresh' || saved) && unspent.length > 0 && (via === 'direct' || useRelayer)
 
   const spend = async () => {
     if (!session || !to || !vault) return
@@ -432,8 +449,8 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
       for (let i = 0; i < n; i++) {
         const t = unspent[i]!
         // The price of a gift moves with the token's; ask again right before signing.
-        let quote: RelayQuote = { fee, gift: 0n }
-        if (i === 0 && giftOn && useRelayer) quote = await relayer.quote(round, 'claim', true)
+        let quote: RelayQuote = { fee: 0n, gift: 0n }
+        if (useRelayer) quote = await relayer.quote(round, action, i === 0 && giftOn)
         setBusy(`Making proof ${i + 1} of ${n}…`)
         const proof = await proveSpend(
           t.identity,
@@ -652,14 +669,16 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
                 </div>
                 {via === 'relayer' && relayer && (
                   <p className="hint">
-                    The relayer pays the network fee and keeps {info ? info.feeBps / 100 : '…'}% of the {action === 'claim' ? 'share' : 'payment'}
-                    {info && (
+                    {quoteError ? (
+                      <span className="bad" data-testid="relayer-refuses">
+                        {quoteError}
+                      </span>
+                    ) : (
                       <>
-                        {' '}
-                        ({amount(fee, unitDecimals)} {unit} per ticket)
+                        The relayer sends the transaction and pays its network fee. For that it keeps {plainQuote ? `${amount(plainQuote.fee, unitDecimals)} ${unit}` : '…'} of each
+                        ticket's {action === 'claim' ? 'share' : 'payment'}. It cannot change where the rest goes: your proof names the address.
                       </>
                     )}
-                    . It cannot change where the rest goes: your proof names the address.
                     {relayer.kind === 'built-in' && ' On this test network the relayer runs inside this page, with a published test key.'}
                   </p>
                 )}

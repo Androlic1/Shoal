@@ -23,11 +23,12 @@ export function getRelayer(): Relayer | null {
     return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift) => client.quote(round.id, action, wantGift), send: (req) => client.send(req) }
   }
   if (network.test && network.demo) {
+    // The demo relayer's coin is free test coin, so its fee does not have to pay for gas.
     const wallet = demoWallet(network.demo.relayerKey)
     const gift = BigInt(network.demo.gift ?? '0')
     const relayer = wallet.account!.address
     const info: RelayInfo = { chainId: network.chainId, shoal: network.shoal, relayer, feeBps: network.demo.feeBps, gift: gift.toString() }
-    const ctx = { publicClient, wallet, shoal: network.shoal, registry: network.registry, chainId: network.chainId, feeBps: network.demo.feeBps, gift }
+    const ctx = { publicClient, wallet, shoal: network.shoal, registry: network.registry, chainId: network.chainId, feeBps: network.demo.feeBps, gift, coverGas: false }
     return {
       kind: 'built-in',
       info: async () => info,

@@ -44,9 +44,30 @@ export type RelayContext = {
   gift: bigint
   /// What the relayer adds on top of a gift's value when it prices it.
   giftMarginBps?: number
+  /// Whether the fee must also pay for the transaction's gas. On by default.
+  /// The relayer built into the test-network demo turns it off: its coin is free.
+  coverGas?: boolean
+  /// The gas price to reckon with, in wei; the network's own if not given.
+  gasPrice?: bigint
+  /// The most gas one relayed transaction may use. A recipient that runs code
+  /// when it is paid cannot make the relayer pay for more than this.
+  gasLimit?: bigint
 }
 
 const DEFAULT_MARGIN_BPS = 2_500
+const DEFAULT_GAS_LIMIT = 700_000n
+/// What a claim or refund with a real proof uses, rounded up; used to price gas before the proof exists.
+const SPEND_GAS = 420_000n
+/// How far the price may move between a quote and the request that uses it.
+const DRIFT_BPS = 1_000n
+
+/// What one relayed spend costs the relayer in gas, in wei; zero if the fee need not cover it.
+async function gasCost(ctx: Pick<RelayContext, 'publicClient' | 'coverGas' | 'gasPrice'>): Promise<bigint> {
+  if (ctx.coverGas === false) return 0n
+  return SPEND_GAS * (ctx.gasPrice ?? (await ctx.publicClient.getGasPrice()))
+}
+
+const TOO_SMALL = 'The tickets of this round are too small for this relayer to cover its costs. Send the transaction from a wallet instead.'
 /// A gift smaller than this pays for nothing and is left out.
 const SMALLEST_GIFT = 10n ** 12n
 
@@ -68,28 +89,43 @@ export function relayFee(feeBps: number, base: bigint): bigint {
   return (base * BigInt(feeBps)) / 10_000n
 }
 
-/// What this relayer asks for one spend of a round. With `wantGift`, a claim
+/// What this relayer asks for one spend of a round: its own part of the
+/// payout, plus what the transaction's gas costs it. With `wantGift`, a claim
 /// also carries native coin for the new address; the relayer is paid for it in
-/// tokens, at what OpenFour would pay for them now plus a margin, and never
-/// more than the contract's fee limit allows.
+/// tokens, at what OpenFour would pay for them now plus a margin. The whole
+/// fee never exceeds the contract's limit; if costs do not fit under it, the
+/// relayer does not serve the round.
 export async function quoteSpend(
-  ctx: Pick<RelayContext, 'publicClient' | 'registry' | 'feeBps' | 'gift' | 'giftMarginBps'> & { relayer: Address },
+  ctx: Pick<RelayContext, 'publicClient' | 'registry' | 'feeBps' | 'gift' | 'giftMarginBps' | 'coverGas' | 'gasPrice'> & { relayer: Address },
   round: Round,
   action: 'claim' | 'refund',
   wantGift: boolean,
 ): Promise<RelayQuote> {
-  const base = relayFee(ctx.feeBps, action === 'claim' ? round.tokensPerTicket : round.ticketSize)
-  if (action === 'refund' || !wantGift || ctx.gift === 0n) return { fee: base, gift: 0n }
+  const gas = await gasCost(ctx)
+  if (action === 'refund') {
+    const fee = relayFee(ctx.feeBps, round.ticketSize) + gas
+    if (fee > (round.ticketSize * MAX_FEE_BPS) / 10_000n) throw new RelayRefused(TOO_SMALL)
+    return { fee, gift: 0n }
+  }
   const share = round.tokensPerTicket
-  const room = (share * MAX_FEE_BPS) / 10_000n - base
-  const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, share, ctx.relayer)
-  if (room <= 0n || worth === null) return { fee: base, gift: 0n }
+  const base = relayFee(ctx.feeBps, share)
+  const limit = (share * MAX_FEE_BPS) / 10_000n
+  const needsPrice = gas > 0n || (wantGift && ctx.gift > 0n)
+  const worth = needsPrice ? await estimateSell(ctx.publicClient, ctx.registry, round.token, share, ctx.relayer) : null
+  if (gas > 0n && worth === null)
+    throw new RelayRefused('This token cannot be priced now, so this relayer cannot tell what its costs are in it. Send the transaction from a wallet instead.')
+  // Tokens that sell for the gas, rounded up.
+  const gasTokens = gas > 0n && worth !== null ? (gas * share + worth - 1n) / worth : 0n
+  const plain = base + gasTokens
+  if (plain > limit) throw new RelayRefused(TOO_SMALL)
+  if (!wantGift || ctx.gift === 0n || worth === null) return { fee: plain, gift: 0n }
+  const room = limit - plain
   const margin = BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))
   // Tokens that sell for the gift plus the margin, rounded up.
   const cost = (ctx.gift * margin * share + (worth * 10_000n - 1n)) / (worth * 10_000n)
-  if (cost <= room) return { fee: base + cost, gift: ctx.gift }
+  if (cost <= room) return { fee: plain + cost, gift: ctx.gift }
   const gift = (room * worth * 10_000n) / (share * margin)
-  return gift < SMALLEST_GIFT ? { fee: base, gift: 0n } : { fee: base + room, gift }
+  return gift < SMALLEST_GIFT ? { fee: plain, gift: 0n } : { fee: plain + room, gift }
 }
 
 export class RelayRefused extends Error {}
@@ -126,13 +162,22 @@ export async function relay(ctx: RelayContext, req: RelayRequest): Promise<Hash>
   if (round.state !== wanted) throw new RelayRefused(`The round is ${round.state}; a ${req.action} needs ${wanted}.`)
   const base = relayFee(ctx.feeBps, req.action === 'claim' ? round.tokensPerTicket : round.ticketSize)
   if (fee < base) throw new RelayRefused('The fee is below what this relayer asks.')
-  if (gift !== 0n) {
-    if (req.action === 'refund') throw new RelayRefused('A refund carries no gift.')
-    if (gift > ctx.gift) throw new RelayRefused('The gift is more than this relayer adds.')
-    // The tokens paid on top of the relayer's own fee must sell for the gift.
-    const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, round.tokensPerTicket, me)
-    if (worth === null) throw new RelayRefused('This token cannot be priced now, so no gift can be added.')
-    if ((fee - base) * worth < gift * round.tokensPerTicket) throw new RelayRefused('The fee does not cover the gift.')
+  if (gift !== 0n && req.action === 'refund') throw new RelayRefused('A refund carries no gift.')
+  if (gift > ctx.gift) throw new RelayRefused('The gift is more than this relayer adds.')
+  if (gift !== 0n && gift < SMALLEST_GIFT) throw new RelayRefused('The gift is too small to be worth sending.')
+  // What is paid on top of the relayer's own part must be worth the gift, with
+  // its margin, and the gas; a quote may be a little old, so some drift is allowed.
+  const gas = await gasCost(ctx)
+  const costs = (((gift * BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))) / 10_000n + gas) * (10_000n - DRIFT_BPS)) / 10_000n
+  if (costs > 0n) {
+    if (req.action === 'refund') {
+      if (fee - base < costs) throw new RelayRefused('The fee does not cover the cost of sending this.')
+    } else {
+      const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, round.tokensPerTicket, me)
+      if (worth === null) throw new RelayRefused('This token cannot be priced now, so the relayer cannot tell whether the fee covers its costs.')
+      if ((fee - base) * worth < costs * round.tokensPerTicket)
+        throw new RelayRefused(gift !== 0n ? 'The fee does not cover the gift.' : 'The fee does not cover the cost of sending this.')
+    }
   }
   const action = req.action === 'claim' ? ACTION_CLAIM : ACTION_REFUND
   if (proof.message !== messageFor(action, req.to, me, fee, gift)) throw new RelayRefused('The proof does not sign this request.')
@@ -150,7 +195,22 @@ export async function relay(ctx: RelayContext, req: RelayRequest): Promise<Hash>
     if (!name && /insufficient funds|exceeds the balance/i.test(`${(e as Error).message} ${cause?.message ?? ''}`)) throw new RelayRefused('The relayer is out of coin.')
     throw new RelayRefused(name ? `The contract refuses: ${name}.` : 'The contract refuses this request.')
   }
-  const hash = await ctx.wallet.writeContract(request as never)
+  // A recipient may run code when it is paid. The gas is fixed before sending,
+  // so that neither a hungry recipient nor one that changes its mind after the
+  // simulation can cost the relayer more than the limit.
+  const limit = ctx.gasLimit ?? DEFAULT_GAS_LIMIT
+  let estimate: bigint
+  try {
+    estimate =
+      req.action === 'claim'
+        ? await ctx.publicClient.estimateContractGas({ address: ctx.shoal, abi: shoalAbi, functionName: 'claim', args: [id, proof, req.to, me, fee, gift], value: gift, account })
+        : await ctx.publicClient.estimateContractGas({ address: ctx.shoal, abi: shoalAbi, functionName: 'refund', args: [id, proof, req.to, me, fee], account })
+  } catch {
+    throw new RelayRefused('The contract refuses this request.')
+  }
+  if (estimate > limit) throw new RelayRefused('Paying this recipient takes more gas than this relayer spends on one request.')
+  const padded = (estimate * 12n) / 10n
+  const hash = await ctx.wallet.writeContract({ ...(request as object), gas: padded > limit ? limit : padded } as never)
   const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash })
   if (receipt.status !== 'success') throw new Error(`Transaction ${hash} failed.`)
   return hash

@@ -165,6 +165,10 @@ Without `BSC_RPC_URL` and `TOKEN` the first three run and the rest are skipped.
 - On a test network the site carries demo wallets and a built-in relayer whose keys are published in the page, so that anyone can watch without a wallet. On a network with real coin neither exists; the relayer is the separate service in `relayer/`.
 - Contract unit tests use mock OpenFour contracts (`contracts/test/mocks`) to reach cases the live one does not offer on demand, such as a taxed token or a re-entering one.
 
+## How a relayer protects itself
+
+A relayer pays gas for strangers, so it checks every request before it sends anything. The fee must be worth its own part, the gas and any gift with a margin, priced by what OpenFour would pay for the tokens now. A round whose tickets are too small to pay for the gas is not served; its holders claim from a wallet. Gas is fixed before sending and capped, so a recipient that runs code when it is paid cannot make the relayer pay for more than the cap; a recipient that needs more is refused. These rules are in `sdk/src/relay.ts` and are tested end to end, with a recipient built to burn gas.
+
 ## Known limitations
 
 - **BNB-priced tokens only.** Tokens that OpenFour prices in another asset (some Stock Meme presets) are refused for now. The buy path is the same; the round would hold an ERC-20 pot.

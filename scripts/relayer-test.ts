@@ -26,7 +26,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 const PORT = 8799
 const GIFT = 20_000_000_000_000n
 const { server, info } = await startRelayer(
-  { rpcUrl: RPC, shoal: net.shoal, registry: net.registry, key: net.demo.relayerKey, feeBps: 100, gift: GIFT, origin: 'https://example.org', perMinute: 30 },
+  { rpcUrl: RPC, shoal: net.shoal, registry: net.registry, key: net.demo.relayerKey, feeBps: 100, gift: GIFT, gasPrice: 50_000_000n, origin: 'https://example.org', perMinute: 30 },
   PORT,
 )
 const base = `http://127.0.0.1:${PORT}`

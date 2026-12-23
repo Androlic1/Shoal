@@ -195,3 +195,13 @@ contract Refuser {
         revert("no");
     }
 }
+
+/// A recipient that needs millions of gas to be paid.
+contract Burner {
+    receive() external payable {
+        uint256 x;
+        for (uint256 i; i < 40_000; ++i) {
+            x = uint256(keccak256(abi.encode(x, i)));
+        }
+    }
+}
