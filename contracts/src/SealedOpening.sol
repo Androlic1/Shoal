@@ -81,7 +81,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     }
 
     function descriptor() external view override returns (bytes8 tagId, string memory tag, string memory version) {
-        tag = "module.trade.shoal_sealed_opening";
+        tag = "module.trade.shoal_sealed_opening_v2";
         return (bytes8(keccak256(bytes(tag))), tag, _moduleVersion);
     }
 

@@ -188,7 +188,7 @@ const sealedAbi = [
   { type: 'function', name: 'sealedUntil', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint64' }] },
 ] as const
 
-export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening'
+export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v2'
 
 export type SealedLaunch = { module: Address; opener: Address; sealedUntil: bigint }
 

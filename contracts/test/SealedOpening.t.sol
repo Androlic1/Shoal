@@ -148,7 +148,7 @@ contract SealedOpeningTest is Test {
 
     function test_descriptor_is_stable() public view {
         (bytes8 id, string memory tag, string memory version) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v2");
         assertEq(id, bytes8(keccak256(bytes(tag))));
         assertEq(version, "1.0.0");
     }

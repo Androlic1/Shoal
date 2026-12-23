@@ -141,7 +141,7 @@ if (!shoal) {
 const a = artifact('SealedOpening')
 const implementation = (await mined(await opener.deployContract({ abi: a.abi, bytecode: a.bytecode.object as Hex, args: [shoal], account: opener.account, chain } as never)))
   .contractAddress as Address
-const TAG = 'module.trade.shoal_sealed_opening'
+const TAG = 'module.trade.shoal_sealed_opening_v2'
 const moduleKey = keccak256(toBytes(TAG))
 await mined(
   await opener.writeContract({
