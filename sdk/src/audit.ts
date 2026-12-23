@@ -56,26 +56,36 @@ export async function auditRound(client: PublicClient, shoal: Address, id: bigin
   // The contract holds every round's money together, so what it owes is added
   // up over all rounds and set against what it holds.
   const all = await readRounds(client, shoal)
-  let owedNative = 0n
-  let owedToken = 0n
+  // What is owed, by asset: the native coin, each quote asset, each token.
+  const owed = new Map<string, bigint>()
+  const add = (asset: string, amount: bigint) => owed.set(asset, (owed.get(asset) ?? 0n) + amount)
+  const key = (a: Address | null) => (a ? a.toLowerCase() : 'native')
   for (const r of all) {
     const left = BigInt(r.tickets - r.spent)
     if (r.bought) {
-      owedNative += left * r.backPerTicket
-      if (r.token.toLowerCase() === round.token.toLowerCase()) owedToken += left * r.tokensPerTicket
+      add(key(r.quote), left * r.backPerTicket)
+      add(key(r.token), left * r.tokensPerTicket)
     } else {
-      owedNative += left * r.ticketSize
+      add(key(r.quote), left * r.ticketSize)
     }
   }
-  const [heldNative, heldToken] = await Promise.all([
-    client.getBalance({ address: shoal }),
-    client.readContract({ address: round.token, abi: erc20Abi, functionName: 'balanceOf', args: [shoal] }),
-  ])
+  const held = (asset: Address) => client.readContract({ address: asset, abi: erc20Abi, functionName: 'balanceOf', args: [shoal] })
+  const [heldNative, heldToken, heldQuote] = await Promise.all([client.getBalance({ address: shoal }), held(round.token), round.quote ? held(round.quote) : Promise.resolve(0n)])
+  const owedNative = owed.get('native') ?? 0n
+  const owedToken = owed.get(key(round.token)) ?? 0n
   checks.push({
     name: 'The contract holds the coin it owes',
     ok: heldNative >= owedNative,
     detail: `Holds ${heldNative} wei, owes ${owedNative} wei over ${all.length} rounds.`,
   })
+  if (round.quote) {
+    const owedQuote = owed.get(key(round.quote)) ?? 0n
+    checks.push({
+      name: 'The contract holds the quote asset it owes',
+      ok: heldQuote >= owedQuote,
+      detail: `Holds ${heldQuote}, owes ${owedQuote} of the asset this round is paid in.`,
+    })
+  }
   checks.push({
     name: 'The contract holds the tokens it owes',
     ok: heldToken >= owedToken,

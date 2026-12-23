@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Address } from 'viem'
 import { auditRound, type Check } from '../../../sdk/src/audit'
+import { shoalAbi } from '../../../sdk/src/abi'
 import * as actions from '../../../sdk/src/actions'
 import { ACTION_CLAIM, ACTION_REFUND, MAX_TICKETS_PER_CALL } from '../../../sdk/src/constants'
 import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
-import { estimateBuy } from '../../../sdk/src/openfour'
+import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
 import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
 import { relayRequest, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
 import { isSpent } from '../../../sdk/src/round'
@@ -57,7 +58,7 @@ export function RoundPage({ id }: { id: bigint }) {
           <div>
             <span>Ticket</span>
             <b className="num">
-              {amount(round.ticketSize)} {network.currency}
+              {amount(round.ticketSize, round.pay.decimals)} {round.pay.symbol}
             </b>
           </div>
           <div>
@@ -69,7 +70,7 @@ export function RoundPage({ id }: { id: bigint }) {
           <div>
             <span>Pot</span>
             <b className="num">
-              {amount(pot)} {network.currency}
+              {amount(pot, round.pay.decimals)} {round.pay.symbol}
             </b>
           </div>
           <div>
@@ -116,6 +117,7 @@ export function RoundPage({ id }: { id: bigint }) {
           </b>
           . Otherwise every ticket is paid back in full. Token <Addr address={round.token} />.
         </p>
+        <SealedNote round={round} state={state} />
       </div>
 
       <div className="grid-2">
@@ -135,6 +137,35 @@ export function RoundPage({ id }: { id: bigint }) {
 }
 
 // ------------------------------------------------------------ shared bits
+
+/// Shown when the token was launched with the SealedOpening module: nobody can
+/// buy it on OpenFour before its opener's round does.
+function SealedNote({ round, state }: { round: RoundView; state: RoundView['state'] }) {
+  const [sealed, setSealed] = useState<SealedLaunch | null>(null)
+  const now = useNow()
+  useEffect(() => {
+    let live = true
+    void readSealedLaunch(publicClient, network.registry, round.token, network.shoal).then((s) => live && setSealed(s))
+    return () => {
+      live = false
+    }
+  }, [round.token])
+  if (!sealed) return null
+  const opening = sealed.opener.toLowerCase() === round.creator.toLowerCase()
+  const over = now >= Number(sealed.sealedUntil)
+  return (
+    <div className="note" data-testid="sealed-launch">
+      <b>Sealed launch.</b>{' '}
+      {opening && round.bought
+        ? `${round.tokenInfo.symbol} was launched sealed, and this round made its first buy: nobody could buy it on OpenFour before these tickets did.`
+        : opening && !over && (state === 'Open' || state === 'Ready')
+          ? `${round.tokenInfo.symbol} was launched sealed and this is its opening round. Until this round buys, or until ${when(sealed.sealedUntil)}, OpenFour refuses every other buy, so no bot gets in ahead of these tickets.`
+          : opening
+            ? `${round.tokenInfo.symbol} was launched sealed with this round as its opening round. The seal ended ${over ? `on ${when(sealed.sealedUntil)}` : 'when trading opened'}.`
+            : `${round.tokenInfo.symbol} was launched sealed: its first buy belongs to a round opened by its launcher${over ? '' : `, until ${when(sealed.sealedUntil)}`}. This round was opened by someone else and buys only once trading is open.`}
+    </div>
+  )
+}
 
 function NeedWallet({ what }: { what: string }) {
   const [open, setOpen] = useState(false)
@@ -261,7 +292,19 @@ function QuoteLine({ round, quote }: { round: RoundView; quote: bigint | null | 
 function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigint[]; reload: () => void }) {
   const { session } = useWallet()
   const toast = useToast()
-  const room = Math.min(MAX_TICKETS_PER_CALL, round.maxTickets - round.tickets)
+  // In a round with a per-wallet limit, what this wallet has already taken counts.
+  const [taken, setTaken] = useState(0)
+  useEffect(() => {
+    setTaken(0)
+    if (!session || round.maxPerWallet === 0) return
+    let live = true
+    void publicClient.readContract({ address: network.shoal, abi: shoalAbi, functionName: 'boughtBy', args: [round.id, session.address] }).then((n) => live && setTaken(n))
+    return () => {
+      live = false
+    }
+  }, [session?.address, round.id, round.maxPerWallet, round.tickets])
+  const left = round.maxPerWallet === 0 ? Infinity : Math.max(round.maxPerWallet - taken, 0)
+  const room = Math.min(MAX_TICKETS_PER_CALL, round.maxTickets - round.tickets, left)
   const [count, setCount] = useState(1)
   const [busy, setBusy] = useState<string | null>(null)
   const n = Math.max(1, Math.min(count, Math.max(room, 1)))
@@ -273,9 +316,9 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
     try {
       setBusy('Getting your ticket key…')
       const vault = await obtainVault(session)
-      setBusy('Sending the payment…')
+      setBusy(round.quote ? `Allowing and sending the ${round.pay.symbol}…` : 'Sending the payment…')
       const commitments = nextCommitments(vault, round.id, tickets, n)
-      const hash = await actions.buyTickets({ publicClient, wallet: session.wallet, shoal: network.shoal }, round.id, commitments, round.ticketSize)
+      const hash = await actions.buyTickets({ publicClient, wallet: session.wallet, shoal: network.shoal }, round.id, commitments, round.ticketSize, round.quote)
       toast({ kind: 'good', text: `You hold ${n} more ticket${n === 1 ? '' : 's'}.`, hash })
       reload()
     } catch (e) {
@@ -289,8 +332,13 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
     <div className="card stack" data-testid="buy-panel">
       <h2>Take tickets</h2>
       <p className="muted">Every ticket is the same size, so no ticket stands out. Take more tickets for a bigger share.</p>
+      {round.maxPerWallet > 0 && (
+        <p className="hint" data-testid="wallet-limit">
+          One wallet may take at most {round.maxPerWallet} ticket{round.maxPerWallet === 1 ? '' : 's'} in this round{session ? `; yours has ${taken}` : ''}.
+        </p>
+      )}
       {room <= 0 ? (
-        <div className="note warn">The round is full.</div>
+        <div className="note warn">{round.maxTickets - round.tickets <= 0 ? 'The round is full.' : "Your wallet has reached this round's limit."}</div>
       ) : (
         <>
           <div className="row between">
@@ -306,7 +354,7 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
             <div style={{ textAlign: 'right' }}>
               <div className="label">You pay</div>
               <b className="num" style={{ fontSize: 20 }}>
-                {amount(cost)} {network.currency}
+                {amount(cost, round.pay.decimals)} {round.pay.symbol}
               </b>
             </div>
           </div>
@@ -355,7 +403,7 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
       <QuoteLine round={round} quote={quote} />
       {session ? (
         <button type="button" className="btn primary big wide" onClick={() => void run()} disabled={busy} data-testid="run">
-          <Busy busy={busy}>{busy ? 'Buying…' : `Buy with ${amount(round.ticketSize * BigInt(round.tickets))} ${network.currency}`}</Busy>
+          <Busy busy={busy}>{busy ? 'Buying…' : `Buy with ${amount(round.ticketSize * BigInt(round.tickets), round.pay.decimals)} ${round.pay.symbol}`}</Busy>
         </button>
       ) : (
         <NeedWallet what="make the buy" />
@@ -418,7 +466,7 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   const fee = useRelayer ? plainQuote.fee : 0n
   // Coin for network fees on the receiving address, added by the relayer to
   // the first claim and paid for in tokens.
-  const giftOffered = action === 'claim' && useRelayer && BigInt(info.gift) > 0n && dest !== 'self'
+  const giftOffered = action === 'claim' && useRelayer && BigInt(info.gift) > 0n && dest !== 'self' && !round.quote
   const giftOn = giftOffered && wantGift
   useEffect(() => {
     let live = true
@@ -434,8 +482,8 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   }, [giftOn, relayer, round.id, round.tokensPerTicket])
   const gifted = giftOn && giftQuote !== null && giftQuote.gift > 0n ? giftQuote : null
   const extra = gifted ? gifted.fee - fee : 0n
-  const unit = action === 'claim' ? sym : network.currency
-  const unitDecimals = action === 'claim' ? decimals : 18
+  const unit = action === 'claim' ? sym : round.pay.symbol
+  const unitDecimals = action === 'claim' ? decimals : round.pay.decimals
 
   const typed = readAddress(pasted)
   const to: Address | null = dest === 'self' ? (session?.address ?? null) : dest === 'fresh' ? (fresh?.address ?? null) : typed.address
@@ -502,10 +550,10 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
           <b className="num" style={{ color: 'var(--text)' }}>
             {amount(round.tokensPerTicket, decimals)} {sym}
           </b>
-          {round.backPerTicket >= 10n ** 12n && (
+          {round.backPerTicket >= 10n ** BigInt(Math.max(round.pay.decimals - 6, 0)) && (
             <>
               {' '}
-              and {amount(round.backPerTicket)} {network.currency} that OpenFour did not spend
+              and {amount(round.backPerTicket, round.pay.decimals)} {round.pay.symbol} that OpenFour did not spend
             </>
           )}
           . Your proof says "I hold one of this round's {round.tickets} tickets" and nothing more.
@@ -514,7 +562,7 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
         <p className="muted">
           The buy was not made, so every ticket gets its{' '}
           <b className="num" style={{ color: 'var(--text)' }}>
-            {amount(round.ticketSize)} {network.currency}
+            {amount(round.ticketSize, round.pay.decimals)} {round.pay.symbol}
           </b>{' '}
           back.
         </p>
@@ -730,7 +778,7 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
                   {busy ??
                     (action === 'claim'
                       ? `Claim ${amount((round.tokensPerTicket - fee) * BigInt(n) - extra, decimals)} ${sym}`
-                      : `Take back ${amount((round.ticketSize - fee) * BigInt(n))} ${network.currency}`)}
+                      : `Take back ${amount((round.ticketSize - fee) * BigInt(n), round.pay.decimals)} ${round.pay.symbol}`)}
                 </Busy>
               </button>
               {n > 1 && action === 'claim' && dest !== 'self' && (

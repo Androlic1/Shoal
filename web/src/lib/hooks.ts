@@ -54,10 +54,13 @@ function usePolled<T>(load: () => Promise<T>, every: number, deps: unknown[]): L
   return { data, error, reload: run }
 }
 
-export type RoundView = Round & { tokenInfo: TokenInfo }
+/// What a round's tickets are paid in, as shown: the native coin, or the token's quote asset.
+export type Pay = { symbol: string; decimals: number }
+export type RoundView = Round & { tokenInfo: TokenInfo; pay: Pay }
 
 async function withToken(r: Round): Promise<RoundView> {
-  return { ...r, tokenInfo: await readToken(publicClient, r.token) }
+  const [tokenInfo, quote] = await Promise.all([readToken(publicClient, r.token), r.quote ? readToken(publicClient, r.quote) : null])
+  return { ...r, tokenInfo, pay: quote ? { symbol: quote.symbol, decimals: quote.decimals } : { symbol: network.currency, decimals: 18 } }
 }
 
 export function useRounds(): Loaded<RoundView[]> {

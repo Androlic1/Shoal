@@ -100,7 +100,7 @@ function RoundCard({ r, now }: { r: RoundView; now: number }) {
         <div>
           <span>Pot</span>
           <b className="num">
-            {amount(pot)} {network.currency}
+            {amount(pot, r.pay.decimals)} {r.pay.symbol}
           </b>
         </div>
       </div>

@@ -42,6 +42,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
 import { artifact, deployShoal } from './lib/deploy.js'
+import { launchToken } from './lib/openfour.js'
 
 const need = (name: string): string => {
   const v = process.env[name]
@@ -194,76 +195,17 @@ console.log(`module ${implementation}\npreset ${presetId} (from ${base.name}, ${
 const SEALED_FOR = 3600n
 const tradeParams = encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'address' }, { type: 'uint64' }] }], [[shoal, me, SEALED_FOR]])
 const wbnb = await publicClient.readContract({ address: core, abi: coreAbi, functionName: 'wrappedNative' })
-const createArgs = encodeAbiParameters(
-  [
-    {
-      type: 'tuple',
-      components: [
-        { name: 'requestId', type: 'uint256' },
-        { name: 'presetId', type: 'uint256' },
-        { name: 'validTimestamp', type: 'uint256' },
-        { name: 'createFee', type: 'uint256' },
-        { name: 'presaleQuote', type: 'uint256' },
-        { name: 'antiSniperEnabled', type: 'bool' },
-        { name: 'partner', type: 'address' },
-        {
-          name: 'initParams',
-          type: 'tuple',
-          components: [
-            { name: 'name', type: 'string' },
-            { name: 'symbol', type: 'string' },
-            { name: 'tokenUri', type: 'string' },
-            { name: 'maxSupply', type: 'uint256' },
-            { name: 'saleAmount', type: 'uint256' },
-            { name: 'raiseAmount', type: 'uint256' },
-            { name: 'quoteAsset', type: 'address' },
-            { name: 'tokenSalt', type: 'bytes32' },
-            { name: 'tokenParams', type: 'bytes' },
-            { name: 'vaultParams', type: 'bytes' },
-            { name: 'curveParams', type: 'bytes' },
-            { name: 'tradeParams', type: 'bytes' },
-            { name: 'migrateParams', type: 'bytes' },
-            { name: 'customDataParams', type: 'bytes' },
-          ],
-        },
-      ],
-    },
-  ],
-  [
-    {
-      requestId: BigInt(Date.now()),
-      presetId,
-      validTimestamp: (await publicClient.getBlock()).timestamp + 3600n,
-      createFee: 0n,
-      presaleQuote: 0n,
-      antiSniperEnabled: false,
-      partner: zeroAddress,
-      initParams: {
-        name: process.env.TOKEN_NAME ?? 'Tide',
-        symbol: process.env.TOKEN_SYMBOL ?? 'TIDE',
-        tokenUri: '',
-        maxSupply: parseUnits('10000000000', 18),
-        saleAmount: parseUnits('8000000000', 18),
-        raiseAmount: parseUnits(process.env.RAISE_AMOUNT ?? '30', 18),
-        quoteAsset: wbnb,
-        tokenSalt: zeroHash,
-        tokenParams: '0x',
-        vaultParams: '0x',
-        curveParams: '0x',
-        tradeParams,
-        migrateParams: '0x',
-        customDataParams: '0x',
-      },
-    },
-  ],
-)
 // OpenFour's Core takes a creation signed by its signer, which on a developer-owned set is the deployer.
-const signature = await opener.signMessage({
-  message: { raw: keccak256(encodePacked(['string', 'uint256', 'address', 'bytes32'], ['createOpenFourToken', BigInt(chainId), me, keccak256(createArgs)])) },
+const token = await launchToken(publicClient, opener, opener, core, {
+  presetId,
+  name: process.env.TOKEN_NAME ?? 'Tide',
+  symbol: process.env.TOKEN_SYMBOL ?? 'TIDE',
+  maxSupply: parseUnits('10000000000', 18),
+  saleAmount: parseUnits('8000000000', 18),
+  raiseAmount: parseUnits(process.env.RAISE_AMOUNT ?? '30', 18),
+  quoteAsset: wbnb,
+  tradeParams,
 })
-const created = await publicClient.simulateContract({ address: core, abi: coreAbi, functionName: 'createToken', args: [createArgs, signature], account: opener.account })
-const token = created.result
-await mined(await opener.writeContract(created.request as never))
 const info = await sdk.readOpenFourToken(publicClient, REGISTRY, token)
 const tradeModule = (await publicClient.readContract({ address: core, abi: sdk.coreAbi, functionName: 'tokens', args: [token] }))[12] as Address
 const tag = (await publicClient.readContract({ address: tradeModule, abi: moduleAbi, functionName: 'descriptor' }))[1]

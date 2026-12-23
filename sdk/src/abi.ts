@@ -113,6 +113,30 @@ export const shoalAbi = [
   },
   {
     "type": "function",
+    "name": "boughtBy",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "wallet",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "buyTickets",
     "inputs": [
       {
@@ -250,6 +274,11 @@ export const shoalAbi = [
         "name": "executeEnd",
         "type": "uint64",
         "internalType": "uint64"
+      },
+      {
+        "name": "maxPerWallet",
+        "type": "uint32",
+        "internalType": "uint32"
       }
     ],
     "outputs": [
@@ -583,6 +612,11 @@ export const shoalAbi = [
             "internalType": "address"
           },
           {
+            "name": "quote",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
             "name": "creator",
             "type": "address",
             "internalType": "address"
@@ -604,6 +638,11 @@ export const shoalAbi = [
           },
           {
             "name": "maxTickets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "maxPerWallet",
             "type": "uint32",
             "internalType": "uint32"
           },
@@ -773,7 +812,7 @@ export const shoalAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "nativeSpent",
+        "name": "spent",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
@@ -840,7 +879,13 @@ export const shoalAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "native",
+        "name": "back",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "gift",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
@@ -948,6 +993,18 @@ export const shoalAbi = [
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
+      },
+      {
+        "name": "quote",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "maxPerWallet",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
       }
     ],
     "anonymous": false
@@ -1045,11 +1102,6 @@ export const shoalAbi = [
   },
   {
     "type": "error",
-    "name": "QuoteNotNative",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "Reentered",
     "inputs": []
   },
@@ -1076,6 +1128,11 @@ export const shoalAbi = [
   {
     "type": "error",
     "name": "TransferFailed",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "WalletLimit",
     "inputs": []
   },
   {

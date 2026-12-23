@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { formatUnits, parseEther, parseUnits, type Address } from 'viem'
+import { formatUnits, parseUnits, type Address } from 'viem'
 import * as actions from '../../../sdk/src/actions'
 import { MAX_TICKETS } from '../../../sdk/src/constants'
 import { estimateBuy, readOpenFourToken, type OpenFourToken } from '../../../sdk/src/openfour'
@@ -41,6 +41,9 @@ export function NewRound() {
   const [tokenText, setTokenText] = useState<string>(network.tokens[0]?.address ?? '')
   const [of, setOf] = useState<OpenFourToken | null>(null)
   const [info, setInfo] = useState<TokenInfo | null>(null)
+  /// What tickets are paid in: the native coin, or the token's quote asset.
+  const [pay, setPay] = useState<{ symbol: string; decimals: number }>({ symbol: network.currency, decimals: 18 })
+  const [perWallet, setPerWallet] = useState('')
   const [checking, setChecking] = useState(false)
   const [sizeText, setSizeText] = useState('0.002')
   const [minTickets, setMinTickets] = useState('3')
@@ -55,15 +58,17 @@ export function NewRound() {
   const token: Address | null = typedToken.address
   const size = useMemo(() => {
     try {
-      const v = parseEther(sizeText.trim() || '0')
+      const v = parseUnits(sizeText.trim() || '0', pay.decimals)
       return v > 0n ? v : null
     } catch {
       return null
     }
-  }, [sizeText])
+  }, [sizeText, pay.decimals])
   const min = /^\d+$/.test(minTickets) ? Number(minTickets) : NaN
   const max = /^\d+$/.test(maxTickets) ? Number(maxTickets) : NaN
   const countsOk = min >= 2 && max >= min && max <= MAX_TICKETS
+  const cap = perWallet.trim() === '' ? 0 : /^\d+$/.test(perWallet.trim()) ? Number(perWallet.trim()) : NaN
+  const capOk = cap === 0 || (cap >= 1 && cap <= MAX_TICKETS)
 
   // What OpenFour says about the token.
   useEffect(() => {
@@ -73,10 +78,12 @@ export function NewRound() {
     let live = true
     setChecking(true)
     Promise.all([readOpenFourToken(publicClient, network.registry, token), readToken(publicClient, token)])
-      .then(([o, i]) => {
+      .then(async ([o, i]) => {
+        const q = o.quote ? await readToken(publicClient, o.quote) : null
         if (!live) return
         setOf(o)
         setInfo(i)
+        setPay(q ? { symbol: q.symbol, decimals: q.decimals } : { symbol: network.currency, decimals: 18 })
       })
       .catch(
         () =>
@@ -85,6 +92,7 @@ export function NewRound() {
             exists: false,
             tradable: false,
             nativeQuoted: false,
+            quote: null,
             paused: false,
             phase: 'Unknown',
             name: '',
@@ -124,7 +132,7 @@ export function NewRound() {
     }
   }, [limitText, suggested, decimals])
 
-  const ready = token !== null && of?.tradable === true && size !== null && countsOk && limit !== null && limit > 0n
+  const ready = token !== null && of?.tradable === true && size !== null && countsOk && capOk && limit !== null && limit > 0n
 
   const create = async () => {
     if (!session || !ready || !token || !size || !limit) return
@@ -134,7 +142,7 @@ export function NewRound() {
       const commitEnd = now + BigInt(commit)
       const { id, hash } = await actions.createRound(
         { publicClient, wallet: session.wallet, shoal: network.shoal },
-        { token, ticketSize: size, minTokensPerTicket: limit, minTickets: min, maxTickets: max, commitEnd, executeEnd: commitEnd + 3600n },
+        { token, ticketSize: size, minTokensPerTicket: limit, minTickets: min, maxTickets: max, commitEnd, executeEnd: commitEnd + 3600n, maxPerWallet: cap },
       )
       toast({ kind: 'good', text: `Round ${id} is open.`, hash })
       window.location.hash = `#/round/${id}`
@@ -168,7 +176,7 @@ export function NewRound() {
           {token && checking && <div className="hint">Asking OpenFour…</div>}
           {token && of && !checking && (
             <div className={`hint ${of.tradable ? 'good' : 'bad'}`} data-testid="token-status">
-              {of.tradable ? `${of.symbol} (${of.name}) is trading on OpenFour, priced in ${network.currency}.` : of.reason}
+              {of.tradable ? `${of.symbol} (${of.name}) is trading on OpenFour, priced in ${pay.symbol}.` : of.reason}
               {of.tradable && of.antiSniper && ' It has an anti-sniper fee in its first blocks.'}
             </div>
           )}
@@ -185,7 +193,7 @@ export function NewRound() {
 
         <div className="grid-form">
           <label className="field">
-            <span>Ticket size, in {network.currency}</span>
+            <span>Ticket size, in {pay.symbol}</span>
             <input type="text" inputMode="decimal" value={sizeText} onChange={(e) => setSizeText(e.target.value)} className={size ? '' : 'bad'} data-testid="size" />
             <div className="hint">Every ticket costs exactly this.</div>
           </label>
@@ -216,6 +224,19 @@ export function NewRound() {
               data-testid="max"
             />
             <div className="hint">Up to {MAX_TICKETS.toLocaleString('en-US')}. This caps the size of the one buy.</div>
+          </label>
+          <label className="field">
+            <span>Most tickets per wallet (optional)</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={perWallet}
+              onChange={(e) => setPerWallet(e.target.value)}
+              placeholder="no limit"
+              className={capOk ? '' : 'bad'}
+              data-testid="per-wallet"
+            />
+            <div className="hint">Stops one wallet from taking most of the round. Someone with many wallets can still take more, at the cost of funding each one.</div>
           </label>
         </div>
 
@@ -281,13 +302,13 @@ export function NewRound() {
             <div>
               <span>Smallest buy</span>
               <b className="num">
-                {size && min >= 2 ? amount(size * BigInt(min)) : '—'} {network.currency}
+                {size && min >= 2 ? amount(size * BigInt(min), pay.decimals) : '—'} {pay.symbol}
               </b>
             </div>
             <div>
               <span>Largest buy</span>
               <b className="num">
-                {size && countsOk ? amount(size * BigInt(max)) : '—'} {network.currency}
+                {size && countsOk ? amount(size * BigInt(max), pay.decimals) : '—'} {pay.symbol}
               </b>
             </div>
           </div>
@@ -296,8 +317,8 @@ export function NewRound() {
         <div className="card stack">
           <h3>Which tokens work</h3>
           <p className="small muted">
-            Tokens created through OpenFour that are still on their bonding curve and priced in {network.currency}. The contract asks OpenFour itself, so a token OpenFour does not
-            know, or one that has moved on to a DEX, is refused.
+            Tokens created through OpenFour that are still on their bonding curve. Tickets are paid in what the token is priced in: {network.currency}, or the token's own quote
+            asset. The contract asks OpenFour itself, so a token OpenFour does not know, or one that has moved on to a DEX, is refused.
           </p>
         </div>
       </div>

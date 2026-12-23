@@ -101,8 +101,8 @@ export const sellAbi = [
   },
 ] as const
 
-/// What selling `amount` of a token on OpenFour would pay right now in native
-/// coin, after fees; null if OpenFour would not take the sale.
+/// What selling `amount` of a token on OpenFour would pay right now, after
+/// fees, in what the token is priced in; null if OpenFour would not take the sale.
 export async function estimateSell(client: PublicClient, registry: Address, token: Address, amount: bigint, trader: Address): Promise<bigint | null> {
   if (amount === 0n) return null
   try {
@@ -120,6 +120,8 @@ export type OpenFourToken = {
   exists: boolean
   tradable: boolean
   nativeQuoted: boolean
+  /// What the token is priced in: null for the native coin.
+  quote: Address | null
   paused: boolean
   phase: (typeof PHASES)[number] | 'Unknown'
   name: string
@@ -142,6 +144,7 @@ export async function readOpenFourToken(client: PublicClient, registry: Address,
       exists,
       tradable: false,
       nativeQuoted: false,
+      quote: null,
       paused: false,
       phase: 'Unknown',
       name: '',
@@ -155,18 +158,12 @@ export async function readOpenFourToken(client: PublicClient, registry: Address,
   const phase = PHASES[phaseNo] ?? 'Unknown'
   const nativeQuoted = t[9].toLowerCase() === wrapped.toLowerCase()
   const paused = t[18]
-  const tradable = nativeQuoted && !paused && phaseNo === 1
-  const reason = !nativeQuoted
-    ? 'This token is not priced in the native coin.'
-    : paused
-      ? 'Trading of this token is paused.'
-      : phaseNo !== 1
-        ? `This token is in the ${phase} phase, not Trading.`
-        : undefined
-  return { exists, tradable, nativeQuoted, paused, phase, name: t[4], symbol: t[5], presetId: t[2], antiSniper: t[19], reason }
+  const tradable = !paused && phaseNo === 1
+  const reason = paused ? 'Trading of this token is paused.' : phaseNo !== 1 ? `This token is in the ${phase} phase, not Trading.` : undefined
+  return { exists, tradable, nativeQuoted, quote: nativeQuoted ? null : t[9], paused, phase, name: t[4], symbol: t[5], presetId: t[2], antiSniper: t[19], reason }
 }
 
-/// How many tokens OpenFour would sell right now for `budget` of native coin,
+/// How many tokens OpenFour would sell right now for `budget` of what the token is priced in,
 /// or null if it would sell none. Asked from OpenFour's own estimator.
 export async function estimateBuy(client: PublicClient, registry: Address, token: Address, budget: bigint, trader: Address): Promise<bigint | null> {
   const tools = await client.readContract({ address: registry, abi: registryAbi, functionName: 'openFourTool' })
@@ -179,6 +176,38 @@ export async function estimateBuy(client: PublicClient, registry: Address, token
       account: trader,
     })
     return result.tokenAmount === 0n ? null : result.tokenAmount
+  } catch {
+    return null
+  }
+}
+
+const sealedAbi = [
+  { type: 'function', name: 'descriptor', stateMutability: 'view', inputs: [], outputs: [{ type: 'bytes8' }, { type: 'string' }, { type: 'string' }] },
+  { type: 'function', name: 'shoal', stateMutability: 'view', inputs: [], outputs: [{ type: 'address' }] },
+  { type: 'function', name: 'opener', stateMutability: 'view', inputs: [], outputs: [{ type: 'address' }] },
+  { type: 'function', name: 'sealedUntil', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint64' }] },
+] as const
+
+export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening'
+
+export type SealedLaunch = { module: Address; opener: Address; sealedUntil: bigint }
+
+/// If the token was launched with the SealedOpening trade module bound to this
+/// Shoal, who may open it and until when it stays sealed; null for any other token.
+export async function readSealedLaunch(client: PublicClient, registry: Address, token: Address, shoal: Address): Promise<SealedLaunch | null> {
+  try {
+    const core = await client.readContract({ address: registry, abi: registryAbi, functionName: 'openFourCore' })
+    const t = await client.readContract({ address: core, abi: coreAbi, functionName: 'tokens', args: [token] })
+    const module = t[12]
+    if (!t[17] || /^0x0+$/.test(module)) return null
+    const [d, bound, opener, sealedUntil] = await Promise.all([
+      client.readContract({ address: module, abi: sealedAbi, functionName: 'descriptor' }),
+      client.readContract({ address: module, abi: sealedAbi, functionName: 'shoal' }),
+      client.readContract({ address: module, abi: sealedAbi, functionName: 'opener' }),
+      client.readContract({ address: module, abi: sealedAbi, functionName: 'sealedUntil' }),
+    ])
+    if (d[1] !== SEALED_OPENING_TAG || bound.toLowerCase() !== shoal.toLowerCase()) return null
+    return { module, opener, sealedUntil }
   } catch {
     return null
   }

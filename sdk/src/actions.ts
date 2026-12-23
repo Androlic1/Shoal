@@ -1,4 +1,4 @@
-import type { Address, Hash, PublicClient, WalletClient } from 'viem'
+import { erc20Abi, type Address, type Hash, type PublicClient, type WalletClient } from 'viem'
 import { shoalAbi } from './abi.js'
 import type { Proof } from './proof.js'
 
@@ -27,11 +27,13 @@ export type NewRound = {
   maxTickets: number
   commitEnd: bigint
   executeEnd: bigint
+  /// The most tickets one wallet may buy; none if left out.
+  maxPerWallet?: number
 }
 
 /// Opens a round and returns its id.
 export async function createRound(ctx: Ctx, r: NewRound): Promise<{ hash: Hash; id: bigint }> {
-  const args = [r.token, r.ticketSize, r.minTokensPerTicket, r.minTickets, r.maxTickets, r.commitEnd, r.executeEnd] as const
+  const args = [r.token, r.ticketSize, r.minTokensPerTicket, r.minTickets, r.maxTickets, r.commitEnd, r.executeEnd, r.maxPerWallet ?? 0] as const
   const { request, result } = await ctx.publicClient.simulateContract({
     address: ctx.shoal,
     abi: shoalAbi,
@@ -50,13 +52,25 @@ export async function createRound(ctx: Ctx, r: NewRound): Promise<{ hash: Hash; 
   return { hash, id: result }
 }
 
-export async function buyTickets(ctx: Ctx, id: bigint, commitments: readonly bigint[], ticketSize: bigint): Promise<Hash> {
+/// Buys one ticket per commitment. For a round paid in a quote asset, pass
+/// that asset as `quote`: the wallet first allows Shoal to take exactly the
+/// price of these tickets, if it has not already.
+export async function buyTickets(ctx: Ctx, id: bigint, commitments: readonly bigint[], ticketSize: bigint, quote: Address | null = null): Promise<Hash> {
+  const cost = ticketSize * BigInt(commitments.length)
+  if (quote) {
+    const owner = account(ctx).address
+    const allowed = await ctx.publicClient.readContract({ address: quote, abi: erc20Abi, functionName: 'allowance', args: [owner, ctx.shoal] })
+    if (allowed < cost) {
+      const { request } = await ctx.publicClient.simulateContract({ address: quote, abi: erc20Abi, functionName: 'approve', args: [ctx.shoal, cost], account: account(ctx) })
+      await send(ctx, request)
+    }
+  }
   const { request } = await ctx.publicClient.simulateContract({
     address: ctx.shoal,
     abi: shoalAbi,
     functionName: 'buyTickets',
     args: [id, commitments],
-    value: ticketSize * BigInt(commitments.length),
+    value: quote ? 0n : cost,
     account: account(ctx),
   })
   return send(ctx, request)

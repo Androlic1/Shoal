@@ -1,4 +1,4 @@
-import { erc20Abi, type Address, type PublicClient } from 'viem'
+import { erc20Abi, zeroAddress, type Address, type PublicClient } from 'viem'
 import { shoalAbi } from './abi.js'
 import { STATES, type StateName } from './constants.js'
 
@@ -7,6 +7,10 @@ export type Round = {
   token: Address
   core: Address
   creator: Address
+  /// What tickets are paid in: null for the native coin, else the token's quote asset.
+  quote: Address | null
+  /// The most tickets one wallet may buy; zero for no limit.
+  maxPerWallet: number
   commitEnd: bigint
   executeEnd: bigint
   minTickets: number
@@ -37,6 +41,8 @@ export async function readRound(client: PublicClient, shoal: Address, id: bigint
     token: r.token,
     core: r.core,
     creator: r.creator,
+    quote: r.quote === zeroAddress ? null : r.quote,
+    maxPerWallet: r.maxPerWallet,
     commitEnd: r.commitEnd,
     executeEnd: r.executeEnd,
     minTickets: r.minTickets,

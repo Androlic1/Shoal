@@ -67,6 +67,7 @@ async function gasCost(ctx: Pick<RelayContext, 'publicClient' | 'coverGas' | 'ga
   return SPEND_GAS * (ctx.gasPrice ?? (await ctx.publicClient.getGasPrice()))
 }
 
+const OTHER_ASSET = 'This round is paid in another asset, which this relayer cannot weigh against its costs in the native coin. Send the transaction from a wallet instead.'
 const TOO_SMALL = 'The tickets of this round are too small for this relayer to cover its costs. Send the transaction from a wallet instead.'
 /// A gift smaller than this pays for nothing and is left out.
 const SMALLEST_GIFT = 10n ** 12n
@@ -102,6 +103,11 @@ export async function quoteSpend(
   wantGift: boolean,
 ): Promise<RelayQuote> {
   const gas = await gasCost(ctx)
+  // A sale on OpenFour pays in the round's own asset. For another asset than
+  // the native coin that says nothing about gas or a gift, so such a round is
+  // served only by a relayer that does not charge for gas, and without a gift.
+  if (round.quote && gas > 0n) throw new RelayRefused(OTHER_ASSET)
+  if (round.quote) return { fee: relayFee(ctx.feeBps, action === 'claim' ? round.tokensPerTicket : round.ticketSize), gift: 0n }
   if (action === 'refund') {
     const fee = relayFee(ctx.feeBps, round.ticketSize) + gas
     if (fee > (round.ticketSize * MAX_FEE_BPS) / 10_000n) throw new RelayRefused(TOO_SMALL)
@@ -170,6 +176,7 @@ export async function relay(ctx: RelayContext, req: RelayRequest): Promise<Hash>
   const gas = await gasCost(ctx)
   const costs = (((gift * BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))) / 10_000n + gas) * (10_000n - DRIFT_BPS)) / 10_000n
   if (costs > 0n) {
+    if (round.quote) throw new RelayRefused(OTHER_ASSET)
     if (req.action === 'refund') {
       if (fee - base < costs) throw new RelayRefused('The fee does not cover the cost of sending this.')
     } else {
