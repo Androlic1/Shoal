@@ -6,7 +6,7 @@ Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Chain P
 
 [![checks](https://github.com/Androlic1/shoal/actions/workflows/check.yml/badge.svg)](https://github.com/Androlic1/shoal/actions/workflows/check.yml)
 
-- Live site: _added at deployment_
+- Live site: https://androlic1.github.io/Shoal/ (BNB Chain testnet; no wallet needed, press **Live demo**)
 - Demo video: _added at submission_
 - Contract: [`0x3df0037379314d2722f25da77d269f43872d44f2`](https://testnet.bscscan.com/address/0x3df0037379314d2722f25da77d269f43872d44f2) on BNB Chain testnet, see [On BNB Chain testnet](#on-bnb-chain-testnet)
 
