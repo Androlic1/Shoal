@@ -89,6 +89,9 @@ contract Shoal {
     // ------------------------------------------------------------------ state
 
     uint256 public roundCount;
+    /// The round whose buy is being made right now, zero at any other time.
+    /// A trade module on OpenFour reads it to tell which round is buying.
+    uint256 public buying;
     mapping(uint256 => Round) private _rounds;
     mapping(uint256 => LeanIMTData) private _trees;
     /// round => its tickets in order, so that anyone can rebuild the tree from
@@ -260,7 +263,9 @@ contract Shoal {
 
         uint256 tokensBefore = _balanceOf(r.token);
         uint256 nativeBefore = address(this).balance;
+        buying = id;
         IOpenFourCore(r.core).buyByBudget{value: pot}(r.token, pot, minOut, 0, "");
+        buying = 0;
         uint256 bought = _balanceOf(r.token) - tokensBefore;
         // What the contract holds now, against what it held less the pot, is
         // what OpenFour sent back unspent.
@@ -350,6 +355,12 @@ contract Shoal {
 
     function stateOf(uint256 id) external view returns (State) {
         return _state(_rounds[id]);
+    }
+
+    /// The token of a round and who opened it; read by the SealedOpening module.
+    function openerOf(uint256 id) external view returns (address token, address creator) {
+        Round storage r = _rounds[id];
+        return (r.token, r.creator);
     }
 
     function roundOf(uint256 id) external view returns (Round memory) {

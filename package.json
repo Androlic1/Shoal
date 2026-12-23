@@ -18,7 +18,8 @@
     "dev": "cd web && vite",
     "build": "cd web && vite build",
     "relayer": "tsx relayer/server.ts",
-    "check": "scripts/check.sh"
+    "check": "scripts/check.sh",
+    "launch": "tsx scripts/sealed-launch.ts"
   },
   "license": "MIT",
   "dependencies": {
