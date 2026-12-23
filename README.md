@@ -34,12 +34,16 @@ Before the buy, a pending order tells everyone that a wallet is about to buy and
 
 ### Measured on BNB Chain
 
-We counted it on Four.meme's own launch contract over 24 hours (22 to 23 December 2026, 3,109 launches; `scripts/measure.ts`, summary in [`docs/measure-2026-12-23.json`](docs/measure-2026-12-23.json)).
+We counted it on Four.meme's own launch contract over 72 hours (20 to 23 December 2026, 8,822 launches and 28,690 buys; `scripts/measure.ts`, summary in [`docs/measure-72h.json`](docs/measure-72h.json)).
 
-- In 66% of launches the creator buys in the very transaction that creates the token. Nobody else can be earlier than that.
-- Most launches never draw another buyer. Of the 208 that did within their first hour, 26% had a buyer who was not the creator in the creation block itself, 55% within ten blocks (about 4.5 seconds) and 86% within a minute. The median wait for the first outside buy was 2.3 seconds.
+- **The creator is first, and in the open.** In 66.5% of launches the creator buys in the very transaction that creates the token.
+- **Most launches draw nobody else.** Only 709 of the 8,822 (8%) had a buyer other than the creator in their first hour. Where there was one, 17% of the time it came in the creation block itself, 41% within ten blocks (about 4.5 seconds) and 76% within a minute; the median wait was about 9 seconds.
+- **The early buyers are the same wallets again and again.** 417 addresses made all 1,280 buys that landed within ten blocks of a launch. 59 of them were early in five or more launches, and between them they were in 70% of the launches that had an early buyer; three addresses alone were in 40%. Nine of the ten busiest are plain wallets, not contracts.
+- **The record names the buyer.** In a sample of 300 early buys, the address credited with the tokens was the wallet that sent the transaction in 84%.
 
-So where a launch is wanted at all, its first buys are a race decided in seconds, and every one of those buys is a wallet on public record. One day on one contract is a small sample; buyers are counted by address, so one person with several wallets counts several times, and launches through other contracts are not in it.
+So the first seconds of a wanted launch belong to a small set of wallets that anyone can list from the chain, and every buyer who follows is listed the same way. That is the record Shoal takes the holder out of.
+
+What this does not show: it is one 72-hour window on one contract; buyers are counted by address, so one person with several wallets counts several times and "other than the creator" may still be the creator's second wallet; most launches get no follow-on buying at all; and a first 24-hour count looked faster (a median of 2.3 seconds) than the three days did, so the speed varies from day to day. Launches through other contracts are not in it.
 
 The people this is for: someone who wants to buy into a launch without announcing a position; a group that wants to buy together without racing each other; a community that wants to let holders in without asking them which wallet is theirs.
 

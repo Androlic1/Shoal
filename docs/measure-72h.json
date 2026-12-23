@@ -1,0 +1,415 @@
+{
+  "rpc": "https://bsc.api.pocket.network",
+  "contract": "0x5c952063c7fc8610FFDB798152D69F0B9550762b",
+  "events": {
+    "TokenCreate(address,address,uint256,string,string,uint256,uint256,uint256)": "0x396d5e902b675b032348d3d2e9517ee8f0c4a926603fbc075d3d282ff00cad20",
+    "TokenPurchase(address,address,uint256,uint256,uint256,uint256,uint256,uint256)": "0x7db52723a3b2cdd6164364b3b766e65e540d7be48ffa89582956d8eaebe62942"
+  },
+  "window": {
+    "hoursRequested": 72,
+    "startBlock": 140491250,
+    "endBlock": 141067000,
+    "blocks": 575751,
+    "startTimestamp": 1797788729,
+    "endTimestamp": 1798047929,
+    "startUtc": "2026-12-20T17:45:29.000Z",
+    "endUtc": "2026-12-23T17:45:29.000Z",
+    "seconds": 259200,
+    "avgBlockTimeSeconds": 0.4502,
+    "tenBlocksInSeconds": 4.5
+  },
+  "raw": {
+    "tokenCreateEvents": 8822,
+    "tokenPurchaseEvents": 28690,
+    "undecodableLogs": 0,
+    "launchesDroppedCreatedInLast10Blocks": 0
+  },
+  "launchesCounted": 8822,
+  "pct": {
+    "buyInCreationTx": 66.5,
+    "creatorBuyInCreationTx": 66.5,
+    "nonCreatorBuyInCreationTx": 0,
+    "anyBuyInCreationBlock": 66.71,
+    "nonCreatorBuyInCreationBlock": 1.41,
+    "nonCreatorBuyInCreationBlockSeparateTx": 1.41,
+    "nonCreatorBuyWithin3Blocks": 2.61,
+    "nonCreatorBuyWithin10Blocks": 3.32,
+    "anyBuyWithin10Blocks": 66.91,
+    "nonCreatorBuyWithin60Seconds": 6.12,
+    "nonCreatorBuyWithin300Seconds": 7.64,
+    "nonCreatorBuyInFirstHourOrToWindowEnd": 8.04
+  },
+  "counts": {
+    "buyInCreationTx": 5867,
+    "creatorBuyInCreationTx": 5867,
+    "nonCreatorBuyInCreationTx": 0,
+    "anyBuyInCreationBlock": 5885,
+    "nonCreatorBuyInCreationBlock": 124,
+    "nonCreatorBuyInCreationBlockSeparateTx": 124,
+    "nonCreatorBuyWithin3Blocks": 230,
+    "nonCreatorBuyWithin10Blocks": 293,
+    "anyBuyWithin10Blocks": 5903,
+    "nonCreatorBuyWithin60Seconds": 540,
+    "nonCreatorBuyWithin300Seconds": 674,
+    "nonCreatorBuyInFirstHourOrToWindowEnd": 709
+  },
+  "distinctBuyersFirst10Blocks": {
+    "median": 1,
+    "p90": 1,
+    "max": 32,
+    "medianExcludingCreator": 0,
+    "p90ExcludingCreator": 0
+  },
+  "firstHourCostShare": {
+    "launchesUsed": 5946,
+    "note": "launches created >= 1 hour before window end with non-zero first-hour purchase cost",
+    "medianShareInCreationBlock": 1,
+    "medianShareInFirst10Blocks": 1,
+    "p25ShareInFirst10Blocks": 1,
+    "p75ShareInFirst10Blocks": 1,
+    "launchesWithAllFirstHourCostInFirst10Blocks": 5305
+  },
+  "launchesWithOutsideBuyer": {
+    "note": "subset: launches with at least one non-creator buy in their first hour (or before window end)",
+    "launches": 709,
+    "pctOfAllLaunches": 8.04,
+    "pctBuyInCreationTx": 80.54,
+    "pctNonCreatorBuyInCreationBlock": 17.49,
+    "pctNonCreatorBuyWithin3Blocks": 32.44,
+    "pctNonCreatorBuyWithin10Blocks": 41.33,
+    "pctNonCreatorBuyWithin60Seconds": 76.16,
+    "pctNonCreatorBuyWithin300Seconds": 95.06,
+    "blocksToFirstNonCreatorBuy": {
+      "median": 20,
+      "p25": 1,
+      "p75": 121,
+      "p90": 355.8
+    },
+    "secondsToFirstNonCreatorBuyMedian": 9,
+    "distinctBuyersFirst10Blocks": {
+      "median": 1,
+      "p90": 5
+    },
+    "firstHourCostShare": {
+      "launchesUsed": 708,
+      "medianShareInCreationBlock": 0.1136,
+      "medianShareInFirst10Blocks": 0.1622
+    }
+  },
+  "earlyOutsideBuyers": {
+    "note": "early = block <= creation block + 10; outside = account != creator; ranking is by number of early outside buys",
+    "earlyOutsideBuys": 1280,
+    "launchesWithEarlyOutsideBuy": 293,
+    "distinctAddresses": 417,
+    "pctOfEarlyOutsideBuysByTop": {
+      "top1": 7.03,
+      "top5": 17.58,
+      "top10": 21.64,
+      "top20": 29.45
+    },
+    "addressesActiveInAtLeast": {
+      "launches2": {
+        "addresses": 198,
+        "launchesTouched": 260,
+        "pctOfLaunchesWithEarlyOutsideBuy": 88.74
+      },
+      "launches5": {
+        "addresses": 59,
+        "launchesTouched": 205,
+        "pctOfLaunchesWithEarlyOutsideBuy": 69.97
+      },
+      "launches20": {
+        "addresses": 3,
+        "launchesTouched": 117,
+        "pctOfLaunchesWithEarlyOutsideBuy": 39.93
+      }
+    },
+    "top10": [
+      {
+        "address": "0xa6a3de9ba0c98d3a9f9e17c1d485d3f39763b587",
+        "earlyOutsideBuys": 90,
+        "launches": 84,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0x87f963c545f3b165e72bbc61a7652499fd795ce0",
+        "earlyOutsideBuys": 64,
+        "launches": 64,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0x68725366ca9c5ad1b0cea6f39505244e143a7aab",
+        "earlyOutsideBuys": 38,
+        "launches": 38,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0x50bdaa9681670696cd432771fb169186c4843966",
+        "earlyOutsideBuys": 17,
+        "launches": 17,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0x31aa9796da130f5c842b9f3c3cb610e0c50f5070",
+        "earlyOutsideBuys": 16,
+        "launches": 16,
+        "codeBytes": 19914,
+        "kind": "contract"
+      },
+      {
+        "address": "0x8329f58d909238623c9007489de4673e5d608ee3",
+        "earlyOutsideBuys": 11,
+        "launches": 11,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0xf4c3b31feb284c863bab2dd0ccf8813b72271480",
+        "earlyOutsideBuys": 11,
+        "launches": 11,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0x0a868eabe3f8ed7830ff1562c95bed98862cf80b",
+        "earlyOutsideBuys": 10,
+        "launches": 10,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0x1434bdd9bbdb0d88be47ff399fd2a2e1a4a9e57c",
+        "earlyOutsideBuys": 10,
+        "launches": 10,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      },
+      {
+        "address": "0x164ce8dad0ad2d444a24e18bc87132485dab885c",
+        "earlyOutsideBuys": 10,
+        "launches": 10,
+        "codeBytes": 0,
+        "kind": "wallet (no code)"
+      }
+    ]
+  },
+  "followOn": {
+    "note": "launches with a non-creator buy in their first hour; \"further\" = distinct accounts other than the creator and the first outside buyer, buying after the first outside buy",
+    "launchesUsed": 709,
+    "furtherBuyersWithin60Seconds": {
+      "median": 0,
+      "p75": 3,
+      "p90": 12,
+      "max": 290
+    },
+    "pctWithAtLeast1FurtherBuyerWithin10Blocks": 32.02,
+    "pctWithAtLeast3FurtherBuyersWithin10Blocks": 14.53,
+    "pctWithAtLeast1FurtherBuyerWithin60Seconds": 39.77,
+    "pctWithAtLeast3FurtherBuyersWithin60Seconds": 27.08
+  },
+  "buyerIdentity": {
+    "note": "seeded random samples; account = TokenPurchase.account; sender = from of the transaction that emitted the event",
+    "outsideBuysInFirst60Seconds": {
+      "population": 6549,
+      "sampled": 300,
+      "accountEqualsTxSender": 253,
+      "pctAccountEqualsTxSender": 84.33,
+      "txSentDirectlyToTokenManager2": 123,
+      "pctTxSentDirectlyToTokenManager2": 41,
+      "accountEqualsSenderAndDirect": 85,
+      "mostUsedOtherTxTargets": [
+        {
+          "to": "0x1de460f363af910f51726def188f9004276bf4bc",
+          "purchases": 132
+        },
+        {
+          "to": "0x5994814f2c4040b863a0125a45de152a8c2a4dec",
+          "purchases": 11
+        },
+        {
+          "to": "0x01a21c857a3219991fba2b1a2824b1b758966b54",
+          "purchases": 9
+        },
+        {
+          "to": "0x3508dca95a64c9378cb07ef6f40553a50905372a",
+          "purchases": 5
+        },
+        {
+          "to": "0x9689992f5b5c09447f15906d8d11214944488341",
+          "purchases": 2
+        }
+      ],
+      "examples": [
+        {
+          "tx": "0xf098813785d8758ed3134f880e1b9d7d89cf0a643679a641def8478ceecdad05",
+          "account": "0xc33a6131b1b3a8d9450e4575736f89635a4745b3",
+          "token": "0xf7c89783f9efa7645fee1ae420f84732598d4444",
+          "txFrom": "0xc33a6131b1b3a8d9450e4575736f89635a4745b3",
+          "txTo": "0x1de460f363af910f51726def188f9004276bf4bc"
+        },
+        {
+          "tx": "0x427ee0522a1578e7fd29324b70b30b8262866ee2bab00e90a947d6a26f804db3",
+          "account": "0xc35440dd6bd25ec628c1fe0b327bf28ca65e8ea6",
+          "token": "0xb6c942910c79153fa86a4094d8ca789dde5cffff",
+          "txFrom": "0xc35440dd6bd25ec628c1fe0b327bf28ca65e8ea6",
+          "txTo": "0x1de460f363af910f51726def188f9004276bf4bc"
+        },
+        {
+          "tx": "0x6418f28a3ee4667d36f62458f0f2aa6025f6dd8cff9f0098f0e515b0dbf3e71b",
+          "account": "0xf4aaaec74056004ad77eece4ad7e0f75d04f29a4",
+          "token": "0x8411fde482bef0966a390ed755237af2e3bbffff",
+          "txFrom": "0xf4aaaec74056004ad77eece4ad7e0f75d04f29a4",
+          "txTo": "0x1de460f363af910f51726def188f9004276bf4bc"
+        },
+        {
+          "tx": "0x76b7a0417ba2ddba46e5a2d097693877270e3e540e3c76b601b15efcaa7d6301",
+          "account": "0xc977aab1d8640b2d86874c77737efbb691b843e1",
+          "token": "0x3ab624341495ce8b9a9204c332d9d8265728ffff",
+          "txFrom": "0xc977aab1d8640b2d86874c77737efbb691b843e1",
+          "txTo": "0x5c952063c7fc8610ffdb798152d69f0b9550762b"
+        },
+        {
+          "tx": "0x7403e2a862c0e6b6308c3de45ac781c4255623ade1a291bf9e0e92f4e6c0dc61",
+          "account": "0xf6f11e4f59c5d55bfe8cd1be545b3c6b8a20c71b",
+          "token": "0x5c2c6bead077aa13dcec17bf97a7bf4e0f0affff",
+          "txFrom": "0x6f999963e5c699069c292c0b8078e13749c9facf",
+          "txTo": "0xf6f11e4f59c5d55bfe8cd1be545b3c6b8a20c71b"
+        }
+      ]
+    },
+    "creatorBuysInCreationTx": {
+      "population": 5867,
+      "sampled": 100,
+      "accountEqualsTxSender": 100,
+      "pctAccountEqualsTxSender": 100,
+      "txSentDirectlyToTokenManager2": 100,
+      "pctTxSentDirectlyToTokenManager2": 100,
+      "accountEqualsSenderAndDirect": 100,
+      "mostUsedOtherTxTargets": [],
+      "examples": [
+        {
+          "tx": "0x98038c0e7a052dda56b605024ce59beadcfe30358828d63852a16046f3e55075",
+          "account": "0x4d8c8311556cf509c428eef328654a4557ff8506",
+          "token": "0x75536fdfdae950129809b0dd35cfee995cdd4444",
+          "txFrom": "0x4d8c8311556cf509c428eef328654a4557ff8506",
+          "txTo": "0x5c952063c7fc8610ffdb798152d69f0b9550762b"
+        },
+        {
+          "tx": "0x32b6a3732d6e7f2d573546a1ec16fefb4c2a467eb0155d54b07dc7e105a8217a",
+          "account": "0x8b595080f65521e38540947ea92661bfd30ad28b",
+          "token": "0x695be3e925c54cf3e6e38bc0022bdd2a0ca6ffff",
+          "txFrom": "0x8b595080f65521e38540947ea92661bfd30ad28b",
+          "txTo": "0x5c952063c7fc8610ffdb798152d69f0b9550762b"
+        },
+        {
+          "tx": "0xfd7a185389ecf6c5efecc7065a787cf9820a55ff34fb07d80b80e564a2115ef2",
+          "account": "0xd506ba162b7bfa9e0f48d89893ec1cd5721be707",
+          "token": "0xdfb314c6300d25c2d0be4be4ed0717349d38ffff",
+          "txFrom": "0xd506ba162b7bfa9e0f48d89893ec1cd5721be707",
+          "txTo": "0x5c952063c7fc8610ffdb798152d69f0b9550762b"
+        },
+        {
+          "tx": "0x65a10394c56f1510c881fde7604e6cbabcade2e11930b00e27e7ae4cb1f6dc2e",
+          "account": "0x5aa12fb70fc0b79090e1183827e7aec6e95c5bc4",
+          "token": "0xbd95240da53bbd8aad5cdd18805a79fe1904ffff",
+          "txFrom": "0x5aa12fb70fc0b79090e1183827e7aec6e95c5bc4",
+          "txTo": "0x5c952063c7fc8610ffdb798152d69f0b9550762b"
+        },
+        {
+          "tx": "0xd690e07479929463ce0499149cab0481ecba50e79a5bf8bd0c2a35d31053b553",
+          "account": "0xdfb3db52b6d318d7521e7edfc8d2926d43e78dc3",
+          "token": "0x37bb9b4df7c7bb387c4e983b651bcfb615d2ffff",
+          "txFrom": "0xdfb3db52b6d318d7521e7edfc8d2926d43e78dc3",
+          "txTo": "0x5c952063c7fc8610ffdb798152d69f0b9550762b"
+        }
+      ]
+    }
+  },
+  "sample": [
+    {
+      "token": "0x5e031ae40ab62ff376a5f8c1e51a03f3d7d9ffff",
+      "creator": "0xc7424222bf828e4bcb2deb73393fa7f01bd04c8c",
+      "createBlock": 140580690,
+      "createTx": "0xbc072fdf131a96a0a38ea485fcaa78bc92ded07ea1a95fa88955861f06b8a5cd",
+      "buyInCreateTx": true,
+      "creatorBuyInCreateTx": true,
+      "nonCreatorBuyInCreateTx": false,
+      "nonCreatorBuyInCreateBlock": false,
+      "nonCreatorBuyInCreateBlockOtherTx": false,
+      "anyBuyInCreateBlock": true,
+      "nonCreatorBuyWithin3": false,
+      "nonCreatorBuyWithin10": false,
+      "anyBuyWithin10": true,
+      "nonCreatorBuyWithin60s": false,
+      "nonCreatorBuyWithin300s": false,
+      "nonCreatorBuyInFirstHour": false,
+      "blocksToFirstNonCreatorBuy": null,
+      "buyersWithin10": 1,
+      "nonCreatorBuyersWithin10": 0,
+      "buysWithin10": 1,
+      "buysInFirstHour": 1,
+      "fullHourObserved": true,
+      "firstHourCost": "1835533980577",
+      "shareCreateBlock": 1,
+      "shareWithin10": 1
+    },
+    {
+      "token": "0x5f10010ff3988f5b016dcb4a0cacc7c5ebebffff",
+      "creator": "0x5aa12fb70fc0b79090e1183827e7aec6e95c5bc4",
+      "createBlock": 140871665,
+      "createTx": "0xbfd0d422e197d99bafe1e7f93ce63c715eeae946491d51b036a8a180cc0bae09",
+      "buyInCreateTx": true,
+      "creatorBuyInCreateTx": true,
+      "nonCreatorBuyInCreateTx": false,
+      "nonCreatorBuyInCreateBlock": false,
+      "nonCreatorBuyInCreateBlockOtherTx": false,
+      "anyBuyInCreateBlock": true,
+      "nonCreatorBuyWithin3": false,
+      "nonCreatorBuyWithin10": false,
+      "anyBuyWithin10": true,
+      "nonCreatorBuyWithin60s": false,
+      "nonCreatorBuyWithin300s": false,
+      "nonCreatorBuyInFirstHour": false,
+      "blocksToFirstNonCreatorBuy": null,
+      "buyersWithin10": 1,
+      "nonCreatorBuyersWithin10": 0,
+      "buysWithin10": 1,
+      "buysInFirstHour": 1,
+      "fullHourObserved": true,
+      "firstHourCost": "1603603603599",
+      "shareCreateBlock": 1,
+      "shareWithin10": 1
+    },
+    {
+      "token": "0x317da7a71a7e070212cadac2ea3bbd8e62a1ffff",
+      "creator": "0x5b0effc40aad31fd6c70323e0ebc7d1a8ce4a63c",
+      "createBlock": 141026500,
+      "createTx": "0xe3c09f377b2e1b92ae73a78ed59e8ef0ed67bf59b4aff8eaaaa911b3140a82df",
+      "buyInCreateTx": true,
+      "creatorBuyInCreateTx": true,
+      "nonCreatorBuyInCreateTx": false,
+      "nonCreatorBuyInCreateBlock": false,
+      "nonCreatorBuyInCreateBlockOtherTx": false,
+      "anyBuyInCreateBlock": true,
+      "nonCreatorBuyWithin3": false,
+      "nonCreatorBuyWithin10": false,
+      "anyBuyWithin10": true,
+      "nonCreatorBuyWithin60s": false,
+      "nonCreatorBuyWithin300s": false,
+      "nonCreatorBuyInFirstHour": false,
+      "blocksToFirstNonCreatorBuy": null,
+      "buyersWithin10": 1,
+      "nonCreatorBuyersWithin10": 0,
+      "buysWithin10": 1,
+      "buysInFirstHour": 1,
+      "fullHourObserved": true,
+      "firstHourCost": "1856601941745",
+      "shareCreateBlock": 1,
+      "shareWithin10": 1
+    }
+  ]
+}

@@ -35,6 +35,20 @@
  *   also printed for the subset that drew at least one non-creator buy in its
  *   first hour (or before the window ended).
  *
+ *   Who the early buyers are ("early" = within 10 blocks of creation, "outside"
+ *   = account is not the creator):
+ *     - concentration: how many distinct addresses made early outside buys, what
+ *       share of those buys the busiest 1 / 5 / 10 / 20 addresses made, how many
+ *       addresses did so in 2+ / 5+ / 20+ different launches, and whether each of
+ *       the ten busiest addresses has contract code (eth_getCode at latest block);
+ *     - follow-on: how many further distinct addresses (neither the creator nor
+ *       the first outside buyer) bought in the 60 s / 10 blocks after a launch's
+ *       first outside buy;
+ *     - identifiability: for a seeded random sample of outside purchases made in
+ *       the first 60 s of launches, whether `account` equals the sender of the
+ *       transaction (eth_getTransactionByHash) and whether the transaction was
+ *       sent straight to TokenManager2 or through another contract.
+ *
  * What it does not see
  *   Launches or buys through other contracts (TokenManager V1, OpenFour, other
  *   launchpads); who is really behind an address; anything outside the window.
@@ -49,12 +63,15 @@
  *     MAX_RPS    request rate cap           (default 0.95, i.e. under 60 requests a minute)
  *     OUT        file to write the JSON summary to (optional)
  *     ROWS       file to write the per-launch rows to (optional)
+ *     BUYER_SAMPLE  purchases to fetch transactions for in the identifiability check (default 300)
+ *     SEED       seed for all random sampling (default: END_BLOCK, so a fixed window gives a fixed sample)
+ *     LOGS_CACHE file to keep the raw logs of a window in, so a rerun of the same window skips the log download (optional)
  *     SAMPLE     number of random launches to print in detail for hand checks (default 3)
  *   The endpoint must serve eth_getLogs for the whole window. Many free endpoints
  *   only serve logs for the last hour or so (bsc-rpc.publicnode.com: roughly the
  *   last 8,000 blocks) or cap ranges below 500 blocks; lower HOURS or CHUNK for those.
  */
-import { writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createPublicClient, http, parseAbi, decodeEventLog, keccak256, toBytes, type Hex } from 'viem'
 import { bsc } from 'viem/chains'
 
@@ -62,6 +79,7 @@ const RPC = process.env.RPC ?? 'https://bsc.api.pocket.network'
 const HOURS = Number(process.env.HOURS ?? 24)
 const CHUNK = Number(process.env.CHUNK ?? 500)
 const SAMPLE = Number(process.env.SAMPLE ?? 3)
+const BUYER_SAMPLE = Number(process.env.BUYER_SAMPLE ?? 300)
 const CONCURRENCY = 4
 const TS_GRID = 2000
 const MAX_RPS = Number(process.env.MAX_RPS ?? 0.95)
@@ -172,6 +190,27 @@ function quantile(sorted: number[], q: number): number | null {
 const pct = (n: number, d: number) => (d === 0 ? null : Math.round((n / d) * 10000) / 100)
 const round = (x: number | null, p = 4) => (x === null ? null : Math.round(x * 10 ** p) / 10 ** p)
 
+// Small seeded generator (mulberry32) so samples can be reproduced.
+function seeded(seed: number) {
+  let a = seed | 0
+  return () => {
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+function pick<T>(xs: T[], k: number, rand: () => number): T[] {
+  const a = [...xs]
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1))
+    const t = a[i]!
+    a[i] = a[j]!
+    a[j] = t
+  }
+  return a.slice(0, k)
+}
+
 async function main() {
   // ---- window ----
   const latest = Number(await retry(() => client.getBlockNumber()))
@@ -206,13 +245,25 @@ async function main() {
   // ---- logs ----
   const ranges: [number, number][] = []
   for (let b = start; b <= end; b += CHUNK) ranges.push([b, Math.min(end, b + CHUNK - 1)])
-  let done = 0
-  const chunks = await pool(ranges, CONCURRENCY, async ([a, b]) => {
-    const r = await getLogs(a, b)
-    if (++done % 20 === 0) console.error(`  logs ${done}/${ranges.length}`)
-    return r
-  })
-  const logs = chunks.flat()
+  const cacheFile = process.env.LOGS_CACHE
+  let logs: RawLog[] | null = null
+  if (cacheFile && existsSync(cacheFile)) {
+    const c = JSON.parse(readFileSync(cacheFile, 'utf8'))
+    if (c.contract === MANAGER && c.start === start && c.end === end) {
+      logs = (c.logs as any[]).map((l) => ({ ...l, blockNumber: BigInt(l.blockNumber) }))
+      console.error(`  logs: ${logs.length} read from cache`)
+    }
+  }
+  if (!logs) {
+    let done = 0
+    const chunks = await pool(ranges, CONCURRENCY, async ([a, b]) => {
+      const r = await getLogs(a, b)
+      if (++done % 20 === 0) console.error(`  logs ${done}/${ranges.length}`)
+      return r
+    })
+    logs = chunks.flat()
+    if (cacheFile) writeFileSync(cacheFile, JSON.stringify({ contract: MANAGER, start, end, logs: logs.map((l) => ({ ...l, blockNumber: Number(l.blockNumber) })) }))
+  }
 
   type Launch = { token: string; creator: string; block: number; tx: Hex; logIndex: number }
   type Buy = { account: string; cost: bigint; block: number; tx: Hex; logIndex: number }
@@ -329,6 +380,127 @@ async function main() {
     },
   }
 
+  // ---- who the early buyers are ----
+  const rand = seeded(Number(process.env.SEED ?? end))
+  const after = (b: Buy, block: number, logIndex: number) => b.block > block || (b.block === block && b.logIndex > logIndex)
+  const buysAfterCreate = (l: Launch) => (buys.get(l.token) ?? []).filter((b) => after(b, l.block, l.logIndex))
+
+  // (a) concentration of early outside buying
+  const byAddr = new Map<string, { buys: number; launches: Set<string> }>()
+  const launchesWithEarly = new Set<string>()
+  let earlyOutsideBuys = 0
+  // (b) follow-on buying after the first outside buy
+  const further60: number[] = []
+  const further10: number[] = []
+  // (c) population for the identifiability sample
+  const first60Outside: { tx: Hex; account: string; token: string }[] = []
+  const creatorBuysInCreateTx: { tx: Hex; account: string; token: string }[] = []
+  for (const l of cohort) {
+    const bs = buysAfterCreate(l)
+    const t0 = tsOf(l.block)
+    for (const b of bs) {
+      if (b.account === l.creator) {
+        if (b.tx === l.tx) creatorBuysInCreateTx.push({ tx: b.tx, account: b.account, token: l.token })
+        continue
+      }
+      if (tsOf(b.block) < t0 + 60) first60Outside.push({ tx: b.tx, account: b.account, token: l.token })
+      if (b.block > l.block + 10) continue
+      earlyOutsideBuys++
+      launchesWithEarly.add(l.token)
+      const e = byAddr.get(b.account) ?? { buys: 0, launches: new Set<string>() }
+      e.buys++
+      e.launches.add(l.token)
+      byAddr.set(b.account, e)
+    }
+    const f = bs.find((b) => b.account !== l.creator)
+    // same subset as launchesWithOutsideBuyer, and only where the 60 s after the first outside buy lie inside the window
+    if (f && tsOf(f.block) < t0 + 3600 && tsOf(f.block) + 60 <= endTs) {
+      const later = bs.filter((b) => after(b, f.block, f.logIndex) && b.account !== l.creator && b.account !== f.account)
+      further60.push(new Set(later.filter((b) => tsOf(b.block) < tsOf(f.block) + 60).map((b) => b.account)).size)
+      further10.push(new Set(later.filter((b) => b.block <= f.block + 10).map((b) => b.account)).size)
+    }
+  }
+  const ranked = [...byAddr.entries()].sort((a, b) => b[1].buys - a[1].buys || b[1].launches.size - a[1].launches.size || (a[0] < b[0] ? -1 : 1))
+  const topShare = (k: number) =>
+    pct(
+      ranked.slice(0, k).reduce((a, [, v]) => a + v.buys, 0),
+      earlyOutsideBuys,
+    )
+  const repeat = (k: number) => {
+    const addrs = ranked.filter(([, v]) => v.launches.size >= k)
+    const touched = new Set<string>()
+    for (const [, v] of addrs) for (const t of v.launches) touched.add(t)
+    return { addresses: addrs.length, launchesTouched: touched.size, pctOfLaunchesWithEarlyOutsideBuy: pct(touched.size, launchesWithEarly.size) }
+  }
+  const codeKind = async (address: string) => {
+    const code = (await retry(() => client.getCode({ address: address as Hex }))) ?? '0x'
+    const bytes = (code.length - 2) / 2
+    // 0xef0100 + address is an EIP-7702 delegation: still a key-controlled wallet, but it runs contract code
+    return { codeBytes: bytes, kind: bytes === 0 ? 'wallet (no code)' : code.startsWith('0xef0100') ? 'wallet with EIP-7702 delegation' : 'contract' }
+  }
+  console.error('  fetching code for the ten busiest early outside buyers')
+  const top10 = []
+  for (const [address, v] of ranked.slice(0, 10)) top10.push({ address, earlyOutsideBuys: v.buys, launches: v.launches.size, ...(await codeKind(address)) })
+  const earlyOutsideBuyers = {
+    note: 'early = block <= creation block + 10; outside = account != creator; ranking is by number of early outside buys',
+    earlyOutsideBuys,
+    launchesWithEarlyOutsideBuy: launchesWithEarly.size,
+    distinctAddresses: ranked.length,
+    pctOfEarlyOutsideBuysByTop: { top1: topShare(1), top5: topShare(5), top10: topShare(10), top20: topShare(20) },
+    addressesActiveInAtLeast: { launches2: repeat(2), launches5: repeat(5), launches20: repeat(20) },
+    top10,
+  }
+
+  const f60 = sorted(further60)
+  const followOn = {
+    note: 'launches with a non-creator buy in their first hour; "further" = distinct accounts other than the creator and the first outside buyer, buying after the first outside buy',
+    launchesUsed: further60.length,
+    furtherBuyersWithin60Seconds: { median: quantile(f60, 0.5), p75: quantile(f60, 0.75), p90: round(quantile(f60, 0.9), 1), max: f60[f60.length - 1] ?? null },
+    pctWithAtLeast1FurtherBuyerWithin10Blocks: pct(further10.filter((x) => x >= 1).length, further10.length),
+    pctWithAtLeast3FurtherBuyersWithin10Blocks: pct(further10.filter((x) => x >= 3).length, further10.length),
+    pctWithAtLeast1FurtherBuyerWithin60Seconds: pct(further60.filter((x) => x >= 1).length, further60.length),
+    pctWithAtLeast3FurtherBuyersWithin60Seconds: pct(further60.filter((x) => x >= 3).length, further60.length),
+  }
+
+  // (c) does the event name the wallet that sent the transaction?
+  const senderCheck = async (population: { tx: Hex; account: string; token: string }[], k: number) => {
+    const chosen = pick(population, k, rand)
+    const txs = new Map<Hex, { from: string; to: string | null }>()
+    let i = 0
+    for (const h of new Set(chosen.map((c) => c.tx))) {
+      const t = await retry(() => client.getTransaction({ hash: h }))
+      txs.set(h, { from: t.from.toLowerCase(), to: t.to ? t.to.toLowerCase() : null })
+      if (++i % 50 === 0) console.error(`  transactions ${i}`)
+    }
+    const same = chosen.filter((c) => txs.get(c.tx)!.from === c.account)
+    const direct = chosen.filter((c) => txs.get(c.tx)!.to === MANAGER.toLowerCase())
+    const viaOther = new Map<string, number>()
+    for (const c of chosen) {
+      const to = txs.get(c.tx)!.to ?? 'contract creation'
+      if (to !== MANAGER.toLowerCase()) viaOther.set(to, (viaOther.get(to) ?? 0) + 1)
+    }
+    return {
+      population: population.length,
+      sampled: chosen.length,
+      accountEqualsTxSender: same.length,
+      pctAccountEqualsTxSender: pct(same.length, chosen.length),
+      txSentDirectlyToTokenManager2: direct.length,
+      pctTxSentDirectlyToTokenManager2: pct(direct.length, chosen.length),
+      accountEqualsSenderAndDirect: chosen.filter((c) => txs.get(c.tx)!.from === c.account && txs.get(c.tx)!.to === MANAGER.toLowerCase()).length,
+      mostUsedOtherTxTargets: [...viaOther.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([to, purchases]) => ({ to, purchases })),
+      examples: chosen.slice(0, 5).map((c) => ({ ...c, txFrom: txs.get(c.tx)!.from, txTo: txs.get(c.tx)!.to })),
+    }
+  }
+  console.error('  fetching sampled transactions')
+  const buyerIdentity = {
+    note: 'seeded random samples; account = TokenPurchase.account; sender = from of the transaction that emitted the event',
+    outsideBuysInFirst60Seconds: await senderCheck(first60Outside, BUYER_SAMPLE),
+    creatorBuysInCreationTx: await senderCheck(creatorBuysInCreateTx, Math.min(100, BUYER_SAMPLE)),
+  }
+
   const summary = {
     rpc: RPC,
     contract: MANAGER,
@@ -434,7 +606,10 @@ async function main() {
       launchesWithAllFirstHourCostInFirst10Blocks: shareRows.filter((r) => r.shareWithin10 === 1).length,
     },
     launchesWithOutsideBuyer,
-    sample: [...rows].sort(() => Math.random() - 0.5).slice(0, SAMPLE),
+    earlyOutsideBuyers,
+    followOn,
+    buyerIdentity,
+    sample: pick(rows, SAMPLE, rand),
   }
 
   console.log(JSON.stringify(summary, null, 2))
@@ -468,6 +643,34 @@ async function main() {
   line('% with a non-creator buy within 60 s / 300 s', `${w.pctNonCreatorBuyWithin60Seconds} / ${w.pctNonCreatorBuyWithin300Seconds}`)
   line('blocks to first non-creator buy: median / p90', `${w.blocksToFirstNonCreatorBuy.median} / ${w.blocksToFirstNonCreatorBuy.p90}`)
   line('median share of first-hour cost in first 10 blocks', w.firstHourCostShare.medianShareInFirst10Blocks)
+  const e = earlyOutsideBuyers
+  console.log('\nEarly outside buyers (non-creator buys within 10 blocks of creation)')
+  line('early outside buys / launches / distinct addresses', `${e.earlyOutsideBuys} / ${e.launchesWithEarlyOutsideBuy} / ${e.distinctAddresses}`)
+  line(
+    '% of those buys by top 1 / 5 / 10 / 20 addresses',
+    `${e.pctOfEarlyOutsideBuysByTop.top1} / ${e.pctOfEarlyOutsideBuysByTop.top5} / ${e.pctOfEarlyOutsideBuysByTop.top10} / ${e.pctOfEarlyOutsideBuysByTop.top20}`,
+  )
+  for (const [k, v] of Object.entries(e.addressesActiveInAtLeast))
+    line(`addresses early in ${k.replace('launches', '')}+ launches (% of such launches)`, `${v.addresses} (${v.pctOfLaunchesWithEarlyOutsideBuy}%)`)
+  line(
+    'top 10 by kind',
+    Object.entries(e.top10.reduce<Record<string, number>>((a, t) => ((a[t.kind] = (a[t.kind] ?? 0) + 1), a), {}))
+      .map(([k, v]) => `${v} ${k}`)
+      .join(', '),
+  )
+  console.log('\nFollow-on buying after the first outside buy')
+  line('launches used', followOn.launchesUsed)
+  line('further buyers within 60 s: median / p75', `${followOn.furtherBuyersWithin60Seconds.median} / ${followOn.furtherBuyersWithin60Seconds.p75}`)
+  line('% with >=1 / >=3 further buyers within 10 blocks', `${followOn.pctWithAtLeast1FurtherBuyerWithin10Blocks} / ${followOn.pctWithAtLeast3FurtherBuyersWithin10Blocks}`)
+  console.log('\nIs the buyer named? (account == transaction sender)')
+  const o = buyerIdentity.outsideBuysInFirst60Seconds
+  line('outside buys in first 60 s: sampled / population', `${o.sampled} / ${o.population}`)
+  line('% account == tx sender', o.pctAccountEqualsTxSender)
+  line('% tx sent directly to TokenManager2', o.pctTxSentDirectlyToTokenManager2)
+  line(
+    'creator buys in creation tx: % account == tx sender',
+    `${buyerIdentity.creatorBuysInCreationTx.pctAccountEqualsTxSender} (n=${buyerIdentity.creatorBuysInCreationTx.sampled})`,
+  )
 }
 
 main().catch((e) => {
