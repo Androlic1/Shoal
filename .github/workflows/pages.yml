@@ -1,0 +1,48 @@
+# Publishes the site as a static site on GitHub Pages, built for BNB Chain
+# testnet.
+#
+# It runs only when started by hand (Actions, "pages", "Run workflow"), and
+# only after Pages has been switched on for the repository: Settings, Pages,
+# Source: "GitHub Actions". The site then lives at
+# https://<owner>.github.io/<repository>/ and has no server: everything it
+# shows is read from the chain in the visitor's browser.
+name: pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+        env:
+          VITE_NETWORK: bscTestnet
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,29 @@
+# The checks that need no chain node: format, types, the contract tests with
+# real proofs, the library tests and the site build. The tests against live
+# OpenFour, the end-to-end run and the browser test need a BNB Chain node and
+# are run with `npm run check`; see the README.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: npm ci
+      - run: forge install foundry-rs/forge-std --no-git
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: forge test --no-match-contract ForkTest
+      - run: npm run test:sdk
+      - run: npm run build
+        env:
+          VITE_NETWORK: bscTestnet
