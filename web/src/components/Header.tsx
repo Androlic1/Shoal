@@ -115,7 +115,9 @@ export function WalletModal({ onClose }: { onClose: () => void }) {
               </span>
             </button>
           ))}
-          <p className="hint">Demo wallets hold test coin only. Their keys are published in this page so that anyone can try it; several people may be using one at the same time.</p>
+          <p className="hint">
+            Demo wallets hold test coin only. Their keys are published in this page so that anyone can try it; several people may be using one at the same time.
+          </p>
         </>
       )}
     </Modal>
@@ -178,8 +180,7 @@ function AccountModal({ onClose }: { onClose: () => void }) {
       <div className="card flat stack">
         <h3>Ticket key</h3>
         <p className="muted small">
-          Tickets are not tied to your wallet on chain. They belong to whoever holds the ticket key, and the key is what lets you take your share to another
-          address later.
+          Tickets are not tied to your wallet on chain. They belong to whoever holds the ticket key, and the key is what lets you take your share to another address later.
         </p>
         {vault ? (
           <>
@@ -234,8 +235,8 @@ function AccountModal({ onClose }: { onClose: () => void }) {
               </button>
             </div>
             <p className="hint">
-              A signature is the easy way. A random key file does not depend on your wallet's key at all, so it stays private even if that key is ever broken; the
-              price is that you must keep the file.
+              A signature is the easy way. A random key file does not depend on your wallet's key at all, so it stays private even if that key is ever broken; the price is that you
+              must keep the file.
             </p>
           </>
         )}

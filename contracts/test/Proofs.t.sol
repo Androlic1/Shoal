@@ -16,7 +16,9 @@ abstract contract ProofMaker is Test {
         cmd[0] = "node";
         cmd[1] = "contracts/test/ffi/prove.mjs";
         cmd[2] = "commit";
-        for (uint256 i; i < seeds.length; ++i) cmd[3 + i] = seeds[i];
+        for (uint256 i; i < seeds.length; ++i) {
+            cmd[3 + i] = seeds[i];
+        }
         return abi.decode(vm.ffi(cmd), (uint256[]));
     }
 
@@ -31,14 +33,18 @@ abstract contract ProofMaker is Test {
         cmd[3] = seed;
         cmd[4] = vm.toString(message);
         cmd[5] = vm.toString(scope);
-        for (uint256 i; i < commitments.length; ++i) cmd[6 + i] = vm.toString(commitments[i]);
+        for (uint256 i; i < commitments.length; ++i) {
+            cmd[6 + i] = vm.toString(commitments[i]);
+        }
         (p.merkleTreeDepth, p.merkleTreeRoot, p.nullifier, p.message, p.scope, p.points) =
             abi.decode(vm.ffi(cmd), (uint256, uint256, uint256, uint256, uint256, uint256[8]));
     }
 
     function _seeds(uint256 n) internal pure returns (string[] memory s) {
         s = new string[](n);
-        for (uint256 i; i < n; ++i) s[i] = string.concat("ticket-", vm.toString(i));
+        for (uint256 i; i < n; ++i) {
+            s[i] = string.concat("ticket-", vm.toString(i));
+        }
     }
 }
 
@@ -55,12 +61,17 @@ contract ProofsTest is ProofMaker {
     function setUp() public {
         core = new MockCore();
         token = core.token();
-        shoal = new Shoal(IOpenFourRegistry(address(new MockRegistry(address(core)))), ISemaphoreVerifier(address(new SemaphoreVerifier())));
+        shoal = new Shoal(
+            IOpenFourRegistry(address(new MockRegistry(address(core)))),
+            ISemaphoreVerifier(address(new SemaphoreVerifier()))
+        );
         vm.deal(alice, 100 ether);
     }
 
     function _round(uint256 n, uint32 minT) internal returns (uint256 id, uint256[] memory c) {
-        id = shoal.createRound(address(token), SIZE, 1e18, minT, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours));
+        id = shoal.createRound(
+            address(token), SIZE, 1e18, minT, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours)
+        );
         c = _commitments(_seeds(n));
         vm.prank(alice);
         shoal.buyTickets{value: n * SIZE}(id, c);
@@ -82,39 +93,56 @@ contract ProofsTest is ProofMaker {
         uint256 share = shoal.roundOf(id).tokensPerTicket;
         uint256 fee = share / 100;
 
-        Shoal.Proof memory p = _prove("ticket-1", shoal.messageFor(1, fresh, relayer, fee), shoal.spendScope(id), c);
+        Shoal.Proof memory p = _prove("ticket-1", shoal.messageFor(1, fresh, relayer, fee, 0), shoal.spendScope(id), c);
         vm.prank(relayer);
-        shoal.claim(id, p, fresh, relayer, fee);
+        shoal.claim(id, p, fresh, relayer, fee, 0);
         assertEq(token.balanceOf(fresh), share - fee);
         assertEq(token.balanceOf(relayer), fee);
 
         // the same ticket again, even with a newly made proof for another address
-        Shoal.Proof memory again = _prove("ticket-1", shoal.messageFor(1, alice, address(0), 0), shoal.spendScope(id), c);
+        Shoal.Proof memory again =
+            _prove("ticket-1", shoal.messageFor(1, alice, address(0), 0, 0), shoal.spendScope(id), c);
         assertEq(again.nullifier, p.nullifier);
         vm.expectRevert(Shoal.TicketAlreadySpent.selector);
-        shoal.claim(id, again, alice, address(0), 0);
+        shoal.claim(id, again, alice, address(0), 0, 0);
+    }
+
+    function test_a_real_proof_claims_with_a_gift_for_the_new_address() public {
+        (uint256 id, uint256[] memory c) = _round(3, 2);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.execute(id);
+        uint256 share = shoal.roundOf(id).tokensPerTicket;
+        uint256 fee = share / 20;
+        uint256 gift = 0.0002 ether;
+        Shoal.Proof memory p =
+            _prove("ticket-0", shoal.messageFor(1, fresh, relayer, fee, gift), shoal.spendScope(id), c);
+        vm.deal(relayer, 1 ether);
+        vm.prank(relayer);
+        shoal.claim{value: gift}(id, p, fresh, relayer, fee, gift);
+        assertEq(fresh.balance, gift);
+        assertEq(token.balanceOf(fresh), share - fee);
     }
 
     function test_a_real_proof_cannot_be_redirected_by_whoever_sends_it() public {
         (uint256 id, uint256[] memory c) = _round(3, 2);
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(id);
-        Shoal.Proof memory p = _prove("ticket-2", shoal.messageFor(1, fresh, address(0), 0), shoal.spendScope(id), c);
+        Shoal.Proof memory p = _prove("ticket-2", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(id), c);
         // a thief rewrites the message to name itself: the proof no longer verifies
         address thief = makeAddr("thief");
-        p.message = shoal.messageFor(1, thief, address(0), 0);
+        p.message = shoal.messageFor(1, thief, address(0), 0, 0);
         vm.expectRevert(Shoal.InvalidProof.selector);
-        shoal.claim(id, p, thief, address(0), 0);
+        shoal.claim(id, p, thief, address(0), 0, 0);
     }
 
     function test_a_tampered_proof_is_refused() public {
         (uint256 id, uint256[] memory c) = _round(3, 2);
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(id);
-        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0), shoal.spendScope(id), c);
+        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(id), c);
         p.nullifier += 1; // a different nullifier would let one ticket claim twice
         vm.expectRevert(Shoal.InvalidProof.selector);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
     }
 
     function test_someone_with_no_ticket_cannot_claim() public {
@@ -125,37 +153,42 @@ contract ProofsTest is ProofMaker {
         string[] memory s = new string[](1);
         s[0] = "outsider";
         uint256[] memory withOutsider = new uint256[](4);
-        for (uint256 i; i < 3; ++i) withOutsider[i] = c[i];
+        for (uint256 i; i < 3; ++i) {
+            withOutsider[i] = c[i];
+        }
         withOutsider[3] = _commitments(s)[0];
-        Shoal.Proof memory p = _prove("outsider", shoal.messageFor(1, fresh, address(0), 0), shoal.spendScope(id), withOutsider);
+        Shoal.Proof memory p =
+            _prove("outsider", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(id), withOutsider);
         vm.expectRevert(Shoal.WrongRoot.selector);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
     }
 
     function test_a_proof_for_one_round_is_useless_in_another() public {
         (uint256 a, uint256[] memory c) = _round(3, 2);
         // a second round with the very same tickets, so the same tree
-        uint256 b = shoal.createRound(address(token), SIZE, 1e18, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours));
+        uint256 b = shoal.createRound(
+            address(token), SIZE, 1e18, 2, 100, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours)
+        );
         vm.prank(alice);
         shoal.buyTickets{value: 3 * SIZE}(b, c);
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(a);
         shoal.execute(b);
-        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0), shoal.spendScope(a), c);
+        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(a), c);
         vm.expectRevert(Shoal.WrongScope.selector);
-        shoal.claim(b, p, fresh, address(0), 0);
-        shoal.claim(a, p, fresh, address(0), 0);
+        shoal.claim(b, p, fresh, address(0), 0, 0);
+        shoal.claim(a, p, fresh, address(0), 0, 0);
         // and the nullifiers of the two rounds differ, so the claims cannot be linked
-        Shoal.Proof memory q = _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0), shoal.spendScope(b), c);
+        Shoal.Proof memory q = _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(b), c);
         assertTrue(q.nullifier != p.nullifier);
-        shoal.claim(b, q, fresh, address(0), 0);
+        shoal.claim(b, q, fresh, address(0), 0, 0);
     }
 
     function test_a_real_proof_refunds_a_failed_round_even_with_one_ticket() public {
         (uint256 id, uint256[] memory c) = _round(1, 2);
         vm.warp(block.timestamp + 1 hours);
         assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Failed));
-        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(2, fresh, address(0), 0), shoal.spendScope(id), c);
+        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(2, fresh, address(0), 0, 0), shoal.spendScope(id), c);
         shoal.refund(id, p, fresh, address(0), 0);
         assertEq(fresh.balance, SIZE);
         assertEq(address(shoal).balance, 0);
@@ -168,7 +201,8 @@ contract ProofsTest is ProofMaker {
         uint256 scope = uint256(keccak256("a community"));
         Shoal.Proof memory pass = _prove("ticket-3", uint256(uint160(fresh)), scope, c);
         assertTrue(shoal.isBacker(id, pass));
-        Shoal.Proof memory spend = _prove("ticket-3", shoal.messageFor(1, fresh, address(0), 0), shoal.spendScope(id), c);
+        Shoal.Proof memory spend =
+            _prove("ticket-3", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(id), c);
         assertTrue(pass.nullifier != spend.nullifier);
         // a spend proof is not accepted as a pass
         assertFalse(shoal.isBacker(id, spend));
@@ -184,9 +218,13 @@ contract ProofsTest is ProofMaker {
         uint256 share = shoal.roundOf(id).tokensPerTicket;
         for (uint256 i; i < 7; ++i) {
             address to = address(uint160(0xA000 + i));
-            Shoal.Proof memory p =
-                _prove(string.concat("ticket-", vm.toString(i)), shoal.messageFor(1, to, address(0), 0), shoal.spendScope(id), c);
-            shoal.claim(id, p, to, address(0), 0);
+            Shoal.Proof memory p = _prove(
+                string.concat("ticket-", vm.toString(i)),
+                shoal.messageFor(1, to, address(0), 0, 0),
+                shoal.spendScope(id),
+                c
+            );
+            shoal.claim(id, p, to, address(0), 0, 0);
             assertEq(token.balanceOf(to), share);
         }
         assertEq(shoal.roundOf(id).spent, 7);

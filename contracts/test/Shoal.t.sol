@@ -28,7 +28,9 @@ contract ShoalTest is Test {
         core = new MockCore();
         token = core.token();
         verifier = new MockVerifier();
-        shoal = new Shoal(IOpenFourRegistry(address(new MockRegistry(address(core)))), ISemaphoreVerifier(address(verifier)));
+        shoal = new Shoal(
+            IOpenFourRegistry(address(new MockRegistry(address(core)))), ISemaphoreVerifier(address(verifier))
+        );
         vm.deal(alice, 100 ether);
         vm.deal(bob, 100 ether);
     }
@@ -37,13 +39,21 @@ contract ShoalTest is Test {
 
     function _create(uint32 minT, uint32 maxT) internal returns (uint256) {
         return shoal.createRound(
-            address(token), SIZE, MIN_OUT, minT, maxT, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours)
+            address(token),
+            SIZE,
+            MIN_OUT,
+            minT,
+            maxT,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours)
         );
     }
 
     function _buy(address who, uint256 id, uint256 n) internal {
         uint256[] memory c = new uint256[](n);
-        for (uint256 i; i < n; ++i) c[i] = nextCommitment++;
+        for (uint256 i; i < n; ++i) {
+            c[i] = nextCommitment++;
+        }
         vm.prank(who);
         shoal.buyTickets{value: n * SIZE}(id, c);
     }
@@ -58,11 +68,11 @@ contract ShoalTest is Test {
     }
 
     function _claimMsg(address to, address rel, uint256 fee) internal view returns (uint256) {
-        return shoal.messageFor(1, to, rel, fee);
+        return shoal.messageFor(1, to, rel, fee, 0);
     }
 
     function _refundMsg(address to, address rel, uint256 fee) internal view returns (uint256) {
-        return shoal.messageFor(2, to, rel, fee);
+        return shoal.messageFor(2, to, rel, fee, 0);
     }
 
     function _bought(uint256 n) internal returns (uint256 id) {
@@ -182,7 +192,9 @@ contract ShoalTest is Test {
         vm.expectRevert(Shoal.TooManyTickets.selector);
         shoal.buyTickets(id, new uint256[](0));
         uint256[] memory c = new uint256[](33);
-        for (uint256 i; i < 33; ++i) c[i] = 500 + i;
+        for (uint256 i; i < 33; ++i) {
+            c[i] = 500 + i;
+        }
         vm.expectRevert(Shoal.TooManyTickets.selector);
         shoal.buyTickets{value: 33 * SIZE}(id, c);
         vm.stopPrank();
@@ -299,7 +311,7 @@ contract ShoalTest is Test {
         // The mock mints, so nothing is cut on the way in; the cut shows on the way out.
         token.setTax(1_000);
         Shoal.Proof memory p = _proof(id, 1, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
         assertEq(token.balanceOf(fresh), 9_000e18);
     }
 
@@ -332,7 +344,7 @@ contract ShoalTest is Test {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         vm.prank(relayer);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
         assertEq(token.balanceOf(fresh), 10_000e18);
         assertTrue(shoal.nullifierUsed(id, 111));
         assertEq(shoal.roundOf(id).spent, 1);
@@ -342,7 +354,7 @@ contract ShoalTest is Test {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 100e18));
         vm.prank(relayer);
-        shoal.claim(id, p, fresh, relayer, 100e18);
+        shoal.claim(id, p, fresh, relayer, 100e18, 0);
         assertEq(token.balanceOf(fresh), 9_900e18);
         assertEq(token.balanceOf(relayer), 100e18);
     }
@@ -354,32 +366,75 @@ contract ShoalTest is Test {
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(id);
         Shoal.Proof memory p = _proof(id, 5, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
         assertEq(fresh.balance, SIZE / 4);
         assertEq(token.balanceOf(fresh), 7_500e18);
+    }
+
+    function test_claim_carries_a_gift_of_coin_to_the_new_address() public {
+        uint256 id = _bought(3);
+        uint256 gift = 0.0003 ether;
+        vm.deal(relayer, 1 ether);
+        Shoal.Proof memory p = _proof(id, 111, shoal.messageFor(1, fresh, relayer, 500e18, gift));
+        // the sender must add exactly the gift the proof names
+        vm.startPrank(relayer);
+        vm.expectRevert(Shoal.WrongValue.selector);
+        shoal.claim(id, p, fresh, relayer, 500e18, gift);
+        vm.expectRevert(Shoal.WrongValue.selector);
+        shoal.claim{value: gift - 1}(id, p, fresh, relayer, 500e18, gift);
+        vm.expectRevert(Shoal.WrongValue.selector);
+        shoal.claim{value: gift + 1}(id, p, fresh, relayer, 500e18, gift);
+        shoal.claim{value: gift}(id, p, fresh, relayer, 500e18, gift);
+        vm.stopPrank();
+        assertEq(fresh.balance, gift);
+        assertEq(token.balanceOf(fresh), 9_500e18);
+        assertEq(token.balanceOf(relayer), 500e18);
+        assertEq(address(shoal).balance, 0);
+    }
+
+    function test_a_gift_cannot_be_dropped_or_changed_by_the_sender() public {
+        uint256 id = _bought(3);
+        vm.deal(relayer, 1 ether);
+        Shoal.Proof memory p = _proof(id, 111, shoal.messageFor(1, fresh, relayer, 500e18, 0.0003 ether));
+        vm.startPrank(relayer);
+        // keeps the fee but sends no gift
+        vm.expectRevert(Shoal.WrongMessage.selector);
+        shoal.claim(id, p, fresh, relayer, 500e18, 0);
+        // sends a smaller gift
+        vm.expectRevert(Shoal.WrongMessage.selector);
+        shoal.claim{value: 1}(id, p, fresh, relayer, 500e18, 1);
+        vm.stopPrank();
+    }
+
+    function test_money_sent_with_a_claim_that_names_no_gift_is_refused() public {
+        uint256 id = _bought(3);
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        vm.deal(address(this), 1 ether);
+        vm.expectRevert(Shoal.WrongValue.selector);
+        shoal.claim{value: 1}(id, p, fresh, address(0), 0, 0);
     }
 
     function test_claim_refuses_a_spent_ticket() public {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
         vm.expectRevert(Shoal.TicketAlreadySpent.selector);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
     }
 
     function test_claim_refuses_a_changed_recipient_relayer_or_fee() public {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 100e18));
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, bob, relayer, 100e18);
+        shoal.claim(id, p, bob, relayer, 100e18, 0);
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, fresh, bob, 100e18);
+        shoal.claim(id, p, fresh, bob, 100e18, 0);
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, fresh, relayer, 101e18);
+        shoal.claim(id, p, fresh, relayer, 101e18, 0);
         // and a refund message is not a claim message
         p.message = _refundMsg(fresh, relayer, 100e18);
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, fresh, relayer, 100e18);
+        shoal.claim(id, p, fresh, relayer, 100e18, 0);
     }
 
     function test_claim_refuses_a_wrong_scope_root_or_depth() public {
@@ -388,15 +443,15 @@ contract ShoalTest is Test {
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         p.scope = shoal.spendScope(other);
         vm.expectRevert(Shoal.WrongScope.selector);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
         p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         p.merkleTreeRoot += 1;
         vm.expectRevert(Shoal.WrongRoot.selector);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
         p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         p.merkleTreeDepth += 1;
         vm.expectRevert(Shoal.WrongDepth.selector);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
     }
 
     function test_claim_refuses_a_proof_the_verifier_rejects() public {
@@ -404,19 +459,19 @@ contract ShoalTest is Test {
         verifier.setAnswer(false);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         vm.expectRevert(Shoal.InvalidProof.selector);
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
     }
 
     function test_claim_refuses_a_fee_over_the_cap_or_with_no_relayer() public {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 1_000e18 + 1));
         vm.expectRevert(Shoal.FeeTooHigh.selector);
-        shoal.claim(id, p, fresh, relayer, 1_000e18 + 1);
+        shoal.claim(id, p, fresh, relayer, 1_000e18 + 1, 0);
         p = _proof(id, 111, _claimMsg(fresh, address(0), 1));
         vm.expectRevert(Shoal.FeeTooHigh.selector);
-        shoal.claim(id, p, fresh, address(0), 1);
+        shoal.claim(id, p, fresh, address(0), 1, 0);
         p = _proof(id, 111, _claimMsg(fresh, relayer, 1_000e18));
-        shoal.claim(id, p, fresh, relayer, 1_000e18); // exactly the cap passes
+        shoal.claim(id, p, fresh, relayer, 1_000e18, 0); // exactly the cap passes
     }
 
     function test_claim_refuses_the_zero_address_and_the_wrong_state() public {
@@ -424,12 +479,12 @@ contract ShoalTest is Test {
         _buy(alice, id, 2);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(id);
         p = _proof(id, 111, _claimMsg(address(0), address(0), 0));
         vm.expectRevert(Shoal.NoRecipient.selector);
-        shoal.claim(id, p, address(0), address(0), 0);
+        shoal.claim(id, p, address(0), address(0), 0, 0);
     }
 
     function test_a_recipient_that_refuses_native_only_blocks_itself() public {
@@ -441,11 +496,11 @@ contract ShoalTest is Test {
         address refuser = address(new Refuser());
         Shoal.Proof memory p = _proof(id, 5, _claimMsg(refuser, address(0), 0));
         vm.expectRevert(Shoal.TransferFailed.selector);
-        shoal.claim(id, p, refuser, address(0), 0);
+        shoal.claim(id, p, refuser, address(0), 0, 0);
         // the ticket is not spent, and can be claimed to an address that accepts
         assertFalse(shoal.nullifierUsed(id, 5));
         p = _proof(id, 5, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0);
+        shoal.claim(id, p, fresh, address(0), 0, 0);
     }
 
     // ------------------------------------------------------------------ refund
@@ -561,7 +616,7 @@ contract ShoalTest is Test {
         for (uint256 i; i < n; ++i) {
             address to = address(uint160(0x10000 + i));
             Shoal.Proof memory p = _proof(id, 7000 + i, _claimMsg(to, address(0), 0));
-            shoal.claim(id, p, to, address(0), 0);
+            shoal.claim(id, p, to, address(0), 0, 0);
             assertEq(token.balanceOf(to), r.tokensPerTicket);
             assertEq(to.balance, r.nativeBackPerTicket);
         }

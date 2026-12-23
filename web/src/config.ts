@@ -20,7 +20,7 @@ export type Network = {
   relayerUrl: string
   /// Keys published in this page so that anyone can try the site with no
   /// wallet and no coin. They hold test coin only and anyone can use them.
-  demo: { relayerKey: Hex; wallets: Hex[]; feeBps: number } | null
+  demo: { relayerKey: Hex; wallets: Hex[]; feeBps: number; gift?: string } | null
 }
 
 // scripts/local.ts writes the local network's file; it is not kept in git.

@@ -6,7 +6,7 @@ import { ACTION_CLAIM, ACTION_REFUND, MAX_TICKETS_PER_CALL } from '../../../sdk/
 import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
 import { estimateBuy } from '../../../sdk/src/openfour'
 import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
-import { relayFee, relayRequest, type RelayInfo } from '../../../sdk/src/relay'
+import { relayFee, relayRequest, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
 import { isSpent } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
@@ -250,7 +250,8 @@ function QuoteLine({ round, quote }: { round: RoundView; quote: bigint | null | 
   const ok = quote >= round.minTokensPerTicket
   return (
     <p className={`hint ${ok ? 'good' : 'bad'}`} data-testid="quote">
-      At OpenFour's price right now, each ticket would get about {amount(quote, round.tokenInfo.decimals)} {sym}. {ok ? 'That is above the limit.' : 'That is under the limit, so the buy would not be made.'}
+      At OpenFour's price right now, each ticket would get about {amount(quote, round.tokenInfo.decimals)} {sym}.{' '}
+      {ok ? 'That is above the limit.' : 'That is under the limit, so the buy would not be made.'}
     </p>
   )
 }
@@ -348,8 +349,8 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
     <div className="card stack" data-testid="run-panel">
       <h2>Make the buy</h2>
       <p className="muted">
-        The sale is closed. Anyone may press the button: the contract sends the whole pot to OpenFour in one buy and takes nothing for itself. Whoever presses
-        cannot change the price limit or where the tokens go.
+        The sale is closed. Anyone may press the button: the contract sends the whole pot to OpenFour in one buy and takes nothing for itself. Whoever presses cannot change the
+        price limit or where the tokens go.
       </p>
       <QuoteLine round={round} quote={quote} />
       {session ? (
@@ -383,6 +384,8 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   const [count, setCount] = useState(0)
   const [busy, setBusy] = useState<string | null>(null)
   const [done, setDone] = useState<Done[]>([])
+  const [wantGift, setWantGift] = useState(true)
+  const [giftQuote, setGiftQuote] = useState<RelayQuote | null>(null)
 
   useEffect(() => {
     if (relayer) void relayer.info().then(setInfo, () => setInfo(null))
@@ -396,6 +399,24 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
   const base = action === 'claim' ? round.tokensPerTicket : round.ticketSize
   const useRelayer = via === 'relayer' && relayer !== null && info !== null
   const fee = useRelayer ? relayFee(info.feeBps, base) : 0n
+  // Coin for network fees on the receiving address, added by the relayer to
+  // the first claim and paid for in tokens.
+  const giftOffered = action === 'claim' && useRelayer && BigInt(info.gift) > 0n && dest !== 'self'
+  const giftOn = giftOffered && wantGift
+  useEffect(() => {
+    let live = true
+    setGiftQuote(null)
+    if (giftOn && relayer)
+      void relayer.quote(round, 'claim', true).then(
+        (q) => live && setGiftQuote(q),
+        () => undefined,
+      )
+    return () => {
+      live = false
+    }
+  }, [giftOn, relayer, round.id, round.tokensPerTicket])
+  const gifted = giftOn && giftQuote !== null && giftQuote.gift > 0n ? giftQuote : null
+  const extra = gifted ? gifted.fee - fee : 0n
   const unit = action === 'claim' ? sym : network.currency
   const unitDecimals = action === 'claim' ? decimals : 18
 
@@ -410,6 +431,9 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
     try {
       for (let i = 0; i < n; i++) {
         const t = unspent[i]!
+        // The price of a gift moves with the token's; ask again right before signing.
+        let quote: RelayQuote = { fee, gift: 0n }
+        if (i === 0 && giftOn && useRelayer) quote = await relayer.quote(round, 'claim', true)
         setBusy(`Making proof ${i + 1} of ${n}…`)
         const proof = await proveSpend(
           t.identity,
@@ -421,14 +445,14 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
             action: action === 'claim' ? ACTION_CLAIM : ACTION_REFUND,
             to,
             relayer: useRelayer ? info.relayer : undefined,
-            fee,
+            ...quote,
           },
           ARTIFACTS,
         )
         setBusy(`Sending ${i + 1} of ${n}…`)
         let hash: string
         if (useRelayer) {
-          hash = await relayer.send(relayRequest(network.chainId, network.shoal, round.id, action, to, info.relayer, fee, proof))
+          hash = await relayer.send(relayRequest(network.chainId, network.shoal, round.id, action, to, info.relayer, quote, proof))
         } else {
           const ctx = { publicClient, wallet: session.wallet, shoal: network.shoal }
           const s = { id: round.id, proof, to, relayer: '0x0000000000000000000000000000000000000000' as Address, fee: 0n }
@@ -438,7 +462,10 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
         results.push({ index: t.index, to, hash })
         setDone((d) => [...d, { index: t.index, to, hash }])
       }
-      toast({ kind: 'good', text: action === 'claim' ? `${results.length} ticket${results.length === 1 ? '' : 's'} claimed.` : `${results.length} ticket${results.length === 1 ? '' : 's'} paid back.` })
+      toast({
+        kind: 'good',
+        text: action === 'claim' ? `${results.length} ticket${results.length === 1 ? '' : 's'} claimed.` : `${results.length} ticket${results.length === 1 ? '' : 's'} paid back.`,
+      })
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
     } finally {
@@ -566,7 +593,11 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
                         <button type="button" className="btn small" onClick={() => setShowKey((s) => !s)}>
                           {showKey ? 'Hide the key' : 'Show the key'}
                         </button>
-                        <button type="button" className="btn small" onClick={() => download(`shoal-wallet-${fresh.address.slice(2, 10)}.json`, JSON.stringify({ address: fresh.address, privateKey: fresh.key }, null, 2))}>
+                        <button
+                          type="button"
+                          className="btn small"
+                          onClick={() => download(`shoal-wallet-${fresh.address.slice(2, 10)}.json`, JSON.stringify({ address: fresh.address, privateKey: fresh.key }, null, 2))}
+                        >
                           Download the key
                         </button>
                         <button type="button" className="btn small ghost" onClick={() => setFresh(null)}>
@@ -585,15 +616,27 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
               {dest === 'paste' && (
                 <label className="field">
                   <span>Address</span>
-                  <input type="text" className={typed.error ? 'bad' : ''} value={pasted} onChange={(e) => setPasted(e.target.value)} placeholder="0x…" spellCheck={false} data-testid="paste-address" />
-                  {typed.error && <div className="hint bad" data-testid="paste-error">{typed.error}</div>}
+                  <input
+                    type="text"
+                    className={typed.error ? 'bad' : ''}
+                    value={pasted}
+                    onChange={(e) => setPasted(e.target.value)}
+                    placeholder="0x…"
+                    spellCheck={false}
+                    data-testid="paste-address"
+                  />
+                  {typed.error && (
+                    <div className="hint bad" data-testid="paste-error">
+                      {typed.error}
+                    </div>
+                  )}
                 </label>
               )}
 
               {((dest === 'self' && action === 'claim') || pastedIsPayer) && (
                 <div className="note warn" data-testid="self-warning">
-                  <b>This shows the link.</b> The tokens would land on the wallet that is connected now. If it is the wallet that paid for the tickets, anyone can
-                  see that the payer and the holder are the same.
+                  <b>This shows the link.</b> The tokens would land on the wallet that is connected now. If it is the wallet that paid for the tickets, anyone can see that the
+                  payer and the holder are the same.
                 </div>
               )}
 
@@ -621,10 +664,27 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
                   </p>
                 )}
                 {via === 'relayer' && !relayer && <p className="hint">No relayer is set up for this network.</p>}
+                {giftOffered && (
+                  <label className="opt">
+                    <input type="checkbox" checked={wantGift} onChange={(e) => setWantGift(e.target.checked)} data-testid="gift" />
+                    <span>
+                      Add a little {network.currency} for network fees on that address
+                      <span className="hint" style={{ display: 'block', marginTop: 2 }} data-testid="gift-terms">
+                        {!wantGift
+                          ? `Without it the address holds tokens but no ${network.currency}, and sending ${network.currency} to it from your own wallet would tie the two together.`
+                          : gifted
+                            ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to the first claim and takes ${amount(extra, decimals)} ${sym} more for it. The address can then move or sell its tokens without ever being funded by you.`
+                            : giftQuote
+                              ? `The relayer cannot price a gift for this token right now, so none will be added.`
+                              : 'Asking the relayer for its price…'}
+                      </span>
+                    </span>
+                  </label>
+                )}
                 {via === 'direct' && dest !== 'self' && (
                   <div className="note warn" style={{ marginTop: 8 }}>
-                    Your connected wallet will appear on chain as the sender of this claim, next to the address it pays. Use a relayer if that wallet is the one
-                    that paid for the tickets.
+                    Your connected wallet will appear on chain as the sender of this claim, next to the address it pays. Use a relayer if that wallet is the one that paid for the
+                    tickets.
                   </div>
                 )}
               </div>
@@ -650,7 +710,7 @@ function SpendPanel({ round, tickets, action, reload }: { round: RoundView; tick
                 <Busy busy={busy !== null}>
                   {busy ??
                     (action === 'claim'
-                      ? `Claim ${amount((round.tokensPerTicket - fee) * BigInt(n), decimals)} ${sym}`
+                      ? `Claim ${amount((round.tokensPerTicket - fee) * BigInt(n) - extra, decimals)} ${sym}`
                       : `Take back ${amount((round.ticketSize - fee) * BigInt(n))} ${network.currency}`)}
                 </Busy>
               </button>

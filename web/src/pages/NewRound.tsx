@@ -78,7 +78,22 @@ export function NewRound() {
         setOf(o)
         setInfo(i)
       })
-      .catch(() => live && setOf({ exists: false, tradable: false, nativeQuoted: false, paused: false, phase: 'Unknown', name: '', symbol: '', presetId: 0n, antiSniper: false, reason: 'OpenFour could not be asked about this token.' }))
+      .catch(
+        () =>
+          live &&
+          setOf({
+            exists: false,
+            tradable: false,
+            nativeQuoted: false,
+            paused: false,
+            phase: 'Unknown',
+            name: '',
+            symbol: '',
+            presetId: 0n,
+            antiSniper: false,
+            reason: 'OpenFour could not be asked about this token.',
+          }),
+      )
       .finally(() => live && setChecking(false))
     return () => {
       live = false
@@ -140,7 +155,15 @@ export function NewRound() {
 
         <label className="field">
           <span>Token address</span>
-          <input type="text" value={tokenText} onChange={(e) => setTokenText(e.target.value)} placeholder="0x…" spellCheck={false} className={typedToken.error ? 'bad' : ''} data-testid="token" />
+          <input
+            type="text"
+            value={tokenText}
+            onChange={(e) => setTokenText(e.target.value)}
+            placeholder="0x…"
+            spellCheck={false}
+            className={typedToken.error ? 'bad' : ''}
+            data-testid="token"
+          />
           {typedToken.error && <div className="hint bad">{typedToken.error}</div>}
           {token && checking && <div className="hint">Asking OpenFour…</div>}
           {token && of && !checking && (
@@ -184,7 +207,14 @@ export function NewRound() {
           </label>
           <label className="field">
             <span>Most tickets</span>
-            <input type="text" inputMode="numeric" value={maxTickets} onChange={(e) => setMaxTickets(e.target.value)} className={countsOk || !(min >= 2) ? '' : 'bad'} data-testid="max" />
+            <input
+              type="text"
+              inputMode="numeric"
+              value={maxTickets}
+              onChange={(e) => setMaxTickets(e.target.value)}
+              className={countsOk || !(min >= 2) ? '' : 'bad'}
+              data-testid="max"
+            />
             <div className="hint">Up to {MAX_TICKETS.toLocaleString('en-US')}. This caps the size of the one buy.</div>
           </label>
         </div>
@@ -227,8 +257,8 @@ export function NewRound() {
             </div>
           )}
           <div className="note">
-            The limit is fixed when the round opens and nobody can change it. If the price runs away before the buy, the buy is not made and every ticket is paid
-            back. That is what stops someone from pushing the price up just before the round buys.
+            The limit is fixed when the round opens and nobody can change it. If the price runs away before the buy, the buy is not made and every ticket is paid back. That is what
+            stops someone from pushing the price up just before the round buys.
           </div>
         </div>
 
@@ -266,8 +296,8 @@ export function NewRound() {
         <div className="card stack">
           <h3>Which tokens work</h3>
           <p className="small muted">
-            Tokens created through OpenFour that are still on their bonding curve and priced in {network.currency}. The contract asks OpenFour itself, so a token
-            OpenFour does not know, or one that has moved on to a DEX, is refused.
+            Tokens created through OpenFour that are still on their bonding curve and priced in {network.currency}. The contract asks OpenFour itself, so a token OpenFour does not
+            know, or one that has moved on to a DEX, is refused.
           </p>
         </div>
       </div>

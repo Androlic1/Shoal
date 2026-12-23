@@ -6,8 +6,8 @@ export function How() {
       <div>
         <h2>How Shoal works</h2>
         <p className="muted" style={{ marginTop: 8 }}>
-          Buying a memecoin in public tells everyone two things you may not want told: that you are about to buy, and which wallet now holds what. Shoal takes
-          away both. It is one small contract on BNB Chain that buys through OpenFour, and it has no owner.
+          Buying a memecoin in public tells everyone two things you may not want told: that you are about to buy, and which wallet now holds what. Shoal takes away both. It is one
+          small contract on BNB Chain that buys through OpenFour, and it has no owner.
         </p>
       </div>
 
@@ -17,24 +17,24 @@ export function How() {
           <div className="step">
             <b>Tickets.</b>
             <p>
-              A round is opened for one OpenFour token, with a ticket size, a closing time and a price limit. Until it closes anyone can take tickets. Every
-              ticket costs the same. With the payment goes a commitment: the public half of a key made in your browser.
+              A round is opened for one OpenFour token, with a ticket size, a closing time and a price limit. Until it closes anyone can take tickets. Every ticket costs the same.
+              With the payment goes a commitment: the public half of a key made in your browser.
             </p>
           </div>
           <div className="step">
             <b>One buy.</b>
             <p>
-              After the close, anyone can press the button. The contract sends the whole pot to OpenFour in a single buy. Every ticket gets the same number of
-              tokens, so there is no first buyer and no last one, and nobody to get in front of. If OpenFour cannot give at least the price limit per ticket,
-              the buy is not made and every ticket is paid back in full.
+              After the close, anyone can press the button. The contract sends the whole pot to OpenFour in a single buy. Every ticket gets the same number of tokens, so there is
+              no first buyer and no last one, and nobody to get in front of. If OpenFour cannot give at least the price limit per ticket, the buy is not made and every ticket is
+              paid back in full.
             </p>
           </div>
           <div className="step">
             <b>Claims.</b>
             <p>
-              To take a ticket's share you send a zero-knowledge proof: "I hold the key of one of this round's tickets, and this ticket has not been used."
-              The contract checks the proof and pays the address the proof names. It never learns which ticket it was. A relayer can send the transaction for
-              you, so the wallet that paid never appears next to the wallet that receives.
+              To take a ticket's share you send a zero-knowledge proof: "I hold the key of one of this round's tickets, and this ticket has not been used." The contract checks the
+              proof and pays the address the proof names. It never learns which ticket it was. A relayer can send the transaction for you, so the wallet that paid never appears
+              next to the wallet that receives.
             </p>
           </div>
         </div>
@@ -93,8 +93,8 @@ export function How() {
           </table>
         </div>
         <p className="small muted">
-          The opener of a round is just the wallet that set its terms. It holds no key, gets no fee and has no way to touch the money. The same goes for whoever
-          presses the buy button.
+          The opener of a round is just the wallet that set its terms. It holds no key, gets no fee and has no way to touch the money. The same goes for whoever presses the buy
+          button.
         </p>
       </div>
 
@@ -102,23 +102,23 @@ export function How() {
         <h3>How anyone can check the rules</h3>
         <ul className="stack muted" style={{ margin: 0, paddingLeft: 20 }}>
           <li>
-            <b style={{ color: 'var(--text)' }}>The contract is the only actor.</b> It has no owner, cannot be upgraded or paused, and its source is public. A
-            round's terms cannot be changed after it opens.
+            <b style={{ color: 'var(--text)' }}>The contract is the only actor.</b> It has no owner, cannot be upgraded or paused, and its source is public. A round's terms cannot
+            be changed after it opens.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>Every ticket is readable.</b> The contract hands out the full list. Each round page has a button that rebuilds the
-            round's tree in your browser and compares it with the contract's.
+            <b style={{ color: 'var(--text)' }}>Every ticket is readable.</b> The contract hands out the full list. Each round page has a button that rebuilds the round's tree in
+            your browser and compares it with the contract's.
           </li>
           <li>
             <b style={{ color: 'var(--text)' }}>The books add up in public.</b> What the contract owes over all rounds is set against what it holds, in your browser.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>One ticket, one payout.</b> Each proof carries a number that is the same for the same ticket and tells nothing
-            about it. The contract refuses a number it has seen.
+            <b style={{ color: 'var(--text)' }}>One ticket, one payout.</b> Each proof carries a number that is the same for the same ticket and tells nothing about it. The
+            contract refuses a number it has seen.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>The proofs are Semaphore's.</b> The circuit and the on-chain verifier are the audited Semaphore v4 ones, unchanged.
-            Shoal adds no cryptography of its own.
+            <b style={{ color: 'var(--text)' }}>The proofs are Semaphore's.</b> The circuit and the on-chain verifier are the audited Semaphore v4 ones, unchanged. Shoal adds no
+            cryptography of its own.
           </li>
         </ul>
       </div>
@@ -127,28 +127,27 @@ export function How() {
         <h3>What can still give you away</h3>
         <ul className="stack muted" style={{ margin: 0, paddingLeft: 20 }}>
           <li>
-            <b style={{ color: 'var(--text)' }}>A small round.</b> You hide among the round's tickets. If one wallet bought nine of ten tickets, nine of ten
-            claims are that wallet's.
+            <b style={{ color: 'var(--text)' }}>A small round.</b> You hide among the round's tickets. If one wallet bought nine of ten tickets, nine of ten claims are that
+            wallet's.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>Timing.</b> A claim sent a minute after the buy, while nobody else has claimed, stands out. There is no deadline
-            for claiming.
+            <b style={{ color: 'var(--text)' }}>Timing.</b> A claim sent a minute after the buy, while nobody else has claimed, stands out. There is no deadline for claiming.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>What you do next.</b> If the new address sends the tokens straight to the wallet that paid, or is funded from
-            it, the link is back. Many tickets claimed to one address are seen to belong together.
+            <b style={{ color: 'var(--text)' }}>What you do next.</b> If the new address sends the tokens straight to the wallet that paid, or is funded from it, the link is back.
+            Many tickets claimed to one address are seen to belong together.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>Sending the claim yourself.</b> Without a relayer, the sender of the claim is public. Use a relayer, or a wallet
-            that has no tie to the payer.
+            <b style={{ color: 'var(--text)' }}>Sending the claim yourself.</b> Without a relayer, the sender of the claim is public. Use a relayer, or a wallet that has no tie to
+            the payer.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>The relayer's view.</b> A relayer sees where a request came from on the internet. It does not see which ticket
-            is being used and cannot redirect the payout.
+            <b style={{ color: 'var(--text)' }}>The relayer's view.</b> A relayer sees where a request came from on the internet. It does not see which ticket is being used and
+            cannot redirect the payout.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>The buy is public.</b> Everyone can see that a round will buy, roughly how much, and when. The price limit bounds
-            what a front-runner can take; it does not hide the buy.
+            <b style={{ color: 'var(--text)' }}>The buy is public.</b> Everyone can see that a round will buy, roughly how much, and when. The price limit bounds what a
+            front-runner can take; it does not hide the buy.
           </li>
         </ul>
       </div>
@@ -156,19 +155,19 @@ export function How() {
       <div className="card stack">
         <h3>If a quantum computer arrives</h3>
         <p className="muted">
-          Which ticket a claim used is hidden by the proof itself, not by a hard problem that such a machine would solve; a record of today's chain would not
-          give it up later. Forging a proof is another matter: that rests on elliptic curves, like most of today's chains, and a round's money is at risk from
-          forgery only while it sits unclaimed. One thing is in your hands. A ticket key made from a wallet signature is only as private as that wallet's key.
-          A random ticket key file does not depend on the wallet at all.
+          Which ticket a claim used is hidden by the proof itself, not by a hard problem that such a machine would solve; a record of today's chain would not give it up later.
+          Forging a proof is another matter: that rests on elliptic curves, like most of today's chains, and a round's money is at risk from forgery only while it sits unclaimed.
+          One thing is in your hands. A ticket key made from a wallet signature is only as private as that wallet's key. A random ticket key file does not depend on the wallet at
+          all.
         </p>
       </div>
 
       <div className="card stack">
         <h3>Where OpenFour comes in</h3>
         <p className="muted">
-          Shoal reads OpenFour's Registry to find the Core, asks the Core whether the token is one of its own, still on its curve and priced in {network.currency},
-          and buys with the Core's own <code>buyByBudget</code>. Price estimates on this site come from OpenFour's estimator. Nothing is copied or wrapped: the
-          tokens bought are the token's own, and they leave the contract only to the addresses the proofs name.
+          Shoal reads OpenFour's Registry to find the Core, asks the Core whether the token is one of its own, still on its curve and priced in {network.currency}, and buys with
+          the Core's own <code>buyByBudget</code>. Price estimates on this site come from OpenFour's estimator. Nothing is copied or wrapped: the tokens bought are the token's own,
+          and they leave the contract only to the addresses the proofs name.
         </p>
       </div>
     </div>

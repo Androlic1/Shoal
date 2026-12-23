@@ -62,12 +62,7 @@ export function parseVault(text: string): Vault {
 /// The key of the vault's ticket number `n` in a round. Ticket numbers start
 /// at 0 and count the vault's own tickets in that round.
 export function ticketIdentity(vault: Pick<Vault, 'master'>, round: bigint, n: number): Identity {
-  const seed = keccak256(
-    encodeAbiParameters(
-      [{ type: 'bytes32' }, { type: 'string' }, { type: 'uint256' }, { type: 'uint256' }],
-      [vault.master, 'shoal.ticket', round, BigInt(n)],
-    ),
-  )
+  const seed = keccak256(encodeAbiParameters([{ type: 'bytes32' }, { type: 'string' }, { type: 'uint256' }, { type: 'uint256' }], [vault.master, 'shoal.ticket', round, BigInt(n)]))
   return new Identity(hexToBytes(seed))
 }
 

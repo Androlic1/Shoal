@@ -20,8 +20,8 @@ export function PassPage() {
       <div>
         <h2>Backer pass</h2>
         <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
-          A pass proves "the holder of this address backed that round" without saying which wallet paid or which address claimed. A community can let backers
-          in with it. Each ticket gives one pass per label, so a pass cannot be handed around.
+          A pass proves "the holder of this address backed that round" without saying which wallet paid or which address claimed. A community can let backers in with it. Each
+          ticket gives one pass per label, so a pass cannot be handed around.
         </p>
       </div>
       <div className="grid-2">
@@ -62,7 +62,7 @@ function MakePass() {
       setBusy('Getting your ticket key…')
       const vault = await obtainVault(session)
       const mine = findTickets(vault, round, tickets)
-      if (mine.length === 0) throw new Error('This wallet\'s ticket key holds no ticket in that round.')
+      if (mine.length === 0) throw new Error("This wallet's ticket key holds no ticket in that round.")
       setBusy('Making the proof…')
       setPass(await provePass(mine[0]!.identity, tickets, { chainId: network.chainId, shoal: network.shoal, round, label: label.trim(), holder }, ARTIFACTS))
     } catch (e) {
@@ -79,7 +79,14 @@ function MakePass() {
       <div className="grid-form">
         <label className="field">
           <span>Round</span>
-          <input type="text" inputMode="numeric" value={roundText} onChange={(e) => setRoundText(e.target.value)} placeholder={count ? `1 to ${count}` : '1'} data-testid="pass-round" />
+          <input
+            type="text"
+            inputMode="numeric"
+            value={roundText}
+            onChange={(e) => setRoundText(e.target.value)}
+            placeholder={count ? `1 to ${count}` : '1'}
+            data-testid="pass-round"
+          />
         </label>
         <label className="field">
           <span>Label</span>
@@ -89,7 +96,15 @@ function MakePass() {
       <p className="hint">The label is what the pass is for, as the community names it. One ticket makes one pass per label.</p>
       <label className="field">
         <span>Address the pass is for</span>
-        <input type="text" value={holderText} onChange={(e) => setHolderText(e.target.value)} placeholder="0x…" spellCheck={false} className={typedHolder.error ? 'bad' : ''} data-testid="pass-holder" />
+        <input
+          type="text"
+          value={holderText}
+          onChange={(e) => setHolderText(e.target.value)}
+          placeholder="0x…"
+          spellCheck={false}
+          className={typedHolder.error ? 'bad' : ''}
+          data-testid="pass-holder"
+        />
         {typedHolder.error && <div className="hint bad">{typedHolder.error}</div>}
         <div className="hint">Use the address you want to be known by there, not the wallet that paid. Nobody else can present this pass.</div>
       </label>

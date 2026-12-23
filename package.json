@@ -1,14 +1,26 @@
 {
   "name": "shoal",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "Buy an OpenFour token together in one buy, then claim to any address with a zero-knowledge proof.",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build:contracts": "forge build",
+    "abi": "node scripts/abi.mjs",
+    "test:contracts": "forge test",
+    "test:sdk": "vitest run",
+    "test:fork": "forge test --match-contract ForkTest -vv",
+    "test:e2e": "scripts/e2e.sh",
+    "test:relayer": "scripts/relayer-test.sh",
+    "test:ui": "scripts/ui-test.sh",
+    "typecheck": "tsc -p . && tsc -p web",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "local": "tsx scripts/local.ts",
+    "dev": "cd web && vite",
+    "build": "cd web && vite build",
+    "relayer": "tsx relayer/server.ts",
+    "check": "scripts/check.sh"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {
     "@semaphore-protocol/contracts": "^4.14.5",
     "@semaphore-protocol/group": "^4.14.5",

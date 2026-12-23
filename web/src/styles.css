@@ -33,9 +33,7 @@ html {
 body {
   margin: 0;
   background:
-    radial-gradient(1100px 600px at 82% -8%, rgba(56, 189, 248, 0.1), transparent 60%),
-    radial-gradient(900px 560px at 6% 4%, rgba(94, 234, 212, 0.08), transparent 62%),
-    var(--bg);
+    radial-gradient(1100px 600px at 82% -8%, rgba(56, 189, 248, 0.1), transparent 60%), radial-gradient(900px 560px at 6% 4%, rgba(94, 234, 212, 0.08), transparent 62%), var(--bg);
   background-attachment: fixed;
   color: var(--text);
   font: 15px/1.55 var(--font);
@@ -974,4 +972,39 @@ table.see td:first-child {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* A ticked option with its explanation underneath. */
+.opt {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.opt input {
+  margin-top: 3px;
+  flex: none;
+}
+
+.timeline {
+  margin-top: 6px;
+}
+
+/* On a phone the network's name gives way before the wallet button does. */
+.top-right {
+  min-width: 0;
+}
+.top-right .net {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.top-right .btn {
+  flex: none;
 }

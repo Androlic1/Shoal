@@ -70,6 +70,50 @@ export const toolsAbi = [
   },
 ] as const
 
+const estimateOut = [
+  {
+    name: 'estimate',
+    type: 'tuple',
+    components: [
+      { name: 'curveQuote', type: 'uint256' },
+      { name: 'totalFee', type: 'uint256' },
+      { name: 'userPays', type: 'uint256' },
+      { name: 'userReceives', type: 'uint256' },
+      { name: 'tokenAmount', type: 'uint256' },
+      { name: 'executionPrice', type: 'uint256' },
+    ],
+  },
+] as const
+
+export const sellAbi = [
+  {
+    type: 'function',
+    name: 'estimateSell',
+    stateMutability: 'nonpayable',
+    inputs: [
+      { name: 'token', type: 'address' },
+      { name: 'trader', type: 'address' },
+      { name: 'amount', type: 'uint256' },
+      { name: 'options', type: 'uint256' },
+      { name: 'proof', type: 'bytes' },
+    ],
+    outputs: estimateOut,
+  },
+] as const
+
+/// What selling `amount` of a token on OpenFour would pay right now in native
+/// coin, after fees; null if OpenFour would not take the sale.
+export async function estimateSell(client: PublicClient, registry: Address, token: Address, amount: bigint, trader: Address): Promise<bigint | null> {
+  if (amount === 0n) return null
+  try {
+    const tools = await client.readContract({ address: registry, abi: registryAbi, functionName: 'openFourTool' })
+    const { result } = await client.simulateContract({ address: tools, abi: sellAbi, functionName: 'estimateSell', args: [token, trader, amount, 0n, '0x'], account: trader })
+    return result.userReceives === 0n ? null : result.userReceives
+  } catch {
+    return null
+  }
+}
+
 export const PHASES = ['Created', 'Trading', 'MigratePending', 'Migrated', 'Terminal', 'SoldOut'] as const
 
 export type OpenFourToken = {
@@ -94,7 +138,18 @@ export async function readOpenFourToken(client: PublicClient, registry: Address,
   ])
   const exists = t[17]
   if (!exists) {
-    return { exists, tradable: false, nativeQuoted: false, paused: false, phase: 'Unknown', name: '', symbol: '', presetId: 0n, antiSniper: false, reason: 'OpenFour does not know this token.' }
+    return {
+      exists,
+      tradable: false,
+      nativeQuoted: false,
+      paused: false,
+      phase: 'Unknown',
+      name: '',
+      symbol: '',
+      presetId: 0n,
+      antiSniper: false,
+      reason: 'OpenFour does not know this token.',
+    }
   }
   const phaseNo = await client.readContract({ address: t[10], abi: vaultAbi, functionName: 'phase' })
   const phase = PHASES[phaseNo] ?? 'Unknown'

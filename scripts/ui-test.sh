@@ -25,4 +25,4 @@ for _ in $(seq 1 40); do
   curl -sf "http://127.0.0.1:$SITE_PORT/" >/dev/null 2>&1 && break
   sleep 0.5
 done
-URL="http://127.0.0.1:$SITE_PORT" node web/test/ui.mjs
+URL="http://127.0.0.1:$SITE_PORT" RPC="http://127.0.0.1:$CHAIN_PORT" node web/test/ui.mjs

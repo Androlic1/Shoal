@@ -35,9 +35,23 @@ const vaultOf = async (k: Hex) => sdk.vaultFromSignature(await walletOf(k).signM
 const SIZE = parseEther('0.002')
 const now = async () => (await publicClient.getBlock()).timestamp
 
-const open = async (minTickets: number, commit: bigint, limit = 1n) => {
+// A price limit a real opener would set: a fifth under OpenFour's price for one ticket.
+const one = await sdk.estimateBuy(publicClient, REGISTRY, TOKEN, SIZE, shoal)
+const fair = one ? (one * 80n) / 100n : 1n
+
+const open = async (minTickets: number, commit: bigint, limit = fair) => {
   const t = await now()
-  return (await sdk.createRound(ctx(keys.deployer), { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: limit, minTickets, maxTickets: 200, commitEnd: t + commit, executeEnd: t + commit + 3600n })).id
+  return (
+    await sdk.createRound(ctx(keys.deployer), {
+      token: TOKEN,
+      ticketSize: SIZE,
+      minTokensPerTicket: limit,
+      minTickets,
+      maxTickets: 200,
+      commitEnd: t + commit,
+      executeEnd: t + commit + 3600n,
+    })
+  ).id
 }
 const buy = async (id: bigint, k: Hex, count: number) => {
   const tickets = await sdk.readTickets(publicClient, shoal, id)
@@ -76,7 +90,7 @@ const file = {
   shoal,
   tokens: [{ address: TOKEN, note: 'A token trading on OpenFour' }],
   relayerUrl: process.env.RELAYER_URL ?? '',
-  demo: { relayerKey: keys.relayer, wallets: keys.demo, feeBps: 100 },
+  demo: { relayerKey: keys.relayer, wallets: keys.demo, feeBps: 100, gift: '20000000000000' },
 }
 fs.writeFileSync(new URL('../web/src/deployments/local.generated.json', import.meta.url), JSON.stringify(file, null, 2) + '\n')
 console.log(`Shoal ${shoal} on chain ${chainId}; wrote web/src/deployments/local.generated.json`)

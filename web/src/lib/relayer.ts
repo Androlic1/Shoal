@@ -1,5 +1,6 @@
 import type { Hash } from 'viem'
-import { relay, RelayerClient, type RelayInfo, type RelayRequest } from '../../../sdk/src/relay'
+import { quoteSpend, relay, RelayerClient, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
+import type { Round } from '../../../sdk/src/round'
 import { network } from '../config'
 import { publicClient } from './chain'
 import { demoWallet } from './wallet'
@@ -9,6 +10,8 @@ export type Relayer = {
   /// relayer whose key is published in this page.
   kind: 'service' | 'built-in'
   info: () => Promise<RelayInfo>
+  /// What one spend of this round costs, with or without coin for the new address.
+  quote: (round: Round, action: 'claim' | 'refund', wantGift: boolean) => Promise<RelayQuote>
   send: (req: RelayRequest) => Promise<Hash>
 }
 
@@ -17,15 +20,18 @@ let queue: Promise<unknown> = Promise.resolve()
 export function getRelayer(): Relayer | null {
   if (network.relayerUrl) {
     const client = new RelayerClient(network.relayerUrl)
-    return { kind: 'service', info: () => client.info(), send: (req) => client.send(req) }
+    return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift) => client.quote(round.id, action, wantGift), send: (req) => client.send(req) }
   }
   if (network.test && network.demo) {
     const wallet = demoWallet(network.demo.relayerKey)
-    const info: RelayInfo = { chainId: network.chainId, shoal: network.shoal, relayer: wallet.account!.address, feeBps: network.demo.feeBps }
-    const ctx = { publicClient, wallet, shoal: network.shoal, chainId: network.chainId, feeBps: network.demo.feeBps }
+    const gift = BigInt(network.demo.gift ?? '0')
+    const relayer = wallet.account!.address
+    const info: RelayInfo = { chainId: network.chainId, shoal: network.shoal, relayer, feeBps: network.demo.feeBps, gift: gift.toString() }
+    const ctx = { publicClient, wallet, shoal: network.shoal, registry: network.registry, chainId: network.chainId, feeBps: network.demo.feeBps, gift }
     return {
       kind: 'built-in',
       info: async () => info,
+      quote: (round, action, wantGift) => quoteSpend({ ...ctx, relayer }, round, action, wantGift),
       // One at a time: the key is shared, and two sends at once would collide.
       send: (req) => {
         const next = queue.then(

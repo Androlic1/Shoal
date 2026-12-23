@@ -73,14 +73,15 @@ export async function execute(ctx: Ctx, id: bigint): Promise<Hash> {
   return send(ctx, request)
 }
 
-export type Spend = { id: bigint; proof: Proof; to: Address; relayer: Address; fee: bigint }
+export type Spend = { id: bigint; proof: Proof; to: Address; relayer: Address; fee: bigint; gift?: bigint }
 
 export async function claim(ctx: Ctx, s: Spend): Promise<Hash> {
   const { request } = await ctx.publicClient.simulateContract({
     address: ctx.shoal,
     abi: shoalAbi,
     functionName: 'claim',
-    args: [s.id, s.proof, s.to, s.relayer, s.fee],
+    args: [s.id, s.proof, s.to, s.relayer, s.fee, s.gift ?? 0n],
+    value: s.gift ?? 0n,
     account: account(ctx),
   })
   return send(ctx, request)

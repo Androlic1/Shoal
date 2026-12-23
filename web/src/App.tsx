@@ -72,8 +72,15 @@ export function App() {
           <div className="wrap">
             <span>Shoal. Open source, MIT licence. No owner, no upgrade, no pause.</span>
             <span>
-              Built on <a href="https://openfour.dev" target="_blank" rel="noreferrer">OpenFour</a> and{' '}
-              <a href="https://semaphore.pse.dev" target="_blank" rel="noreferrer">Semaphore</a>.
+              Built on{' '}
+              <a href="https://openfour.dev" target="_blank" rel="noreferrer">
+                OpenFour
+              </a>{' '}
+              and{' '}
+              <a href="https://semaphore.pse.dev" target="_blank" rel="noreferrer">
+                Semaphore
+              </a>
+              .
             </span>
           </div>
         </footer>

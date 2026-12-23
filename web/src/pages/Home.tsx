@@ -17,8 +17,8 @@ export function Home() {
             Buy together. <span>Hold privately.</span>
           </h1>
           <p className="lead">
-            A Shoal round gathers equal tickets for an OpenFour token and makes one buy for everyone, at one price. Then each ticket takes its share to any
-            address, with a zero-knowledge proof that says "one of the tickets" and never which.
+            A Shoal round gathers equal tickets for an OpenFour token and makes one buy for everyone, at one price. Then each ticket takes its share to any address, with a
+            zero-knowledge proof that says "one of the tickets" and never which.
           </p>
           <div className="row">
             <a className="btn primary big" href={network.test && network.demo ? '#/demo' : '#/new'}>
@@ -78,7 +78,13 @@ function RoundCard({ r, now }: { r: RoundView; now: number }) {
   const state = liveState(r, now)
   const pot = r.ticketSize * BigInt(r.tickets)
   const left =
-    state === 'Open' ? `Closes in ${duration(Number(r.commitEnd) - now)}` : state === 'Ready' ? `Buy within ${duration(Number(r.executeEnd) - now)}` : state === 'Bought' ? `${r.spent} of ${r.tickets} claimed` : `${r.spent} of ${r.tickets} paid back`
+    state === 'Open'
+      ? `Closes in ${duration(Number(r.commitEnd) - now)}`
+      : state === 'Ready'
+        ? `Buy within ${duration(Number(r.executeEnd) - now)}`
+        : state === 'Bought'
+          ? `${r.spent} of ${r.tickets} claimed`
+          : `${r.spent} of ${r.tickets} paid back`
   const fill = state === 'Open' || state === 'Ready' ? Math.min(100, (r.tickets / Math.max(r.minTickets, 1)) * 100) : r.tickets === 0 ? 0 : (r.spent / r.tickets) * 100
   return (
     <a className="card round-card stack" href={`#/round/${r.id}`} data-testid={`round-card-${r.id}`}>

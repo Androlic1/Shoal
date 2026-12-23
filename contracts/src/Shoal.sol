@@ -114,10 +114,25 @@ contract Shoal {
     );
     event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer);
     event Bought(
-        uint256 indexed id, uint256 tickets, uint256 nativeSpent, uint256 tokensBought, uint256 tokensPerTicket, uint256 nativeBackPerTicket
+        uint256 indexed id,
+        uint256 tickets,
+        uint256 nativeSpent,
+        uint256 tokensBought,
+        uint256 tokensPerTicket,
+        uint256 nativeBackPerTicket
     );
-    event Claimed(uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 tokens, uint256 feeTokens, uint256 nativeBack);
-    event Refunded(uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 amount, uint256 fee);
+    event Claimed(
+        uint256 indexed id,
+        uint256 nullifier,
+        address indexed to,
+        address indexed relayer,
+        uint256 tokens,
+        uint256 feeTokens,
+        uint256 native
+    );
+    event Refunded(
+        uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 amount, uint256 fee
+    );
 
     // ----------------------------------------------------------------- errors
 
@@ -199,7 +214,9 @@ contract Shoal {
         r.minTokensPerTicket = minTokensPerTicket;
         _trees[id]._insert(EMPTY_LEAF);
 
-        emit RoundCreated(id, token, msg.sender, ticketSize, minTokensPerTicket, minTickets, maxTickets, commitEnd, executeEnd);
+        emit RoundCreated(
+            id, token, msg.sender, ticketSize, minTokensPerTicket, minTickets, maxTickets, commitEnd, executeEnd
+        );
     }
 
     /// Buys one ticket per commitment. A commitment is the public part of a
@@ -258,25 +275,36 @@ contract Shoal {
     // ------------------------------------------------------------------ spend
 
     /// Takes one ticket's share to `to`. The proof shows the caller's ticket is
-    /// one of the round's without showing which. `relayer` and `feeTokens` are
-    /// part of what the proof signs, so whoever sends the transaction cannot
-    /// change them or the recipient.
-    function claim(uint256 id, Proof calldata proof, address to, address relayer, uint256 feeTokens) external nonReentrant {
+    /// one of the round's without showing which. `relayer`, `feeTokens` and
+    /// `gift` are part of what the proof signs, so whoever sends the transaction
+    /// cannot change them or the recipient.
+    ///
+    /// `gift` is native coin the sender adds for `to`, so that a new address can
+    /// pay network fees without ever being funded from its owner's old wallet.
+    /// A relayer adds it and is paid for it inside `feeTokens`.
+    function claim(uint256 id, Proof calldata proof, address to, address relayer, uint256 feeTokens, uint256 gift)
+        external
+        payable
+        nonReentrant
+    {
         Round storage r = _rounds[id];
         State s = _state(r);
         if (s != State.Bought) revert WrongState(s);
         if (to == address(0)) revert NoRecipient();
+        if (msg.value != gift) revert WrongValue();
         uint256 share = r.tokensPerTicket;
-        if (feeTokens > (share * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && feeTokens != 0)) revert FeeTooHigh();
+        if (feeTokens > (share * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && feeTokens != 0)) {
+            revert FeeTooHigh();
+        }
 
-        _spend(id, r, proof, messageFor(ACTION_CLAIM, to, relayer, feeTokens));
+        _spend(id, r, proof, messageFor(ACTION_CLAIM, to, relayer, feeTokens, gift));
 
-        uint256 nativeBack = r.nativeBackPerTicket;
-        emit Claimed(id, proof.nullifier, to, relayer, share - feeTokens, feeTokens, nativeBack);
+        uint256 native = r.nativeBackPerTicket + gift;
+        emit Claimed(id, proof.nullifier, to, relayer, share - feeTokens, feeTokens, native);
 
         _sendToken(r.token, to, share - feeTokens);
         if (feeTokens != 0) _sendToken(r.token, relayer, feeTokens);
-        if (nativeBack != 0) _sendNative(to, nativeBack);
+        if (native != 0) _sendNative(to, native);
     }
 
     /// Pays one ticket back from a round whose buy was never made.
@@ -288,7 +316,7 @@ contract Shoal {
         uint256 amount = r.ticketSize;
         if (fee > (amount * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && fee != 0)) revert FeeTooHigh();
 
-        _spend(id, r, proof, messageFor(ACTION_REFUND, to, relayer, fee));
+        _spend(id, r, proof, messageFor(ACTION_REFUND, to, relayer, fee, 0));
 
         emit Refunded(id, proof.nullifier, to, relayer, amount - fee, fee);
 
@@ -340,7 +368,9 @@ contract Shoal {
         if (end > all.length) end = all.length;
         if (start >= end) return new uint256[](0);
         out = new uint256[](end - start);
-        for (uint256 i = start; i < end; ++i) out[i - start] = all[i];
+        for (uint256 i = start; i < end; ++i) {
+            out[i - start] = all[i];
+        }
     }
 
     /// The scope under which a ticket is spent. It names the chain, this
@@ -350,9 +380,13 @@ contract Shoal {
         return uint256(keccak256(abi.encode("shoal.spend", block.chainid, address(this), id)));
     }
 
-    /// What a spend proof must sign.
-    function messageFor(uint8 action, address to, address relayer, uint256 fee) public pure returns (uint256) {
-        return uint256(keccak256(abi.encode(action, to, relayer, fee)));
+    /// What a spend proof must sign. `gift` is zero for a refund.
+    function messageFor(uint8 action, address to, address relayer, uint256 fee, uint256 gift)
+        public
+        pure
+        returns (uint256)
+    {
+        return uint256(keccak256(abi.encode(action, to, relayer, fee, gift)));
     }
 
     // -------------------------------------------------------------- internals
@@ -395,7 +429,8 @@ contract Shoal {
     }
 
     function _requireTradable(address core, address token) private view {
-        (,,,,,,,,, address quoteAsset, address vault,,,,,,, bool exists, bool paused,) = IOpenFourCore(core).tokens(token);
+        (,,,,,,,,, address quoteAsset, address vault,,,,,,, bool exists, bool paused,) =
+            IOpenFourCore(core).tokens(token);
         if (!exists) revert NotAnOpenFourToken();
         if (quoteAsset != IOpenFourCore(core).wrappedNative()) revert QuoteNotNative();
         if (paused || IOpenFourVault(vault).phase() != 1) revert TokenNotTradable();

@@ -17,9 +17,13 @@ interface IOpenFourCore {
     /// Buys as many tokens as `maxPayAmount` affords and reverts below
     /// `minAmountOut`. For a token quoted in wrapped native, the budget is sent
     /// as `msg.value` and what is not spent comes back to the caller.
-    function buyByBudget(address token, uint256 maxPayAmount, uint256 minAmountOut, uint256 options, bytes calldata proof)
-        external
-        payable;
+    function buyByBudget(
+        address token,
+        uint256 maxPayAmount,
+        uint256 minAmountOut,
+        uint256 options,
+        bytes calldata proof
+    ) external payable;
 
     function wrappedNative() external view returns (address);
 

@@ -7,7 +7,7 @@ import { ACTION_CLAIM } from '../../../sdk/src/constants'
 import { findTickets, nextCommitments, vaultFromSignature, vaultMessage } from '../../../sdk/src/keys'
 import { estimateBuy } from '../../../sdk/src/openfour'
 import { proveSpend } from '../../../sdk/src/proof'
-import { relayFee, relayRequest } from '../../../sdk/src/relay'
+import { relayRequest } from '../../../sdk/src/relay'
 import { readRound, readTickets, readToken } from '../../../sdk/src/round'
 import { Addr, Busy, Tx } from '../components/ui'
 import { ARTIFACTS, network } from '../config'
@@ -69,21 +69,34 @@ export function DemoPage() {
       // 1. A round.
       set(0, { state: 'now', detail: 'Asking OpenFour for its price…' })
       const total = COUNTS.reduce((a, b) => a + b, 0)
-      const quote = await estimateBuy(publicClient, network.registry, token, SIZE * BigInt(total), network.shoal)
-      if (!quote) throw new Error('OpenFour gives no price for this token right now.')
-      const limit = ((quote / BigInt(total)) * 80n) / 100n
+      const price = await estimateBuy(publicClient, network.registry, token, SIZE * BigInt(total), network.shoal)
+      if (!price) throw new Error('OpenFour gives no price for this token right now.')
+      const limit = ((price / BigInt(total)) * 80n) / 100n
       const now = (await publicClient.getBlock()).timestamp
       const commitEnd = now + BigInt(WINDOW)
-      const made = await actions.createRound(ctx(0), { token, ticketSize: SIZE, minTokensPerTicket: limit, minTickets: 2, maxTickets: 50, commitEnd, executeEnd: commitEnd + 3600n })
+      const made = await actions.createRound(ctx(0), {
+        token,
+        ticketSize: SIZE,
+        minTokensPerTicket: limit,
+        minTickets: 2,
+        maxTickets: 50,
+        commitEnd,
+        executeEnd: commitEnd + 3600n,
+      })
       const id = made.id
       add(0, made.hash)
-      set(0, { state: 'done', detail: `Round ${id} for ${info.symbol}: tickets of ${amount(SIZE)} ${network.currency}, sold for ${WINDOW} seconds, at least ${amount(limit, info.decimals)} ${info.symbol} per ticket.` })
+      set(0, {
+        state: 'done',
+        detail: `Round ${id} for ${info.symbol}: tickets of ${amount(SIZE)} ${network.currency}, sold for ${WINDOW} seconds, at least ${amount(limit, info.decimals)} ${info.symbol} per ticket.`,
+      })
 
       // 2. Tickets.
       at = 1
       set(1, { state: 'now' })
       const vaults = await Promise.all(
-        wallets.map(async (w) => vaultFromSignature(await w.signMessage({ account: w.account!, message: vaultMessage(network.chainId, network.shoal) }), network.chainId, network.shoal)),
+        wallets.map(async (w) =>
+          vaultFromSignature(await w.signMessage({ account: w.account!, message: vaultMessage(network.chainId, network.shoal) }), network.chainId, network.shoal),
+        ),
       )
       for (let i = 0; i < 3; i++) {
         const tickets = await readTickets(publicClient, network.shoal, id)
@@ -116,7 +129,7 @@ export function DemoPage() {
       const relayer = getRelayer()
       if (!relayer) throw new Error('No relayer is set up.')
       const rinfo = await relayer.info()
-      const fee = relayFee(rinfo.feeBps, round.tokensPerTicket)
+      const quote = await relayer.quote(round, 'claim', true)
       const tickets = await readTickets(publicClient, network.shoal, id)
       const receivers: Address[] = []
       let n = 0
@@ -125,16 +138,29 @@ export function DemoPage() {
           n++
           set(4, { detail: `Making proof ${n} of ${total} in this browser…` })
           const to = privateKeyToAccount(generatePrivateKey()).address
-          const proof = await proveSpend(t.identity, tickets, { chainId: network.chainId, shoal: network.shoal, round: id, action: ACTION_CLAIM, to, relayer: rinfo.relayer, fee }, ARTIFACTS)
+          const proof = await proveSpend(
+            t.identity,
+            tickets,
+            { chainId: network.chainId, shoal: network.shoal, round: id, action: ACTION_CLAIM, to, relayer: rinfo.relayer, ...quote },
+            ARTIFACTS,
+          )
           set(4, { detail: `Sending claim ${n} of ${total} through the relayer…` })
-          add(4, await relayer.send(relayRequest(network.chainId, network.shoal, id, 'claim', to, rinfo.relayer, fee, proof)))
+          add(4, await relayer.send(relayRequest(network.chainId, network.shoal, id, 'claim', to, rinfo.relayer, quote, proof)))
           receivers.push(to)
           if (!alive.current) return
         }
       }
       const held = await Promise.all(receivers.map((a) => publicClient.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [a] })))
-      if (!held.every((h) => h === round.tokensPerTicket - fee)) throw new Error('A new address does not hold what it should.')
-      set(4, { state: 'done', detail: `${total} new addresses hold ${amount(round.tokensPerTicket - fee, info.decimals)} ${info.symbol} each. The relayer kept ${rinfo.feeBps / 100}%.` })
+      if (!held.every((h) => h === round.tokensPerTicket - quote.fee)) throw new Error('A new address does not hold what it should.')
+      const coin = await Promise.all(receivers.map((a) => publicClient.getBalance({ address: a })))
+      if (!coin.every((c) => c >= quote.gift)) throw new Error('A new address did not get its coin for fees.')
+      set(4, {
+        state: 'done',
+        detail:
+          `${total} new addresses hold ${amount(round.tokensPerTicket - quote.fee, info.decimals)} ${info.symbol} each` +
+          (quote.gift > 0n ? ` and ${amount(quote.gift)} ${network.currency} for network fees, which the relayer added and was paid for in ${info.symbol}.` : '.') +
+          ' None of them was ever funded by a wallet that paid.',
+      })
 
       // 6. The audit.
       at = 5
@@ -149,7 +175,7 @@ export function DemoPage() {
         symbol: info.symbol,
         payers: wallets.map((w, i) => ({ payer: w.account!.address, tickets: COUNTS[i]! })),
         receivers,
-        share: amount(round.tokensPerTicket - fee, info.decimals),
+        share: amount(round.tokensPerTicket - quote.fee, info.decimals),
       })
     } catch (e) {
       set(at, { state: 'fail', detail: reason(e) })
@@ -164,8 +190,8 @@ export function DemoPage() {
       <div>
         <h2>Watch a whole round, live</h2>
         <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
-          One button runs a real round on {network.name} with three demo wallets: tickets, the one buy through OpenFour, private claims, and the check. Every
-          step is a real transaction you can open. It takes about a minute and a half.
+          One button runs a real round on {network.name} with three demo wallets: tickets, the one buy through OpenFour, private claims, and the check. Every step is a real
+          transaction you can open. It takes about a minute and a half.
         </p>
       </div>
       <div className="grid-2">
@@ -228,8 +254,8 @@ export function DemoPage() {
                 </div>
               </div>
               <div className="note good">
-                Two lists, and nothing on chain that joins a line on the left to a line on the right. Every claim was sent by the relayer and every proof says only
-                "one of the five tickets".
+                Two lists, and nothing on chain that joins a line on the left to a line on the right. Every claim was sent by the relayer and every proof says only "one of the five
+                tickets".
               </div>
               <a className="btn" href={`#/round/${result.round}`}>
                 Open round {result.round.toString()}
@@ -239,8 +265,7 @@ export function DemoPage() {
             <div className="card stack">
               <h3>What you will see</h3>
               <p className="muted">
-                At the end the page puts two lists side by side: the wallets that paid, and the addresses that hold the tokens. The point of Shoal is that nothing
-                joins them.
+                At the end the page puts two lists side by side: the wallets that paid, and the addresses that hold the tokens. The point of Shoal is that nothing joins them.
               </p>
             </div>
           )}

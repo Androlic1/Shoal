@@ -1,20 +1,26 @@
 // The Shoal relayer: sends claims and refunds for ticket holders whose fresh
 // address has no coin for gas, and is paid the fee the proof names.
 //
-//   RPC_URL=...  SHOAL=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [PORT=8787] [ORIGIN=*]  npx tsx relayer/server.ts
+//   RPC_URL=...  SHOAL=0x...  REGISTRY=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [GIFT_WEI=20000000000000]
+//   [PORT=8787] [ORIGIN=*]  npx tsx relayer/server.ts
 //
 // It never learns which ticket a request spends, and cannot change where the
 // money goes. It does see the address of whoever connects to it; see README.
 import http from 'node:http'
 import { createPublicClient, createWalletClient, http as transport, isAddress, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { relay, RelayRefused, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
+import { quoteSpend, relay, RelayRefused, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
+import { readRound } from '../sdk/src/round.js'
 
 export type RelayerOptions = {
   rpcUrl: string
   shoal: Address
+  /// OpenFour's Registry, used to price a gift.
+  registry: Address
   key: Hex
   feeBps: number
+  /// The most native coin added to a claim for the new address, in wei.
+  gift: bigint
   origin: string
   /// Requests one address may make per minute.
   perMinute: number
@@ -28,8 +34,8 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
   const chainId = await publicClient.getChainId()
   const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: { default: { http: [o.rpcUrl] } } }
   const wallet = createWalletClient({ account, chain, transport: transport(o.rpcUrl) })
-  const info: RelayInfo = { chainId, shoal: o.shoal, relayer: account.address, feeBps: o.feeBps }
-  const ctx = { publicClient: createPublicClient({ chain, transport: transport(o.rpcUrl) }), wallet, shoal: o.shoal, chainId, feeBps: o.feeBps }
+  const info: RelayInfo = { chainId, shoal: o.shoal, relayer: account.address, feeBps: o.feeBps, gift: o.gift.toString() }
+  const ctx = { publicClient: createPublicClient({ chain, transport: transport(o.rpcUrl) }), wallet, shoal: o.shoal, registry: o.registry, chainId, feeBps: o.feeBps, gift: o.gift }
 
   // One transaction at a time, so that nonces never collide.
   let queue: Promise<unknown> = Promise.resolve()
@@ -64,11 +70,29 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
       })
       res.end(JSON.stringify(body))
     }
-    const path = (req.url ?? '/').split('?')[0]
+    const [path, query = ''] = (req.url ?? '/').split('?')
     if (req.method === 'OPTIONS') return reply(204, {})
     if (req.method === 'GET' && path === '/info') return reply(200, info)
+    const who = req.socket.remoteAddress ?? 'unknown'
+    if (req.method === 'GET' && path === '/quote') {
+      if (!allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
+      const q = new URLSearchParams(query)
+      const round = q.get('round') ?? ''
+      const action = q.get('action')
+      if (!/^\d{1,30}$/.test(round) || (action !== 'claim' && action !== 'refund')) return reply(400, { error: 'Bad request.' })
+      readRound(ctx.publicClient, o.shoal, BigInt(round))
+        .then((r) => {
+          if (r.state !== (action === 'claim' ? 'Bought' : 'Failed')) throw new Error('wrong state')
+          return quoteSpend({ ...ctx, relayer: account.address }, r, action, q.get('gift') === '1')
+        })
+        .then(
+          (quote) => reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString() }),
+          () => reply(400, { error: 'No quote for this round.' }),
+        )
+      return
+    }
     if (req.method !== 'POST' || path !== '/relay') return reply(404, { error: 'Not found.' })
-    if (!allowed(req.socket.remoteAddress ?? 'unknown')) return reply(429, { error: 'Too many requests. Try again in a minute.' })
+    if (!allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
 
     let size = 0
     const chunks: Buffer[] = []
@@ -114,9 +138,18 @@ if (isMain) {
     return v
   }
   const shoal = need('SHOAL')
+  const registry = need('REGISTRY')
   const key = need('RELAYER_KEY')
   if (!isAddress(shoal)) {
     console.error('SHOAL is not an address.')
+    process.exit(2)
+  }
+  if (!isAddress(registry)) {
+    console.error('REGISTRY is not an address.')
+    process.exit(2)
+  }
+  if (!/^\d{1,30}$/.test(process.env.GIFT_WEI ?? '0')) {
+    console.error('GIFT_WEI must be a whole number of wei.')
     process.exit(2)
   }
   if (!/^0x[0-9a-fA-F]{64}$/.test(key)) {
@@ -130,8 +163,17 @@ if (isMain) {
   }
   const port = Number(process.env.PORT ?? 8787)
   const { info } = await startRelayer(
-    { rpcUrl: need('RPC_URL'), shoal, key: key as Hex, feeBps, origin: process.env.ORIGIN ?? '*', perMinute: Number(process.env.PER_MINUTE ?? 20) },
+    {
+      rpcUrl: need('RPC_URL'),
+      shoal,
+      registry,
+      key: key as Hex,
+      feeBps,
+      gift: BigInt(process.env.GIFT_WEI ?? '20000000000000'),
+      origin: process.env.ORIGIN ?? '*',
+      perMinute: Number(process.env.PER_MINUTE ?? 20),
+    },
     port,
   )
-  console.log(`Shoal relayer ${info.relayer} on chain ${info.chainId}, fee ${info.feeBps / 100}%, port ${port}`)
+  console.log(`Shoal relayer ${info.relayer} on chain ${info.chainId}, fee ${info.feeBps / 100}%, gift up to ${info.gift} wei, port ${port}`)
 }

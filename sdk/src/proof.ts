@@ -24,22 +24,13 @@ export function groupOf(tickets: readonly bigint[]): Group {
 
 /// Same value as the contract's spendScope(id).
 export function spendScope(chainId: number, shoal: Address, round: bigint): bigint {
-  return BigInt(
-    keccak256(
-      encodeAbiParameters(
-        [{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }],
-        ['shoal.spend', BigInt(chainId), shoal, round],
-      ),
-    ),
-  )
+  return BigInt(keccak256(encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }], ['shoal.spend', BigInt(chainId), shoal, round])))
 }
 
-/// Same value as the contract's messageFor(action, to, relayer, fee).
-export function messageFor(action: number, to: Address, relayer: Address, fee: bigint): bigint {
+/// Same value as the contract's messageFor(action, to, relayer, fee, gift).
+export function messageFor(action: number, to: Address, relayer: Address, fee: bigint, gift = 0n): bigint {
   return BigInt(
-    keccak256(
-      encodeAbiParameters([{ type: 'uint8' }, { type: 'address' }, { type: 'address' }, { type: 'uint256' }], [action, to, relayer, fee]),
-    ),
+    keccak256(encodeAbiParameters([{ type: 'uint8' }, { type: 'address' }, { type: 'address' }, { type: 'uint256' }, { type: 'uint256' }], [action, to, relayer, fee, gift])),
   )
 }
 
@@ -84,14 +75,18 @@ export type SpendRequest = {
   to: Address
   relayer?: Address
   fee?: bigint
+  /// Native coin the sender of a claim adds for `to`. Zero for a refund.
+  gift?: bigint
 }
 
 /// A proof that spends one ticket: a claim of its share, or its refund.
 export async function proveSpend(identity: Identity, tickets: readonly bigint[], req: SpendRequest, artifacts: Artifacts): Promise<Proof> {
   const relayer = req.relayer ?? zeroAddress
   const fee = req.fee ?? 0n
+  const gift = req.gift ?? 0n
   if (relayer === zeroAddress && fee !== 0n) throw new Error('A fee needs a relayer.')
-  return prove(identity, tickets, messageFor(req.action, req.to, relayer, fee), spendScope(req.chainId, req.shoal, req.round), artifacts)
+  if (req.action === ACTION_REFUND && gift !== 0n) throw new Error('A refund carries no gift.')
+  return prove(identity, tickets, messageFor(req.action, req.to, relayer, fee, gift), spendScope(req.chainId, req.shoal, req.round), artifacts)
 }
 
 /// A backer pass: proof of holding a ticket of the round, good once per label.
@@ -190,7 +185,6 @@ export async function verifyOffchain(p: Proof): Promise<boolean> {
     points: p.points.map((x) => x.toString()) as never,
   })
 }
-
 
 /// Semaphore's reduction of a message or scope into the proof's field.
 function toField(value: bigint): bigint {

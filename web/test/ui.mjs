@@ -5,6 +5,15 @@ import { createRequire } from 'node:module'
 const { chromium } = createRequire(import.meta.url)('playwright')
 
 const URL_ = process.env.URL ?? 'http://127.0.0.1:5173'
+const RPC = process.env.RPC ?? 'http://127.0.0.1:8547'
+const coinOf = async (address) => {
+  const r = await fetch(RPC, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getBalance', params: [address, 'latest'] }),
+  })
+  return BigInt((await r.json()).result)
+}
 const SHOTS = process.env.SHOTS
 let failures = 0
 const check = (name, ok, detail = '') => {
@@ -51,7 +60,7 @@ try {
   await page.getByRole('button', { name: 'One ticket more' }).click()
   check('The stepper counts to two', (await page.getByTestId('count').innerText()) === '2')
   await page.getByTestId('quote').waitFor()
-  check('OpenFour\'s price is shown against the limit', (await page.getByTestId('quote').innerText()).includes('each ticket would get about'))
+  check("OpenFour's price is shown against the limit", (await page.getByTestId('quote').innerText()).includes('each ticket would get about'))
   await page.getByTestId('buy').click()
   await toast('You hold 2 more tickets')
   await page.waitForFunction((n) => Number(document.querySelector('[data-testid="tickets-sold"]')?.textContent) === n, before + 2)
@@ -81,10 +90,14 @@ try {
   await page.getByTestId('saved').check()
   await page.getByRole('button', { name: 'One fewer' }).click()
   await page.getByRole('button', { name: 'One fewer' }).click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="gift-terms"]')?.textContent?.includes('The relayer adds'))
+  check('The relayer prices a gift of coin for the new address', await page.getByTestId('gift').isChecked())
+  check('The new address holds no coin before the claim', (await coinOf(fresh)) === 0n)
   await shot('round-claim')
   await page.getByTestId('spend').click()
   await toast('1 ticket claimed')
   check('One ticket is claimed through the relayer', (await page.getByTestId('done').locator('li').count()) === 1)
+  check('The new address now holds coin for fees, never funded by its owner', (await coinOf(fresh)) >= 20_000_000_000_000n)
   await page.waitForFunction(() => /2 still/.test(document.querySelector('[data-testid="ticket-status"]')?.textContent ?? ''))
   check('Two tickets remain to claim', true)
 
@@ -171,7 +184,11 @@ try {
   await page.getByTestId('demo-run').click()
   await page.getByTestId('demo-result').waitFor({ timeout: 300_000 })
   const states = await page.locator('[data-testid^="demo-step-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-state')))
-  check('The live demo finishes every step', states.every((s) => s === 'done'), states.join(','))
+  check(
+    'The live demo finishes every step',
+    states.every((s) => s === 'done'),
+    states.join(','),
+  )
   check('It ends with five receiving addresses', (await page.getByTestId('demo-result').locator('ul').nth(1).locator('li').count()) === 5)
   await shot('demo')
 
