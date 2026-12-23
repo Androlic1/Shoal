@@ -7,6 +7,7 @@ import { DemoPage } from './pages/Demo'
 import { Home } from './pages/Home'
 import { How } from './pages/How'
 import { NewRound } from './pages/NewRound'
+import { DisclosePage } from './pages/Disclose'
 import { PassPage } from './pages/Pass'
 import { RoundPage } from './pages/Round'
 
@@ -42,6 +43,7 @@ function Page({ route }: { route: string }) {
   if (round) return <RoundPage key={round[1]} id={BigInt(round[1]!)} />
   if (route === '/new') return <NewRound />
   if (route === '/pass') return <PassPage />
+  if (route === '/disclose') return <DisclosePage />
   if (route === '/how') return <How />
   if (route === '/demo') return <DemoPage />
   if (route === '/') return <Home />

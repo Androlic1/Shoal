@@ -9,6 +9,7 @@ const links: [string, string][] = [
   ['#/', 'Rounds'],
   ['#/new', 'Open a round'],
   ['#/pass', 'Backer pass'],
+  ['#/disclose', 'Disclose'],
   ['#/how', 'How it works'],
 ]
 

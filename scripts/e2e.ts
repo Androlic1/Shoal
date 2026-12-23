@@ -15,7 +15,8 @@ const REGISTRY = (process.env.REGISTRY ?? '0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb31
 const ARTIFACTS = { base: new URL('../web/public/artifacts', import.meta.url).pathname }
 if (!TOKEN) throw new Error('Set TOKEN to an OpenFour token that is trading.')
 
-const chain = { ...bsc, rpcUrls: { default: { http: [RPC] } } }
+// The chain is whatever the node says it is: BNB Chain, its testnet, or a local copy of either.
+const chain = { ...bsc, id: await createPublicClient({ transport: http(RPC) }).getChainId(), rpcUrls: { default: { http: [RPC] } } }
 const publicClient = createPublicClient({ chain, transport: http(RPC) })
 const test = createTestClient({ chain, transport: http(RPC), mode: 'anvil' })
 let failures = 0
@@ -194,6 +195,29 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   await refused('a refund of a bought round', (r) => ({ ...r, action: 'refund' }))
 }
 
+// A disclosure: buyer 1 opens one ticket to an auditor, and only that one.
+{
+  const mine = sdk.findTickets(vaults[0]!, id, tickets)
+  const d = await sdk.disclose(publicClient, chainId, shoal, vaults[0]!, id, mine[1]!.n, 'for the auditor')
+  const r = await sdk.checkDisclosure(publicClient, chainId, shoal, sdk.parseDisclosure(JSON.stringify(d)))
+  check(
+    'A disclosure shows who paid for the ticket and where its payout went',
+    r.payer === buyers[0]!.account.address && r.index === mine[1]!.index && fresh.includes(r.paidTo) && r.paidAs === 'claim',
+  )
+  const other = sdk.spendNullifier(mine[0]!.identity, chainId, shoal, id)
+  check('It opens that ticket only', !JSON.stringify(d).includes(other.toString()) && d.ticketSecret !== sdk.ticketSeed(vaults[0]!, id, mine[0]!.n))
+  const fake = await sdk.checkDisclosure(publicClient, chainId, shoal, { ...d, ticketSecret: `0x${'ab'.repeat(32)}` }).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check('A made-up ticket secret is refused', fake !== null && /no such ticket/.test(fake.message))
+  const elsewhere = await sdk.checkDisclosure(publicClient, chainId, shoal, { ...d, chainId: 1 }).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check('A disclosure for another network is refused', elsewhere !== null)
+}
+
 // A backer pass, checked by the contract, and bound to its holder.
 {
   const t = sdk.findTickets(vaults[1]!, id, tickets)[0]!
@@ -232,6 +256,11 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   const mine = sdk.findTickets(vaults[2]!, r2.id, t2)
   const to = privateKeyToAccount(generatePrivateKey()).address
   const rfee = sdk.relayFee(100, SIZE)
+  const early = await sdk.disclose(publicClient, chainId, shoal, vaults[2]!, r2.id, mine[0]!.n).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check('A ticket that is not paid out cannot be disclosed', early !== null && /not paid out/.test(early.message))
   const proof = await sdk.proveSpend(
     mine[0]!.identity,
     t2,
@@ -240,6 +269,8 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   )
   await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, r2.id, 'refund', to, relayerWallet.account.address, { fee: rfee, gift: 0n }, proof))
   check('Its single ticket is paid back', (await publicClient.getBalance({ address: to })) === SIZE - rfee)
+  const back = await sdk.checkDisclosure(publicClient, chainId, shoal, await sdk.disclose(publicClient, chainId, shoal, vaults[2]!, r2.id, mine[0]!.n))
+  check('A disclosure of a refunded ticket shows the refund', back.paidAs === 'refund' && back.paidTo === to && back.payer === buyers[2]!.account.address)
 }
 
 // The audit anyone can run.

@@ -414,6 +414,23 @@ contract ShoalTest is Test {
         shoal.claim{value: 1}(id, p, fresh, address(0), 0, 0);
     }
 
+    function test_payers_and_payouts_are_readable() public {
+        uint256 id = _bought(3);
+        // _bought sells its tickets from this test contract's buyers; whoever paid is recorded per ticket
+        address payer0 = shoal.payerOf(id, 0);
+        assertTrue(payer0 != address(0));
+        vm.expectRevert();
+        shoal.payerOf(id, 3);
+        assertEq(shoal.paidTo(id, 111), address(0));
+        assertFalse(shoal.nullifierUsed(id, 111));
+        Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
+        shoal.claim(id, p, fresh, address(0), 0, 0);
+        assertEq(shoal.paidTo(id, 111), fresh);
+        assertTrue(shoal.nullifierUsed(id, 111));
+        // another round knows nothing of it
+        assertEq(shoal.paidTo(id + 1, 111), address(0));
+    }
+
     function test_claim_refuses_a_spent_ticket() public {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));

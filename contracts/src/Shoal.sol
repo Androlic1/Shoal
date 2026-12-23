@@ -95,7 +95,11 @@ contract Shoal {
     /// the contract alone, without an indexer.
     mapping(uint256 => uint256[]) private _tickets;
     /// round => nullifier => used. One ticket is spent once: claimed or paid back.
-    mapping(uint256 => mapping(uint256 => bool)) public nullifierUsed;
+    /// Who paid for each ticket, in ticket order. Public on chain anyway; kept
+    /// readable so that a holder's own disclosure can be checked without logs.
+    mapping(uint256 => address[]) private _payers;
+    /// Where each spent ticket's payout went, by nullifier. Zero if unspent.
+    mapping(uint256 => mapping(uint256 => address)) private _paidTo;
 
     uint256 private _lock = 1;
 
@@ -236,6 +240,7 @@ contract Shoal {
             // The tree refuses zero, values outside the field, and repeats.
             tree._insert(commitments[i]);
             _tickets[id].push(commitments[i]);
+            _payers[id].push(msg.sender);
             emit Ticket(id, index + i, commitments[i], msg.sender);
         }
         r.tickets = uint32(index + n);
@@ -297,7 +302,7 @@ contract Shoal {
             revert FeeTooHigh();
         }
 
-        _spend(id, r, proof, messageFor(ACTION_CLAIM, to, relayer, feeTokens, gift));
+        _spend(id, r, proof, messageFor(ACTION_CLAIM, to, relayer, feeTokens, gift), to);
 
         uint256 native = r.nativeBackPerTicket + gift;
         emit Claimed(id, proof.nullifier, to, relayer, share - feeTokens, feeTokens, native);
@@ -316,7 +321,7 @@ contract Shoal {
         uint256 amount = r.ticketSize;
         if (fee > (amount * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && fee != 0)) revert FeeTooHigh();
 
-        _spend(id, r, proof, messageFor(ACTION_REFUND, to, relayer, fee, 0));
+        _spend(id, r, proof, messageFor(ACTION_REFUND, to, relayer, fee, 0), to);
 
         emit Refunded(id, proof.nullifier, to, relayer, amount - fee, fee);
 
@@ -362,6 +367,21 @@ contract Shoal {
     /// The round's tickets from `start`, at most `count` of them, in the order
     /// they were bought. With the empty first leaf in front, these are the
     /// leaves of the round's tree.
+    /// Whether a ticket with this nullifier has been paid out in this round.
+    function nullifierUsed(uint256 id, uint256 nullifier) external view returns (bool) {
+        return _paidTo[id][nullifier] != address(0);
+    }
+
+    /// The address a spent ticket's payout went to; zero if it is unspent.
+    function paidTo(uint256 id, uint256 nullifier) external view returns (address) {
+        return _paidTo[id][nullifier];
+    }
+
+    /// The wallet that paid for the ticket at `index` of a round.
+    function payerOf(uint256 id, uint256 index) external view returns (address) {
+        return _payers[id][index];
+    }
+
     function ticketsOf(uint256 id, uint256 start, uint256 count) external view returns (uint256[] memory out) {
         uint256[] storage all = _tickets[id];
         uint256 end = start + count;
@@ -400,15 +420,15 @@ contract Shoal {
         return State.Failed;
     }
 
-    function _spend(uint256 id, Round storage r, Proof calldata proof, uint256 message) private {
+    function _spend(uint256 id, Round storage r, Proof calldata proof, uint256 message, address to) private {
         if (proof.scope != spendScope(id)) revert WrongScope();
         if (proof.message != message) revert WrongMessage();
         LeanIMTData storage tree = _trees[id];
         if (proof.merkleTreeRoot != tree._root()) revert WrongRoot();
         if (proof.merkleTreeDepth != tree.depth) revert WrongDepth();
-        if (nullifierUsed[id][proof.nullifier]) revert TicketAlreadySpent();
+        if (_paidTo[id][proof.nullifier] != address(0)) revert TicketAlreadySpent();
         if (!_verify(proof)) revert InvalidProof();
-        nullifierUsed[id][proof.nullifier] = true;
+        _paidTo[id][proof.nullifier] = to;
         r.spent += 1;
     }
 

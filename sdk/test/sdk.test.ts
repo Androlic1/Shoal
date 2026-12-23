@@ -154,6 +154,31 @@ describe('proofs', () => {
   }, 60_000)
 })
 
+describe('disclosures', () => {
+  it('reads back what it wrote and refuses anything else', () => {
+    const d = { kind: 'shoal-disclosure', version: 1, chainId: 56, shoal: SHOAL, round: '3', ticketSecret: `0x${'11'.repeat(32)}`, note: 'x' }
+    expect(sdk.parseDisclosure(JSON.stringify(d))).toEqual(d)
+    for (const bad of [
+      '',
+      'null',
+      '{}',
+      JSON.stringify({ ...d, kind: 'shoal-pass' }),
+      JSON.stringify({ ...d, ticketSecret: '0x11' }),
+      JSON.stringify({ ...d, round: '-1' }),
+      JSON.stringify({ ...d, shoal: 'x' }),
+      JSON.stringify({ ...d, note: 5 }),
+    ])
+      expect(() => sdk.parseDisclosure(bad)).toThrow()
+  })
+
+  it('gives each ticket its own secret, which stands for that ticket', () => {
+    const v = sdk.randomVault(56, SHOAL)
+    expect(sdk.ticketSeed(v, 1n, 0)).not.toBe(sdk.ticketSeed(v, 1n, 1))
+    expect(sdk.ticketSeed(v, 1n, 0)).not.toBe(sdk.ticketSeed(v, 2n, 0))
+    expect(sdk.identityFromSeed(sdk.ticketSeed(v, 1n, 0)).commitment).toBe(sdk.ticketIdentity(v, 1n, 0).commitment)
+  })
+})
+
 describe('relayer fees', () => {
   it('takes the stated part, rounded down', () => {
     expect(sdk.relayFee(100, 10_000n)).toBe(100n)

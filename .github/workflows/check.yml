@@ -1,0 +1,24 @@
+name: check
+on:
+  push:
+  pull_request:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: foundry-rs/foundry-toolchain@v1
+      - run: npm ci
+      - run: forge install foundry-rs/forge-std --no-git
+      - run: forge build
+      - run: npx playwright install --with-deps chromium
+      # The checks against live OpenFour run on a private copy of BNB Chain.
+      - run: scripts/check.sh
+        env:
+          BSC_RPC_URL: https://bsc-rpc.publicnode.com
+          TOKEN: '0xbaa810e59a711160cdfe55656efd007cbccadf6b'

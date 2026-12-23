@@ -159,6 +159,39 @@ try {
   check('Text that is no pass cannot be checked', await page.getByTestId('check').isDisabled())
   await shot('pass')
 
+  // ---- a disclosure: one ticket opened by its holder, checked against the contract
+  await useDemo(0)
+  await go('/disclose')
+  await page.getByTestId('disclose-round').fill('1')
+  await page.getByTestId('disclose-note').fill('For the auditor')
+  await page.getByTestId('disclose-find').click()
+  await page.getByTestId('disclose-list').waitFor()
+  check('The wallet sees its three paid-out tickets of round 1', (await page.getByTestId('disclose-list').locator('li').count()) === 3)
+  await page.getByTestId('disclose-list').locator('button').first().click()
+  await page.getByTestId('disclosure-text').waitFor()
+  const disclosure = await page.getByTestId('disclosure-text').inputValue()
+  await page.getByTestId('disclosure-check-text').fill(disclosure)
+  await page.getByTestId('disclosure-check').click()
+  await page.getByTestId('disclosure-verdict').waitFor()
+  const verdictText = await page.getByTestId('disclosure-verdict').innerText()
+  check(
+    'The contract confirms the payer and where the payout went',
+    verdictText.includes('Confirmed by the contract') && verdictText.includes('was paid for by') && verdictText.includes('For the auditor'),
+  )
+  const wrong = JSON.parse(disclosure)
+  wrong.ticketSecret = '0x' + 'ab'.repeat(32)
+  await page.getByTestId('disclosure-check-text').fill(JSON.stringify(wrong))
+  await page.getByTestId('disclosure-check').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="disclosure-verdict"]')?.textContent?.includes('no such ticket'))
+  check('A made-up ticket secret is refused', true)
+  await go('/round/4')
+  await go('/disclose')
+  await page.getByTestId('disclose-round').fill('4')
+  await page.getByTestId('disclose-find').click()
+  await page.getByTestId('disclose-list').waitFor()
+  check('A ticket that is not paid out cannot be opened', await page.getByTestId('disclose-list').locator('button').first().isDisabled())
+  await shot('disclose')
+
   // ---- opening a round
   await go('/new')
   await page.getByTestId('token-status').waitFor()

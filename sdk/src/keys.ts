@@ -59,11 +59,21 @@ export function parseVault(text: string): Vault {
   return o as Vault
 }
 
+/// The 32-byte secret of the vault's ticket number `n` in a round. Whoever
+/// holds it holds that one ticket, and learns nothing about any other.
+export function ticketSeed(vault: Pick<Vault, 'master'>, round: bigint, n: number): Hex {
+  return keccak256(encodeAbiParameters([{ type: 'bytes32' }, { type: 'string' }, { type: 'uint256' }, { type: 'uint256' }], [vault.master, 'shoal.ticket', round, BigInt(n)]))
+}
+
+/// The key that a ticket secret stands for.
+export function identityFromSeed(seed: Hex): Identity {
+  return new Identity(hexToBytes(seed))
+}
+
 /// The key of the vault's ticket number `n` in a round. Ticket numbers start
 /// at 0 and count the vault's own tickets in that round.
 export function ticketIdentity(vault: Pick<Vault, 'master'>, round: bigint, n: number): Identity {
-  const seed = keccak256(encodeAbiParameters([{ type: 'bytes32' }, { type: 'string' }, { type: 'uint256' }, { type: 'uint256' }], [vault.master, 'shoal.ticket', round, BigInt(n)]))
-  return new Identity(hexToBytes(seed))
+  return identityFromSeed(ticketSeed(vault, round, n))
 }
 
 export type OwnedTicket = { n: number; index: number; identity: Identity }

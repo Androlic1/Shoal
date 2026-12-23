@@ -15,7 +15,8 @@ const TOKEN = process.env.TOKEN as Address
 const REGISTRY = (process.env.REGISTRY ?? '0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94') as Address
 if (!TOKEN) throw new Error('Set TOKEN to an OpenFour token that is trading.')
 
-const chain = { ...bsc, rpcUrls: { default: { http: [RPC] } } }
+// The chain is whatever the node says it is: BNB Chain, its testnet, or a local copy of either.
+const chain = { ...bsc, id: await createPublicClient({ transport: http(RPC) }).getChainId(), rpcUrls: { default: { http: [RPC] } } }
 const publicClient = createPublicClient({ chain, transport: http(RPC) })
 const test = createTestClient({ chain, transport: http(RPC), mode: 'anvil' })
 // Keys for this local chain only, the same on every run.

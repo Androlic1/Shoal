@@ -124,6 +124,15 @@ export function How() {
       </div>
 
       <div className="card stack">
+        <h3>Lifting the privacy yourself</h3>
+        <p className="muted">
+          Sometimes you need to show where tokens came from: to an accountant, an auditor, an exchange. A <a href="#/disclose">disclosure</a> opens exactly one of your tickets to
+          whoever you hand it to. They check it against the contract and see which wallet paid for that ticket and where its payout went. It opens nothing else, and nobody but the
+          ticket's holder can make one.
+        </p>
+      </div>
+
+      <div className="card stack">
         <h3>What can still give you away</h3>
         <ul className="stack muted" style={{ margin: 0, paddingLeft: 20 }}>
           <li>
