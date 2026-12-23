@@ -6,6 +6,6 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   build: { target: 'es2022', chunkSizeWarningLimit: 2500 },
-  optimizeDeps: { esbuildOptions: { target: 'es2022' } },
+  optimizeDeps: { rolldownOptions: { transform: { target: 'es2022' } } },
   server: { port: 5173, strictPort: true },
 })

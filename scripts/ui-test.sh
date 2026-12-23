@@ -18,8 +18,9 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 RPC="http://127.0.0.1:$CHAIN_PORT" TOKEN="$TOKEN" npx tsx scripts/local.ts
-(cd web && VITE_NETWORK=local npx vite build --outDir dist-local >/dev/null)
-(cd web && npx vite preview --outDir dist-local --port "$SITE_PORT" --strictPort --host 127.0.0.1 >/dev/null 2>&1) &
+(cd web && VITE_NETWORK=local ../node_modules/.bin/vite build --outDir dist-local >/dev/null)
+# Started directly, not through npx, so that stopping it stops the server itself.
+(cd web && exec ../node_modules/.bin/vite preview --outDir dist-local --port "$SITE_PORT" --strictPort --host 127.0.0.1 >/dev/null 2>&1) &
 SITE=$!
 for _ in $(seq 1 40); do
   curl -sf "http://127.0.0.1:$SITE_PORT/" >/dev/null 2>&1 && break
