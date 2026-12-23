@@ -20,7 +20,8 @@
     "relayer": "tsx relayer/server.ts",
     "check": "scripts/check.sh",
     "launch": "tsx scripts/sealed-launch.ts",
-    "dollar-round": "tsx scripts/dollar-round.ts"
+    "dollar-round": "tsx scripts/dollar-round.ts",
+    "measure": "tsx scripts/measure.ts"
   },
   "license": "MIT",
   "dependencies": {
@@ -42,6 +43,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "playwright": "1.63.0",
     "prettier": "^3.10.3",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",

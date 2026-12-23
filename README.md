@@ -30,6 +30,15 @@ Buying a memecoin on a bonding curve is public twice over.
 
 Before the buy, a pending order tells everyone that a wallet is about to buy and how much. On a curve, whoever gets in front pays less and the buyer pays more. After the buy, the chain shows which wallet holds what, for good. A holder who is known for one wallet is known for every token in it: people copy the wallet, trade against it, or come asking.
 
+### Measured on BNB Chain
+
+We counted it on Four.meme's own launch contract over 24 hours (22 to 23 December 2026, 3,109 launches; `scripts/measure.ts`, summary in [`docs/measure-2026-12-23.json`](docs/measure-2026-12-23.json)).
+
+- In 66% of launches the creator buys in the very transaction that creates the token. Nobody else can be earlier than that.
+- Most launches never draw another buyer. Of the 208 that did within their first hour, 26% had a buyer who was not the creator in the creation block itself, 55% within ten blocks (about 4.5 seconds) and 86% within a minute. The median wait for the first outside buy was 2.3 seconds.
+
+So where a launch is wanted at all, its first buys are a race decided in seconds, and every one of those buys is a wallet on public record. One day on one contract is a small sample; buyers are counted by address, so one person with several wallets counts several times, and launches through other contracts are not in it.
+
 The people this is for: someone who wants to buy into a launch without announcing a position; a group that wants to buy together without racing each other; a community that wants to let holders in without asking them which wallet is theirs.
 
 ## What Shoal does
