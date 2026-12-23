@@ -118,7 +118,10 @@ try {
       })
     })
     await new Promise<void>((ok) => endpoint.listen(8797, ok))
-    const plain = await startRelayer(
+    // Private buys come from a key of their own.
+    const runKey = generatePrivateKey()
+    await createTestClient({ mode: 'anvil', transport: http(RPC) }).setBalance({ address: privateKeyToAccount(runKey).address, value: 10n ** 18n })
+    const noKey = await startRelayer(
       {
         rpcUrl: RPC,
         shoal: net.shoal,
@@ -131,6 +134,27 @@ try {
         runBuys: true,
         privateRpcUrl: 'http://127.0.0.1:8797',
       },
+      8795,
+    ).then(
+      (r) => (r.server.close(), null),
+      (e: Error) => e.message,
+    )
+    check('A relayer will not send private buys from the key that sends claims', noKey !== null && /RUN_KEY/.test(noKey))
+    const plain = await startRelayer(
+      {
+        rpcUrl: RPC,
+        shoal: net.shoal,
+        registry: net.registry,
+        key: net.demo.relayerKey,
+        feeBps: 100,
+        gift: GIFT,
+        origin: '*',
+        perMinute: 30,
+        runBuys: true,
+        privateRpcUrl: 'http://127.0.0.1:8797',
+        runKey,
+        buysPerHour: 1,
+      },
       8796,
     )
     try {
@@ -138,7 +162,7 @@ try {
       const told = await runner.info()
       check('A relayer says whether it makes buys, and privately', told.runsBuys === true && told.privateBuys === true && got.runsBuys === false)
       check('A relayer that does not make buys has no such door', (await fetch(`${base}/run`, { method: 'POST', body: '{"round":"3"}' })).status === 404)
-      check('It says which address its buys come from', told.runner?.toLowerCase() === told.relayer.toLowerCase())
+      check('It says which address its buys come from', told.runner?.toLowerCase() === privateKeyToAccount(runKey).address.toLowerCase())
       const refused = await runner.run(1n).then(
         () => null,
         (e: Error) => e.message,
@@ -175,6 +199,27 @@ try {
         },
       )
       const rid = made.id
+      // And one whose price limit nothing can meet.
+      const hopeless = (
+        await sdk.createRound(
+          { publicClient, wallet: w(net.demo.wallets[0]!), shoal: net.shoal },
+          {
+            token: first.token,
+            ticketSize: first.ticketSize,
+            minTokensPerTicket: 10n ** 40n,
+            minTickets: 2,
+            maxTickets: 20,
+            commitEnd: t0 + 60n,
+            executeEnd: t0 + 60n + 3600n,
+            runner: told.runner!,
+          },
+        )
+      ).id
+      {
+        const k = net.demo.wallets[0]!
+        const v = sdk.vaultFromSignature(await privateKeyToAccount(k).signMessage({ message: sdk.vaultMessage(net.chainId, net.shoal) }), net.chainId, net.shoal)
+        await sdk.buyTickets({ publicClient, wallet: w(k), shoal: net.shoal }, hopeless, sdk.nextCommitments(v, hopeless, [], 2), first.ticketSize)
+      }
       for (const k of [net.demo.wallets[0]!, net.demo.wallets[2]!]) {
         const a = privateKeyToAccount(k)
         const v = sdk.vaultFromSignature(await a.signMessage({ message: sdk.vaultMessage(net.chainId, net.shoal) }), net.chainId, net.shoal)
@@ -194,11 +239,18 @@ try {
         (e: Error) => e.message,
       )
       check('Nobody else can make that buy in its first five minutes', stranger !== null && /RunnerOnly/.test(stranger), (stranger ?? 'went through').split('\n')[0]!.slice(0, 80))
+      // Asking for a buy that cannot be made sends nothing and uses up nothing:
+      // this relayer makes one buy an hour, and the round's own buy still goes through.
+      const cannot = await runner.run(hopeless).then(
+        () => null,
+        (e: Error) => e.message,
+      )
+      check('A buy the chain would refuse is not sent', cannot !== null && /cannot be made/.test(cannot) && handed.length === 0, cannot ?? 'accepted')
       const hash = await runner.run(rid)
       const after = await sdk.readRound(publicClient, net.shoal, rid)
       check('The relayer makes the buy', after.state === 'Bought' && after.tokensPerTicket > 0n, hash)
       const tx = await publicClient.getTransaction({ hash })
-      check('The buy was sent by the relayer', tx.from.toLowerCase() === told.relayer.toLowerCase())
+      check("The buy was sent from the relayer's key for buys", tx.from.toLowerCase() === told.runner!.toLowerCase())
       check('It was handed to the private endpoint, once, and nothing else was', handed.length === 1 && handed[0] === 'eth_sendRawTransaction', handed.join(','))
       const before = handed.length
       const again = await Promise.all(

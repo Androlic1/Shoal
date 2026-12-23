@@ -31,6 +31,7 @@ contract Crowd is Test {
     uint256 public failedRounds;
     uint256 public boughtRounds;
     uint256 public cheats;
+    mapping(address => bool) public openerBought; // whose rounds have bought
 
     // What this crowd knows for itself, to hold against what the contract says.
     mapping(uint256 => mapping(address => bool)) private _took;
@@ -144,6 +145,7 @@ contract Crowd is Test {
         vm.prank(who);
         try shoal.execute(id) {
             require(!runnersTime || who == r.runner, "a stranger made the buy in the runner's time");
+            openerBought[r.creator] = true;
             boughtRounds += 1;
         } catch {}
     }
@@ -312,6 +314,11 @@ contract ShoalInvariantTest is Test {
     function invariant_counts_stay_within_their_rules() public view {
         uint256 n = shoal.roundCount();
         assertEq(shoal.buying(), 0);
+        // A launch is marked open for exactly those whose own rounds have bought, whoever made the buy.
+        for (uint256 i; i < 5; ++i) {
+            address a = crowd.actors(i);
+            assertEq(shoal.opened(address(token), a), crowd.openerBought(a), "opened for the opener only");
+        }
         for (uint256 id = 1; id <= n; ++id) {
             Shoal.Round memory r = shoal.roundOf(id);
             (,, uint256 size) = shoal.treeOf(id);

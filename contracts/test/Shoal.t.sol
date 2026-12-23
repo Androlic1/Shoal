@@ -438,6 +438,16 @@ contract ShoalTest is Test {
         assertTrue(shoal.roundOf(open).bought);
     }
 
+    function test_the_launch_is_marked_for_the_opener_whoever_makes_the_buy() public {
+        uint256 id = _create(2, 100);
+        _buy(alice, id, 3);
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        vm.prank(bob);
+        shoal.execute(id);
+        assertTrue(shoal.opened(address(token), address(this)));
+        assertFalse(shoal.opened(address(token), bob));
+    }
+
     function test_a_bought_round_marks_the_launch_opened() public {
         assertFalse(shoal.opened(address(token), address(this)));
         uint256 id = _bought(3);

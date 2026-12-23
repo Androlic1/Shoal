@@ -19,6 +19,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { quoteSpend, relay, RelayRefused, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute, executePrivately } from '../sdk/src/actions.js'
+import { shoalAbi } from '../sdk/src/abi.js'
 
 export type RelayerOptions = {
   rpcUrl: string
@@ -53,6 +54,9 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
   const chainId = await publicClient.getChainId()
   const chain = { id: chainId, name: `chain-${chainId}`, nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: { default: { http: [o.rpcUrl] } } }
   const wallet = createWalletClient({ account, chain, transport: transport(o.rpcUrl) })
+  // A buy handed to a private endpoint may land late, and the public node does not know its nonce meanwhile.
+  // On the relayer's own key that could push a claim aside, so private buys need a key of their own.
+  if (o.runBuys && o.privateRpcUrl && !o.runKey) throw new Error('Set RUN_KEY: buys sent through a private endpoint need a key of their own.')
   const runAccount = o.runKey ? privateKeyToAccount(o.runKey) : account
   const runWallet = o.runKey ? createWalletClient({ account: runAccount, chain, transport: transport(o.rpcUrl) }) : wallet
   const info: RelayInfo = {
@@ -168,21 +172,38 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         const round = (body as unknown as { round?: unknown }).round
         if (typeof round !== 'string' || !/^\d{1,30}$/.test(round)) return reply(400, { error: 'Bad request.' })
         const id = BigInt(round)
-        // One spelling per round, noted before anything is queued, so that a buy that
-        // failed is not tried again at once and the relayer's coin cannot be burnt on one round.
+        // One spelling per round. A request holds the round and a place in the hour's
+        // budget from the moment it arrives, so that two at once cannot both get through;
+        // both are given back unless a transaction is in fact sent, so that asking for
+        // buys that cannot be made uses up nothing.
         const key = id.toString()
         const now = Date.now()
         if (now - (tried.get(key) ?? 0) < 60_000) return reply(429, { error: 'This buy was just tried. Try again in a minute.' })
         while (buyTimes.length && now - buyTimes[0]! > 3_600_000) buyTimes.shift()
         if (buyTimes.length >= (o.buysPerHour ?? 30)) return reply(429, { error: 'The relayer has made its buys for this hour.' })
         tried.set(key, now)
+        buyTimes.push(now)
         if (tried.size > 10_000) for (const [k, t] of tried) if (now - t >= 60_000) tried.delete(k)
+        const giveBack = () => {
+          const at = buyTimes.indexOf(now)
+          if (at >= 0) buyTimes.splice(at, 1)
+          // A short pause only, so that the same question is not asked in a loop.
+          tried.set(key, now - 55_000)
+        }
         buysInOrder(async () => {
-          const r = await readRound(ctx.publicClient, o.shoal, id)
-          if (r.state !== 'Ready') throw new RelayRefused('This round is not waiting for its buy.')
-          // Only rounds that asked for this relayer: their opener chose to have the buy made here.
-          if (r.runner?.toLowerCase() !== runAccount.address.toLowerCase()) throw new RelayRefused('This round did not name this relayer as its runner.')
-          buyTimes.push(Date.now())
+          try {
+            const r = await readRound(ctx.publicClient, o.shoal, id)
+            if (r.state !== 'Ready') throw new RelayRefused('This round is not waiting for its buy.')
+            // Only rounds that asked for this relayer: their opener chose to have the buy made here.
+            if (r.runner?.toLowerCase() !== runAccount.address.toLowerCase()) throw new RelayRefused('This round did not name this relayer as its runner.')
+            // A buy the chain would refuse now, as when the price is past the round's limit, is not sent.
+            await ctx.publicClient.simulateContract({ address: o.shoal, abi: shoalAbi, functionName: 'execute', args: [id], account: runAccount }).catch(() => {
+              throw new RelayRefused("The buy cannot be made right now; the price may be past the round's limit.")
+            })
+          } catch (e) {
+            giveBack()
+            throw e
+          }
           const c = { publicClient: ctx.publicClient, wallet: runWallet, shoal: o.shoal }
           return o.privateRpcUrl ? executePrivately(c, id, o.privateRpcUrl) : execute(c, id)
         }).then(

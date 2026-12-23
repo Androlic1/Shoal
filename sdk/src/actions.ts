@@ -6,11 +6,12 @@ type Ctx = { publicClient: PublicClient; wallet: WalletClient; shoal: Address }
 
 async function send(ctx: Ctx, request: unknown): Promise<Hash> {
   const hash = await ctx.wallet.writeContract(request as never)
-  const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash })
-  // A receipt for another transaction would mean this one was replaced.
-  if (receipt.transactionHash !== hash) throw new Error(`Transaction ${hash} was replaced by ${receipt.transactionHash}.`)
-  if (receipt.status !== 'success') throw new Error(`Transaction ${hash} failed.`)
-  return hash
+  let how = ''
+  const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash, onReplaced: (r) => (how = r.reason) })
+  // A wallet may send the same call again with a higher fee; anything else in its place means this one was not made.
+  if (receipt.transactionHash !== hash && how !== 'repriced') throw new Error(`Transaction ${hash} was replaced by ${receipt.transactionHash}.`)
+  if (receipt.status !== 'success') throw new Error(`Transaction ${receipt.transactionHash} failed.`)
+  return receipt.transactionHash
 }
 
 /// The wallet's account as the wallet holds it: a local key signs here, an
