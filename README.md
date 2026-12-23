@@ -6,7 +6,7 @@ Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Chain P
 
 - Live site: _added at deployment_
 - Demo video: _added at submission_
-- Contract: [`0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922`](https://testnet.bscscan.com/address/0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922) on BNB Chain testnet, see [On BNB Chain testnet](#on-bnb-chain-testnet)
+- Contract: [`0x89b2784c48344be43a067adb055b06141999cfa7`](https://testnet.bscscan.com/address/0x89b2784c48344be43a067adb055b06141999cfa7) on BNB Chain testnet, see [On BNB Chain testnet](#on-bnb-chain-testnet)
 
 ## The problem
 
@@ -99,12 +99,23 @@ Shoal is built on OpenFour as it is deployed, through its public interfaces:
 
 The tokens are the token's own; nothing is wrapped. They leave the contract only to addresses that proofs name.
 
-The path further into OpenFour: a round is a launch mechanism in the sense of the OpenFour Hub. OpenFour presets are built from modules, and a trade module decides who may buy and when. A Shoal trade module would make a sealed, equal-price first buy part of a launch itself: for the first minutes only the round contract may buy, so the opening allocation is fair by construction and private to claim. Module registration goes through OpenFour's review, so this is the next milestone and not part of this submission.
+### A launch that opens with a round: the SealedOpening module
+
+OpenFour presets are built from modules, and the trade module decides who may buy and when. `contracts/src/SealedOpening.sol` is such a module, written to OpenFour's trade-module interface. A token created with it cannot be bought by anyone until the round its opener runs on Shoal has made its one buy, at one price for every ticket. After that buy it trades like any other OpenFour token.
+
+- Before the round buys, the Core refuses every other buyer: a wallet, a bot, the opener's own wallet, and a round on Shoal opened by anyone else.
+- The module holds no state and has no key. While Shoal makes a buy it says which round is buying (`buying()`); the module asks Shoal who opened that round and for which token.
+- If the round never buys, the token opens by itself when the sealed time runs out (at most 14 days), so a launch cannot stay shut.
+
+This removes the first-block race from a launch: there is no first buyer to be, and who holds what afterwards is not readable from who paid.
+
+On BNB Chain testnet the module is registered on our OpenFour Registry as `module.trade.shoal_sealed_opening`, with a preset that is OpenFour's bonding preset with this one slot changed, and the token TIDE was launched with it. `npm run launch` repeats the whole thing against the real Core and checks each claim above; see [On BNB Chain testnet](#on-bnb-chain-testnet). On BNB Chain itself modules are registered by OpenFour after its review, which is the next milestone.
 
 ## Architecture
 
 ```
 contracts/src/Shoal.sol        the round contract: tickets, the buy, claims, refunds, passes
+contracts/src/SealedOpening.sol  an OpenFour trade module: the launch stays shut until a round has bought
 contracts/src/interfaces/      the parts of OpenFour's interfaces that Shoal calls
 sdk/src/                       TypeScript library: ticket keys, proofs, reads, writes, relaying, audit
 relayer/server.ts              the relayer as an HTTP service
@@ -120,16 +131,19 @@ scripts/                       local setup, end-to-end runs, the check script
 
 ## On BNB Chain testnet
 
-| What                           | Address                                                                                                                        |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| Shoal                          | [`0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922`](https://testnet.bscscan.com/address/0xd4dd05c35c4f1787bddfa7a9b1952eba9868f922) |
-| Semaphore verifier             | [`0x1dd6c87c3fb324cd78081ffcbed33898e2584af9`](https://testnet.bscscan.com/address/0x1dd6c87c3fb324cd78081ffcbed33898e2584af9) |
-| OpenFour Registry              | [`0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335`](https://testnet.bscscan.com/address/0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335) |
-| REEF, a test token on OpenFour | [`0x1e6B1692e57516e7CA97333D38677Db52283fA36`](https://testnet.bscscan.com/address/0x1e6B1692e57516e7CA97333D38677Db52283fA36) |
+| What                                  | Address                                                                                                                        |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Shoal                                 | [`0x89b2784c48344be43a067adb055b06141999cfa7`](https://testnet.bscscan.com/address/0x89b2784c48344be43a067adb055b06141999cfa7) |
+| Semaphore verifier                    | [`0x9af63bf25c072c761531901bfd231d2a75fe9a96`](https://testnet.bscscan.com/address/0x9af63bf25c072c761531901bfd231d2a75fe9a96) |
+| OpenFour Registry                     | [`0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335`](https://testnet.bscscan.com/address/0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335) |
+| REEF, a test token on OpenFour        | [`0x1e6B1692e57516e7CA97333D38677Db52283fA36`](https://testnet.bscscan.com/address/0x1e6B1692e57516e7CA97333D38677Db52283fA36) |
+| SealedOpening module (implementation) | [`0x8af4158a5d0913ab6d5f57288eb072593860f244`](https://testnet.bscscan.com/address/0x8af4158a5d0913ab6d5f57288eb072593860f244) |
+| TIDE, launched with the module        | [`0x079710C0d73f2C88Bd78f71D9289b0bAeffF89c5`](https://testnet.bscscan.com/address/0x079710C0d73f2C88Bd78f71D9289b0bAeffF89c5) |
+| TIDE's own copy of the module         | [`0xc25e3AadEfd7BefB8Cc5Be9755a7C13ff743fc8F`](https://testnet.bscscan.com/address/0xc25e3AadEfd7BefB8Cc5Be9755a7C13ff743fc8F) |
 
 The OpenFour contracts here are OpenFour's own code. Its public testnet set had no token to trade, so this set was made with the fork-deploy kit from OpenFour's developer repository, which creates a developer-owned copy from the implementations already on chain, and REEF was created on it with the kit's test-token script. Shoal talks to it exactly as it talks to OpenFour on BNB Chain, which the fork tests check against the live contracts.
 
-Three rounds are there to look at: one that bought, one that failed and pays back, and one that is open. The demo wallets and the demo relayer on this network use published test keys that hold only free test coin; `scripts/deploy.ts` refuses to make such keys on a network with real coin. The whole deployment can be repeated with `scripts/deploy.ts`; its header lists the settings.
+Three rounds for REEF are there to look at: one that bought, one that failed and pays back, and one that is open. Round 2 is the opening round of TIDE: [its buy](https://testnet.bscscan.com/tx/0x0149ba0fea4ba6c8c6e970288280f9bc9bef38b80303c4f45aa4fadea8723774) was the first buy of that token, and round 1 is a stranger's round for TIDE that the Core refused. The preset is number 57484000927 on the Registry. The demo wallets and the demo relayer on this network use published test keys that hold only free test coin; `scripts/deploy.ts` refuses to make such keys on a network with real coin. The whole deployment can be repeated with `scripts/deploy.ts`; its header lists the settings.
 
 ## Run it
 
@@ -163,7 +177,7 @@ runs everything:
 
 | What                                    | How                                                                                                                                                                                             |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Contract, 55 tests                      | Foundry. Every rule and every refusal, two fuzz tests for solvency, and ten tests with real Semaphore proofs against the real verifier.                                                         |
+| Contract, 69 tests                      | Foundry. Every rule and every refusal, two fuzz tests for solvency, and ten tests with real Semaphore proofs against the real verifier, and fourteen for the SealedOpening module.              |
 | Contract against live OpenFour, 3 tests | Foundry on a copy of BNB Chain: a round buys a real OpenFour token through the real Core and pays it out through proofs; an unmeetable limit pays back; an unknown token is refused.            |
 | Library, 19 tests                       | Vitest. Keys, what proofs sign, real proofs, passes, disclosures, fees.                                                                                                                         |
 | End to end                              | A script plays three buyers, the buy, relayed claims with and without a gift, what a relayer must refuse, a disclosure, a pass, a failed round, and the audit, against live OpenFour on a copy. |
@@ -211,7 +225,7 @@ What we believe is new: using a membership proof to separate _paying into_ a lau
 
 ## Next milestone
 
-1. A Shoal trade module for OpenFour, so that a launch can open with a sealed, equal-price round as its first buy.
+1. Review and registration of the SealedOpening module by OpenFour, so that launches on BNB Chain can use it.
 2. Rounds for tokens priced in other assets.
 3. Sending the buy through a private mempool by default.
 4. An external review of the round contract.

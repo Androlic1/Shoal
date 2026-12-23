@@ -178,6 +178,12 @@ export function How() {
           the Core's own <code>buyByBudget</code>. Price estimates on this site come from OpenFour's estimator. Nothing is copied or wrapped: the tokens bought are the token's own,
           and they leave the contract only to the addresses the proofs name.
         </p>
+        <h3>A launch that opens with a round</h3>
+        <p>
+          OpenFour launches are built from modules, and one of them decides who may buy. Shoal comes with such a module, <code>SealedOpening</code>. A token launched with it cannot
+          be bought by anyone, not by a bot and not by its own creator, until the creator's round here has made its one buy at one price for every ticket. Then it trades like any
+          other. If the round never buys, the token opens by itself when the sealed time runs out. There is no first buyer to race to be.
+        </p>
       </div>
     </div>
   )

@@ -46,7 +46,7 @@ const token = await sdk.readOpenFourToken(publicClient, REGISTRY, TOKEN)
 if (!token.exists || !token.tradable || !token.nativeQuoted) throw new Error('TOKEN is not an OpenFour token that is trading and priced in the native coin.')
 
 let shoal = process.env.SHOAL as Address | undefined
-let verifier = file.verifier as Address
+let verifier = (process.env.VERIFIER ?? file.verifier) as Address
 if (!shoal) {
   const d = await deployShoal(publicClient, deployer, REGISTRY)
   shoal = d.shoal
@@ -78,7 +78,7 @@ if (process.env.DEMO_KEYS_FILE) {
   for (const k of keys.wallets) await send(privateKeyToAccount(k).address, level.wallet)
   await send(privateKeyToAccount(keys.relayerKey).address, level.relayer)
 
-  if (process.env.SEED !== '0' && (await sdk.readRoundCount(publicClient, shoal)) === 0n) {
+  if (process.env.SEED === 'force' || (process.env.SEED !== '0' && (await sdk.readRoundCount(publicClient, shoal)) === 0n)) {
     const SIZE = parseEther('0.0005')
     const ctx = (k: Hex) => ({ publicClient, wallet: walletOf(k), shoal: shoal! })
     const vaultOf = async (k: Hex) => sdk.vaultFromSignature(await walletOf(k).signMessage({ message: sdk.vaultMessage(chainId, shoal!) }), chainId, shoal!)
@@ -126,7 +126,7 @@ const out = {
   registry: REGISTRY,
   verifier,
   shoal,
-  tokens: [{ address: TOKEN, note: `${token.symbol}, a test token on OpenFour` }],
+  tokens: [{ address: TOKEN, note: `${token.symbol}, a test token on OpenFour` }, ...(JSON.parse(process.env.MORE_TOKENS ?? '[]') as { address: Address; note: string }[])],
   relayerUrl: process.env.RELAYER_URL ?? '',
   demo,
 }
