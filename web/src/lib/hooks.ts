@@ -82,7 +82,7 @@ export function useRound(id: bigint): Loaded<{ round: RoundView; tickets: bigint
 export function liveState(r: Round, now: number): Round['state'] {
   if (r.state === 'None' || r.bought) return r.state
   if (now < Number(r.commitEnd)) return 'Open'
-  if (r.tickets < r.minTickets) return 'Failed'
+  if (r.tickets < r.minTickets || r.wallets < r.minWallets) return 'Failed'
   if (now < Number(r.executeEnd)) return 'Ready'
   return 'Failed'
 }

@@ -7,11 +7,13 @@
     {
       "preset": "1778027615722",
       "name": "Bonding V1",
-      "result": "not tried",
-      "detail": "The test could not give a wallet RYDE4 on the local copy.",
+      "result": "works",
+      "detail": "Bought, 77617.229632132197432519 羊帆起航 a ticket; a claim paid a new address in full; all 9 audit checks pass.",
       "token": "0x092e3713560e1f659dce5ef558e547b162fc4444",
       "symbol": "羊帆起航",
-      "paidIn": "RYDE4"
+      "paidIn": "RYDE4",
+      "block": 141207858,
+      "note": "Run later than the other rows, at the block given here: the asset it is priced in was bought on PancakeSwap on the local copy."
     },
     {
       "preset": "1778027615725",

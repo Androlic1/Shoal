@@ -16,7 +16,7 @@ What Shoal does not do, or does only under conditions. The threat model is in [T
 - Tickets are paid in what OpenFour prices the token in. The round does not choose.
 - **An asset that delivers less than was sent**, or whose balances change by themselves, does not fit: a ticket that arrives short is refused.
 - **An asset whose issuer can freeze holders** can freeze the contract's balance of it. Rounds in other assets are not affected.
-- **Relayers.** A relayer that charges for gas does not serve these rounds, and a claim cannot carry a gift of coin there, because what a sale on OpenFour pays is then in the other asset. Claims are sent from a wallet, or through a relayer that takes its fee in the token without charging for gas, as the built-in one on the test network does.
+- **Relayers.** A relayer that charges for gas does not serve these rounds, and the relayer in this repository adds no gift of coin to a claim there, because it prices both by what a sale on OpenFour pays and that is then in the other asset. This is the relayer's rule, not the contract's: the contract itself would pay a gift on such a claim. Claims are sent from a wallet, or through a relayer that takes its fee in the token without charging for gas, as the built-in one on the test network does.
 - **Allowing.** The wallet allows Shoal to take exactly the price of the tickets it is buying, one transaction before the purchase.
 
 ## The per-wallet limit

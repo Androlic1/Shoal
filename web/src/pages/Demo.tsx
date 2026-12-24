@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { erc20Abi, parseEther, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import * as actions from '../../../sdk/src/actions'
@@ -31,6 +31,9 @@ const titles = [
 const COUNTS = [2, 1, 2]
 const SIZE = parseEther('0.0005')
 const WINDOW = 50
+// What a demo wallet needs beside its tickets, for the gas of opening, buying tickets and the buy.
+const GAS_ROOM = parseEther('0.0004')
+const TOTAL = COUNTS.reduce((a, b) => a + b, 0)
 
 export function DemoPage() {
   const [steps, setSteps] = useState<Step[]>(titles.map((title) => ({ title, state: 'wait', hashes: [] })))
@@ -38,6 +41,13 @@ export function DemoPage() {
   const [result, setResult] = useState<Result | null>(null)
   const [error, setError] = useState<string | null>(null)
   const alive = useRef(true)
+  // A run stops writing to the page once the page is left.
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
 
   if (!network.test || !network.demo) {
     return (
@@ -65,6 +75,16 @@ export function DemoPage() {
       const wallets = demo.wallets.slice(0, 3).map((k: Hex) => demoWallet(k))
       const ctx = (i: number) => ({ publicClient, wallet: wallets[i]!, shoal: network.shoal })
       const info = await readToken(publicClient, token)
+
+      // The demo wallets are shared by everyone who opens this page, and every run spends a little of their test coin.
+      const funds = await Promise.all(wallets.map((w) => publicClient.getBalance({ address: w.account!.address })))
+      const short = funds.findIndex((held, i) => held < SIZE * BigInt(COUNTS[i]!) + GAS_ROOM)
+      if (short >= 0) {
+        throw new Error(
+          `The shared demo wallets are out of test coin (wallet ${short + 1} holds ${amount(funds[short]!)} ${network.currency}). ` +
+            'Nothing is wrong with the contract: connect a wallet of your own and open a round by hand, or see the rounds already run on this network.',
+        )
+      }
 
       // 1. A round.
       set(0, { state: 'now', detail: 'Asking OpenFour for its price…' })
@@ -257,8 +277,8 @@ export function DemoPage() {
                 </div>
               </div>
               <div className="note good">
-                Two lists, and nothing on chain that joins a line on the left to a line on the right. Every claim was sent by the relayer and every proof says only "one of the five
-                tickets".
+                Two lists, and nothing on chain that joins a line on the left to a line on the right. Every claim was sent by the relayer and every proof says only "one of the{' '}
+                {TOTAL} tickets".
               </div>
               <a className="btn" href={`#/round/${result.round}`}>
                 Open round {result.round.toString()}

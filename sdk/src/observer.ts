@@ -20,6 +20,10 @@ export type Clue =
   | { kind: 'own-sender'; sender: Address }
   | { kind: 'first-payout' }
   | { kind: 'soon-after-the-buy'; seconds: number }
+  /// Other payouts of the round came within two minutes of this one: one sitting, or one sender working through a list.
+  | { kind: 'in-a-burst'; others: number }
+  /// The relayer is no bystander: it opened the round, or bought tickets in it, so it may know more than the chain shows.
+  | { kind: 'relayer-took-part'; as: 'opener' | 'payer' }
 
 export type Receiver = {
   address: Address
@@ -27,6 +31,8 @@ export type Receiver = {
   /// The paying wallet the chain itself ties this address to, if any.
   linkedTo: Address | null
   clues: Clue[]
+  /// How long after the sale closed its first payout came, in seconds; an observer reads timing whether or not it is called a clue.
+  secondsAfterClose: number | null
   /// Without a link: the observer's best guess and how often such a guess is right.
   guess: { wallet: Address; chance: number } | null
 }
@@ -86,7 +92,7 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint):
 
   const byReceiver = new Map<string, Receiver>()
   for (const p of detail) {
-    const r = byReceiver.get(p.to.toLowerCase()) ?? { address: p.to, tickets: 0, linkedTo: null, clues: [], guess: null }
+    const r = byReceiver.get(p.to.toLowerCase()) ?? { address: p.to, tickets: 0, linkedTo: null, clues: [], secondsAfterClose: null, guess: null }
     r.tickets++
     const add = (c: Clue) => {
       if (!r.clues.some((x) => JSON.stringify(x) === JSON.stringify(c))) r.clues.push(c)
@@ -103,6 +109,13 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint):
     } else if (p.relayer === zeroAddress && !sender) {
       add({ kind: 'own-sender', sender: p.sender })
     }
+    if (p.relayer !== zeroAddress) {
+      if (same(p.relayer, round.creator)) add({ kind: 'relayer-took-part', as: 'opener' })
+      else if (isPayer(p.relayer)) add({ kind: 'relayer-took-part', as: 'payer' })
+    }
+    const near = detail.filter((q) => q !== p && !same(q.to, p.to) && (q.time > p.time ? q.time - p.time : p.time - q.time) <= 120n).length
+    if (near > 0 && !r.clues.some((c) => c.kind === 'in-a-burst')) add({ kind: 'in-a-burst', others: near })
+    if (r.secondsAfterClose === null && p.time >= round.commitEnd) r.secondsAfterClose = Number(p.time - round.commitEnd)
     if (p.block === firstBlock) add({ kind: 'first-payout' })
     if (round.bought && p.time >= round.commitEnd && p.time - round.commitEnd < 3600n) add({ kind: 'soon-after-the-buy', seconds: Number(p.time - round.commitEnd) })
     byReceiver.set(p.to.toLowerCase(), r)
@@ -180,6 +193,10 @@ export function clueText(c: Clue): string {
       return `sent without a relayer by ${c.sender}, which is a lead of its own`
     case 'first-payout':
       return "it was among the round's first payouts"
+    case 'in-a-burst':
+      return `${c.others} other payout${c.others === 1 ? '' : 's'} of the round came within two minutes of it`
+    case 'relayer-took-part':
+      return c.as === 'opener' ? 'its relayer is the wallet that opened the round' : 'its relayer also bought tickets in the round'
     case 'soon-after-the-buy':
       return c.seconds < 90 ? 'paid out within a minute or so of the sale closing' : `paid out ${Math.round(c.seconds / 60)} min after the sale closed`
   }

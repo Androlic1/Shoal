@@ -137,6 +137,31 @@ async function take(asset: Address, from: Address, to: Address, amount: bigint):
   }
 }
 /// Or buys it on OpenFour with BNB, as a person would, when the asset is itself an OpenFour token still on its curve.
+/// Or buys it for coin on PancakeSwap, where an asset that has left its own curve is sold.
+async function buyOnDex(asset: Address, buyer: WalletClient, amount: bigint): Promise<boolean> {
+  const ROUTER = '0x10ED43C718714eb63d5aA57B78B54704E256024E' as Address
+  const WBNB = '0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c' as Address
+  const who = buyer.account!.address
+  try {
+    const deadline = (await publicClient.getBlock()).timestamp + 600n
+    for (const budget of [parseEther('0.01'), parseEther('0.1'), parseEther('1')]) {
+      const hash = await buyer.writeContract({
+        address: ROUTER,
+        abi: parseAbi(['function swapExactETHForTokensSupportingFeeOnTransferTokens(uint256 amountOutMin, address[] path, address to, uint256 deadline) payable']),
+        functionName: 'swapExactETHForTokensSupportingFeeOnTransferTokens',
+        args: [0n, [WBNB, asset], who, deadline],
+        value: budget,
+        chain,
+        account: buyer.account!,
+      })
+      await publicClient.waitForTransactionReceipt({ hash })
+      if ((await publicClient.readContract({ address: asset, abi: erc20Abi, functionName: 'balanceOf', args: [who] })) >= amount) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
 async function buyOnOpenFour(asset: Address, buyer: WalletClient, amount: bigint): Promise<boolean> {
   try {
     const t = await sdk.readOpenFourToken(publicClient, REGISTRY, asset)
@@ -233,7 +258,8 @@ for (const p of presets) {
         of.quote &&
         !(await fund(of.quote, b.account.address, size * 3n)) &&
         !(await take(of.quote, vault, b.account.address, size * 3n)) &&
-        !(await buyOnOpenFour(of.quote, b, size * 3n))
+        !(await buyOnOpenFour(of.quote, b, size * 3n)) &&
+        !(await buyOnDex(of.quote, b, size * 3n))
       )
         throw new NotTried(`The test could not give a wallet ${row.paidIn} on the local copy.`)
       const v = sdk.vaultFromSignature(await b.signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)

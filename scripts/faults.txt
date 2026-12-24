@@ -1,0 +1,73 @@
+# Faults for scripts/faults.sh. One record per fault, records separated by a
+# blank line. `old` must occur exactly once in contracts/src/Shoal.sol and is
+# replaced by `new` (an empty `new` deletes it) in a temporary copy only.
+
+fault: wallets-counted-too-often
+what: buyTickets counts a wallet on every purchase, not only its first
+old: if (mine == 0) r.wallets += 1;
+new: r.wallets += 1;
+
+fault: wallets-counted-too-seldom
+what: buyTickets counts a new wallet only if it buys more than one ticket
+old: if (mine == 0) r.wallets += 1;
+new: if (mine == 0 && n > 1) r.wallets += 1;
+
+fault: unspent-coin-paid-twice
+what: claim sends the unspent native coin (backPerTicket) twice
+old: _sendNative(to, back + gift);
+new: _sendNative(to, back + back + gift);
+
+fault: ticket-spent-twice
+what: _spend does not record the nullifier, so a ticket can be spent again
+old: _paidTo[id][proof.nullifier] = to;
+new:
+
+fault: proof-round-not-checked
+what: _spend does not check the proof's scope (the round it was made for)
+old: if (proof.scope != spendScope(id)) revert WrongScope();
+new:
+
+fault: claim-fee-cap-removed
+what: claim lets a relayer take any fee in tokens (MAX_FEE_BPS not applied)
+old: if (feeTokens > (share * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && feeTokens != 0)) {
+new: if (relayer == address(0) && feeTokens != 0) {
+
+fault: refund-fee-cap-removed
+what: refund lets a relayer take any fee (MAX_FEE_BPS not applied)
+old: if (fee > (amount * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && fee != 0)) revert FeeTooHigh();
+new: if (relayer == address(0) && fee != 0) revert FeeTooHigh();
+
+fault: runner-time-ignored
+what: execute lets anyone make the buy during the runner's first minutes
+old: msg.sender != r.runner && block.timestamp < r.commitEnd + RUNNER_TIME) {
+new: msg.sender != r.runner && block.timestamp < r.commitEnd) {
+
+fault: wallet-floor-ignored
+what: a round with fewer wallets than minWallets is not failed
+old: if (r.tickets < r.minTickets || r.wallets < r.minWallets) return State.Failed;
+new: if (r.tickets < r.minTickets) return State.Failed;
+
+fault: reentry-guard-removed
+what: nonReentrant no longer refuses a call made during another call
+old: if (_lock != 1) revert Reentered();
+new:
+
+fault: commit-end-off-by-one
+what: tickets are still sold in the second commitEnd itself (< became <=)
+old: if (block.timestamp < r.commitEnd) return State.Open;
+new: if (block.timestamp <= r.commitEnd) return State.Open;
+
+fault: execute-end-off-by-one
+what: the buy can still be made in the second executeEnd itself (< became <=)
+old: if (block.timestamp < r.executeEnd) return State.Ready;
+new: if (block.timestamp <= r.executeEnd) return State.Ready;
+
+fault: per-wallet-limit-ignored
+what: buyTickets does not apply maxPerWallet
+old: if (r.maxPerWallet != 0 && mine > r.maxPerWallet) revert WalletLimit();
+new:
+
+fault: price-limit-ignored
+what: execute asks for no least amount (minTokensPerTicket not applied)
+old: uint256 minOut = tickets * r.minTokensPerTicket;
+new: uint256 minOut = 0;

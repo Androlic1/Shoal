@@ -147,6 +147,10 @@ check(
   'A day after the sale, no claim stands out by its time',
   o.receivers.every((r) => !r.clues.some((c) => c.kind === 'soon-after-the-buy')),
 )
+check(
+  'Claims sent one after another are marked as a burst, whatever the day',
+  o.receivers.some((r) => r.clues.some((c) => c.kind === 'in-a-burst')) && o.receivers.every((r) => r.secondsAfterClose !== null),
+)
 
 if (process.env.OUT) fs.writeFileSync(process.env.OUT, `${JSON.stringify(o, (_, v) => (typeof v === 'bigint' ? v.toString() : v), 2)}\n`)
 console.log(failures === 0 ? '\nall checks passed' : `\n${failures} check(s) FAILED`)

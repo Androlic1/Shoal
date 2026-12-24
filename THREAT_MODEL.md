@@ -89,7 +89,7 @@ A claim hides among the tickets of its round, and no better than that.
 
 - **A small or lopsided round.** If one wallet took nine of ten tickets, nine of ten claims are that wallet's. With `n` tickets of which a wallet took `k`, a claim is that wallet's with chance `k/n` before anything else is known. Every round page shows the two numbers. The opener can set both a cap per wallet and a least number of wallets, and the contract keeps to them.
 - **Timing.** A claim minutes after a purchase, or the first claim after the buy, stands out. A relayer can hold a claim and send it at a random moment within a span the holder names, which takes the holder's own clock out of the chain's record. It does not hide the time from the relayer, and in a round with few claims a random moment is still one of few.
-- **What the new address does next.** Tokens sent to the paying wallet, or coin received from it, restore the link. Several tickets claimed to one address are seen to belong together.
+- **What the new address does next.** Tokens sent to the paying wallet, or coin received from it, restore the link. The observer tool looks for the first; a plain transfer of coin shows in any explorer, and the tool says that it did not look. Several tickets claimed to one address are seen to belong together.
 - **Sending the claim from the paying wallet.** The sender is public. The site warns before it.
 - **Coin for fees.** An address funded from the owner's wallet is linked to it. A claim can carry a gift of coin that the relayer adds and the proof signs, so the address never needs funding.
 
