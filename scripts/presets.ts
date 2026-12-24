@@ -24,6 +24,7 @@ import {
   http,
   keccak256,
   parseAbi,
+  type WalletClient,
   parseEther,
   toHex,
   type Address,
@@ -135,6 +136,31 @@ async function take(asset: Address, from: Address, to: Address, amount: bigint):
     await test.stopImpersonatingAccount({ address: from })
   }
 }
+/// Or buys it on OpenFour with BNB, as a person would, when the asset is itself an OpenFour token still on its curve.
+async function buyOnOpenFour(asset: Address, buyer: WalletClient, amount: bigint): Promise<boolean> {
+  try {
+    const t = await sdk.readOpenFourToken(publicClient, REGISTRY, asset)
+    if (!t.tradable || t.quote) return false
+    const core = await publicClient.readContract({ address: REGISTRY, abi: parseAbi(['function openFourCore() view returns (address)']), functionName: 'openFourCore' })
+    const who = buyer.account!.address
+    for (const budget of [parseEther('0.02'), parseEther('0.2'), parseEther('2')]) {
+      const hash = await buyer.writeContract({
+        address: core,
+        abi: parseAbi(['function buyByBudget(address token, uint256 budget, uint256 minOut, uint256 deadline, bytes proof) payable']),
+        functionName: 'buyByBudget',
+        args: [asset, budget, 0n, 0n, '0x'],
+        value: budget,
+        chain,
+        account: buyer.account!,
+      })
+      await publicClient.waitForTransactionReceipt({ hash })
+      if ((await publicClient.readContract({ address: asset, abi: erc20Abi, functionName: 'balanceOf', args: [who] })) >= amount) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
 const why = (e: unknown): string => {
   const m = (e as Error).message ?? String(e)
   const named = /reverted with the following (?:reason|signature):\s*\n?\s*(.+)/.exec(m) ?? /Error: (\w+\([^)]*\))/.exec(m)
@@ -160,11 +186,14 @@ for (const p of presets) {
   let of: sdk.OpenFourToken | null = null
   for (const c of candidates) {
     const t = await sdk.readOpenFourToken(publicClient, REGISTRY, c).catch(() => null)
-    if (t?.tradable) {
+    if (!t?.tradable) continue
+    // The busiest tradable token, unless a later one is priced in BNB: an asset of another
+    // launch cannot always be given to a wallet on a local copy, and BNB always can.
+    if (!token || !t.quote) {
       token = c
       of = t
-      break
     }
+    if (!t.quote) break
   }
   if (!token || !of) {
     row.detail = `None of its ${candidates.length} recent tokens is still trading on the curve.`
@@ -200,7 +229,12 @@ for (const p of presets) {
     const buyers = [await wallet(), await wallet()]
     const vaults = []
     for (const [i, b] of buyers.entries()) {
-      if (of.quote && !(await fund(of.quote, b.account.address, size * 3n)) && !(await take(of.quote, vault, b.account.address, size * 3n)))
+      if (
+        of.quote &&
+        !(await fund(of.quote, b.account.address, size * 3n)) &&
+        !(await take(of.quote, vault, b.account.address, size * 3n)) &&
+        !(await buyOnOpenFour(of.quote, b, size * 3n))
+      )
         throw new NotTried(`The test could not give a wallet ${row.paidIn} on the local copy.`)
       const v = sdk.vaultFromSignature(await b.signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)
       vaults.push(v)

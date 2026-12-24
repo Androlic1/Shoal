@@ -25,7 +25,8 @@
     "presets": "scripts/presets.sh",
     "observer": "tsx scripts/observer.ts",
     "test:observer": "scripts/observer-test.sh",
-    "measure": "tsx scripts/measure.ts"
+    "measure": "tsx scripts/measure.ts",
+    "costs": "tsx scripts/costs.ts"
   },
   "license": "MIT",
   "dependencies": {

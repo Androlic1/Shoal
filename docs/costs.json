@@ -1,0 +1,55 @@
+{
+  "round": "15",
+  "shoal": "0x3df0037379314d2722f25da77d269f43872d44f2",
+  "readAt": "2026-12-23T23:43:29.454Z",
+  "mainnetGasPriceGwei": "0.05",
+  "bnbUsd": 453.13309464,
+  "steps": [
+    {
+      "step": "Open a round",
+      "who": "whoever starts it",
+      "gas": "340622",
+      "sample": 1,
+      "usd": 0.00772
+    },
+    {
+      "step": "Take 1 ticket",
+      "who": "each wallet",
+      "gas": "237984",
+      "sample": 8,
+      "usd": 0.00539
+    },
+    {
+      "step": "Take 2 tickets",
+      "who": "each wallet",
+      "gas": "375158",
+      "sample": 8,
+      "usd": 0.0085
+    },
+    {
+      "step": "Take 3 tickets",
+      "who": "each wallet",
+      "gas": "480811",
+      "sample": 8,
+      "usd": 0.01089
+    },
+    {
+      "step": "Buy on OpenFour for all 48 tickets",
+      "who": "anyone, once",
+      "gas": "1003496",
+      "sample": 1,
+      "usd": 0.02274
+    },
+    {
+      "step": "Claim one ticket to a new address",
+      "who": "a relayer, repaid from the claim",
+      "gas": "397957",
+      "sample": 12,
+      "usd": 0.00902
+    }
+  ],
+  "proof": {
+    "tickets": 49,
+    "seconds": 0.7
+  }
+}
