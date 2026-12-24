@@ -16,7 +16,7 @@ What Shoal does not do, or does only under conditions. The threat model is in [T
 - Tickets are paid in what OpenFour prices the token in. The round does not choose.
 - **An asset that delivers less than was sent**, or whose balances change by themselves, does not fit: a ticket that arrives short is refused.
 - **An asset whose issuer can freeze holders** can freeze the contract's balance of it. Rounds in other assets are not affected.
-- **Relayers.** A relayer that charges for gas does not serve these rounds, and the relayer in this repository adds no gift of coin to a claim there, because it prices both by what a sale on OpenFour pays and that is then in the other asset. This is the relayer's rule, not the contract's: the contract itself would pay a gift on such a claim. Claims are sent from a wallet, or through a relayer that takes its fee in the token without charging for gas, as the built-in one on the test network does.
+- **Relayers.** A relayer that charges for gas does not serve these rounds, and the relayer in this repository adds no gift of coin to a claim there, because it prices both by what a sale on OpenFour pays and that is then in the other asset. This is the relayer's rule, not the contract's: the contract itself would pay a gift on such a claim. Claims are sent from a wallet, or through a relayer that takes its fee in the token without charging for gas, as the one on the test network does.
 - **Allowing.** The wallet allows Shoal to take exactly the price of the tickets it is buying, one transaction before the purchase.
 
 ## The per-wallet limit
@@ -28,7 +28,7 @@ It counts tickets per paying address. Someone with many funded wallets gets past
 - A claim hides among its round's tickets and no better. Small or lopsided rounds hide little. A round can require a least number of different wallets, and the contract then refuses to buy below it. Such a round must also cap the tickets per wallet tightly enough that fewer wallets cannot take every ticket; otherwise one wallet could fill the round, fail it and be paid back in full. That number counts paying addresses: one person with several funded wallets counts several times, as with the per-wallet limit.
 - How many tickets a wallet took is public.
 - A relayer sees the internet address a claim comes from, and when a claim it holds for later reached it.
-- A relayer holds requests in memory. If it stops before sending one, that request is gone; the ticket is unspent and can be claimed again. A fee quoted when the request was handed over may no longer cover the relayer's cost when it sends, and then it does not send. On a test network the built-in relayer is the page itself and sends only while the page is open.
+- The Node relayer holds requests in memory. If it stops before sending one, that request is gone; the ticket is unspent and can be claimed again. The Worker keeps a held request in its storage until it is sent or dropped, so whoever runs it can read the recipient of a claim it has not sent yet. A fee quoted when the request was handed over may no longer cover the relayer's cost when it sends, and then it does not send. The relayer inside the page, used only where no relayer address is set, sends only while the page is open.
 - What the receiving address does afterwards can undo everything.
 
 ## The SealedOpening module
@@ -41,6 +41,6 @@ It counts tickets per paying address. Someone with many funded wallets gets past
 
 ## The site and the demo
 
-- On a test network the site carries demo wallets and a built-in relayer whose keys are published in the page. On a network with real coin neither exists.
+- On a test network the site carries demo wallets whose keys are published in the page, and uses a hosted relayer run by the author on a free plan, which may be slow or stop. On a network with real coin there are no demo wallets.
 - The test dollar on the test network is a stand-in that anyone can mint.
 - The local setup and most tests run on a private copy of BNB Chain. OpenFour there is the deployed OpenFour; only the coin is not real.

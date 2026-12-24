@@ -23,7 +23,7 @@
       "note": "KELP, priced in test dollars"
     }
   ],
-  "relayerUrl": "",
+  "relayerUrl": "https://shoal-relayer.shoal.workers.dev",
   "demo": {
     "relayerKey": "0xf599f80c41bcd293c151f3a96c5baf1c3c2bdd01db51e12f581c397854764faf",
     "wallets": [

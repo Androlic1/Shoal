@@ -1,0 +1,34 @@
+# The relayer on Cloudflare Workers, for BNB Chain testnet.
+# The key is a secret: npx wrangler secret put RELAYER_KEY --config relayer/wrangler.toml
+name = "shoal-relayer"
+main = "worker.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+RPC_URL = "https://bsc-testnet-rpc.publicnode.com"
+SHOAL = "0x3df0037379314d2722f25da77d269f43872d44f2"
+REGISTRY = "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335"
+FEE_BPS = "100"
+GIFT_WEI = "20000000000000"
+# Test coin is free, so the fee does not have to pay for gas here.
+COVER_GAS = "0"
+ORIGIN = "*"
+PER_MINUTE = "20"
+# Two hours.
+MAX_DELAY = "7200"
+# Makes the buy of a round that named it as runner, when asked.
+RUN_BUYS = "1"
+BUYS_PER_HOUR = "30"
+
+[[durable_objects.bindings]]
+name = "RELAYER"
+class_name = "Relayer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relayer"]
+
+# The proving library is for browsers and Node; the relayer does not use it.
+[alias]
+"@semaphore-protocol/proof" = "./no-prover.ts"

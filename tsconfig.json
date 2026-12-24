@@ -10,5 +10,6 @@
     "lib": ["ES2022", "DOM"],
     "types": ["node"]
   },
-  "include": ["sdk", "scripts", "relayer"]
+  "include": ["sdk", "scripts", "relayer"],
+  "exclude": ["relayer/worker.ts"]
 }

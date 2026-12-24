@@ -10,3 +10,7 @@ web/src/deployments/local.generated.json
 /lib/
 /cache/
 *.tsbuildinfo
+
+# Local secrets of the Worker
+.dev.vars
+.wrangler/
