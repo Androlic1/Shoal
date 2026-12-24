@@ -1,6 +1,6 @@
 # Security reviews
 
-Two adversarial reviews of Shoal were made during the hackathon, each by a reviewer who had not written the code under review and was asked to break it. They are not an external audit. This file lists what they found and what was done, including what was left as it is.
+Four adversarial reviews of Shoal were made during the hackathon, each by a reviewer who had not written the code under review and was asked to break it. They are not an external audit. This file lists what they found and what was done, including what was left as it is.
 
 ## Review 1: the round contract and the relayer
 

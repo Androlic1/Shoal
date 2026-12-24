@@ -53,7 +53,13 @@ const openings = await logsOf(created, firstTicket, (n) => n >= 1)
 
 const gasOf = async (hash: Hash) => (await client.getTransactionReceipt({ hash })).gasUsed
 const unique = (logs: Found[]) => [...new Set(logs.map((l) => l.transactionHash))]
-const median = (xs: bigint[]) => [...xs].sort((a, b) => (a < b ? -1 : 1))[Math.floor(xs.length / 2)]!
+const sorted = (xs: bigint[]) => [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+/// The middle value, or the mean of the two middle ones.
+const median = (xs: bigint[]) => {
+  const s = sorted(xs)
+  const mid = s.length >> 1
+  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2n
+}
 
 // A purchase is one transaction with one to three tickets in it.
 const perBuy = new Map<Hash, number>()
@@ -61,13 +67,13 @@ for (const l of tickets) perBuy.set(l.transactionHash, (perBuy.get(l.transaction
 const buys: Record<number, bigint[]> = {}
 for (const [hash, n] of perBuy) (buys[n] ??= []).push(await gasOf(hash))
 
-const steps: { step: string; who: string; gas: bigint; sample: number }[] = []
+const steps: { step: string; who: string; gas: bigint; sample: number; least?: bigint; most?: bigint }[] = []
+const spread = (xs: bigint[]) => ({ gas: median(xs), sample: xs.length, least: sorted(xs)[0]!, most: sorted(xs).at(-1)! })
 if (openings[0]) steps.push({ step: 'Open a round', who: 'whoever starts it', gas: await gasOf(openings[0].transactionHash), sample: 1 })
-for (const n of Object.keys(buys).map(Number).sort())
-  steps.push({ step: `Take ${n} ticket${n === 1 ? '' : 's'}`, who: 'each wallet', gas: median(buys[n]!), sample: buys[n]!.length })
+for (const n of Object.keys(buys).map(Number).sort()) steps.push({ step: `Take ${n} ticket${n === 1 ? '' : 's'}`, who: 'each wallet', ...spread(buys[n]!) })
 if (buysOnOpenFour[0]) steps.push({ step: `Buy on OpenFour for all ${round.tickets} tickets`, who: 'anyone, once', gas: await gasOf(buysOnOpenFour[0].transactionHash), sample: 1 })
 const claimGas = await Promise.all(unique(claims).map(gasOf))
-if (claimGas.length) steps.push({ step: 'Claim one ticket to a new address', who: 'a relayer, repaid from the claim', gas: median(claimGas), sample: claimGas.length })
+if (claimGas.length) steps.push({ step: 'Claim one ticket to a new address', who: 'a relayer, repaid from the claim', ...spread(claimGas) })
 
 const gasPrice = await mainnet.getGasPrice()
 const [, answer] = await mainnet.readContract({
@@ -78,7 +84,7 @@ const [, answer] = await mainnet.readContract({
 const bnbUsd = Number(answer) / 1e8
 const usd = (gas: bigint) => Number(formatUnits(gas * gasPrice, 18)) * bnbUsd
 
-// One proof, timed here: a claim of one ticket among all the tickets of this round.
+// One proof, timed here: a claim of a ticket made for this test, in a tree of this round's tickets and that one.
 const all = await sdk.readTickets(client, SHOAL, ROUND)
 const identity = sdk.ticketIdentity(sdk.randomVault(97, SHOAL), ROUND, 0)
 const group = [...all, identity.commitment]
@@ -90,7 +96,7 @@ console.log(`Round ${ROUND} of ${SHOAL}: ${round.tickets} tickets, ${round.spent
 console.log(`Mainnet gas price ${formatUnits(gasPrice, 9)} gwei, BNB at $${bnbUsd.toFixed(2)} (Chainlink)\n`)
 for (const s of steps)
   console.log(`${s.step.padEnd(40)} ${s.gas.toString().padStart(9)} gas  $${usd(s.gas).toFixed(4)}  ${s.who}${s.sample > 1 ? `  (median of ${s.sample})` : ''}`)
-console.log(`\nOne proof among ${group.length} tickets: ${proofSeconds.toFixed(1)} s on this machine`)
+console.log(`\nOne proof in a tree of ${group.length} leaves: ${proofSeconds.toFixed(1)} s on this machine`)
 
 if (process.env.OUT)
   fs.writeFileSync(
@@ -102,7 +108,13 @@ if (process.env.OUT)
         readAt: new Date().toISOString(),
         mainnetGasPriceGwei: formatUnits(gasPrice, 9),
         bnbUsd,
-        steps: steps.map((s) => ({ ...s, gas: s.gas.toString(), usd: Number(usd(s.gas).toFixed(5)) })),
+        steps: steps.map((s) => ({
+          ...s,
+          gas: s.gas.toString(),
+          least: s.least?.toString(),
+          most: s.most?.toString(),
+          usd: Number(usd(s.gas).toFixed(5)),
+        })),
         proof: { tickets: group.length, seconds: Number(proofSeconds.toFixed(1)) },
       },
       null,

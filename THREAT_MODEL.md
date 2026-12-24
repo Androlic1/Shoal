@@ -139,4 +139,4 @@ For every receiving address that nothing ties to a wallet it gives the best gues
 
 ## Reviews so far
 
-The round contract has tests and two adversarial reviews made during the hackathon, and no external audit. What they found and what was done is in [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
+The round contract has tests and four adversarial reviews made during the hackathon, and no external audit. What they found and what was done is in [SECURITY_REVIEW.md](SECURITY_REVIEW.md).
