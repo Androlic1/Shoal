@@ -1,0 +1,71 @@
+{
+  "kind": "openfour-submit-pack",
+  "version": "1",
+  "gitRev": "b2cdf101b723f3154fbf4dfb13aa926c86c09d96",
+  "chainId": 97,
+  "preset": {
+    "id": "shoal-sealed-opening-v2",
+    "name": "Shoal sealed opening",
+    "description": "A bonding-curve launch that stays shut until a Shoal round has made the first buy.",
+    "version": "2.0.0",
+    "modules": {
+      "token": {
+        "reuse": "fork",
+        "moduleId": "0x48f90f4115ab8ef5e9e882e46964405e86bb62323d676b602350fc8baef2637e"
+      },
+      "vault": {
+        "reuse": "fork",
+        "moduleId": "0x3e7c54e066dccd796d82c61050797d9b41fc573ce6b95b1968fb6e21c9df315b"
+      },
+      "curve": {
+        "reuse": "fork",
+        "moduleId": "0x0e4ee145a2864ef2ac97032a3c00ed121816998110d1cf364770093ce952cb47"
+      },
+      "trade": {
+        "contract": "SealedOpening",
+        "tag": "module.trade.shoal_sealed_opening_v2",
+        "moduleId": "0xdd70097e31e17aeff9b4995f8c446f4882cc04a3ac57160d0c15e593e122acf5",
+        "implementation": "0x99f9a14dd104cb7c3ca42af867f31d787a49b54c"
+      },
+      "migrate": {
+        "reuse": "fork",
+        "moduleId": "0x61ebdadb977338830566ff8b1ab173b121e652b69074c64dc393c15c91dc6f06"
+      }
+    },
+    "validator": "0xD8590b6914d4D60FcCfe08A2087B9A3d3F2d6A70",
+    "tokenImpl": {
+      "reuse": "fork",
+      "tokenImplId": "0x2b5b4abf986db939c949935971f5f7455d608538c86cb2537b616ef1755b7d47"
+    }
+  },
+  "sources": ["contracts/src/SealedOpening.sol", "contracts/src/Shoal.sol"],
+  "tests": ["contracts/test/SealedOpening.t.sol", "contracts/test/SealedFork.t.sol"],
+  "review": "docs/OPENFOUR_REVIEW.md",
+  "registration": {
+    "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
+    "registryOwner": "0xEbdC0ad32E04A76E3e302CE50834457c8D8B95ff",
+    "core": "0x758CE1505aF88ed451Bd9FFc3969bcc9AF2B42ff",
+    "presetId": "475484303159",
+    "tokenImplId": "0x2b5b4abf986db939c949935971f5f7455d608538c86cb2537b616ef1755b7d47",
+    "moduleKeys": {
+      "trade": "0xdd70097e31e17aeff9b4995f8c446f4882cc04a3ac57160d0c15e593e122acf5"
+    }
+  },
+  "forkRegistry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
+  "dependsOn": {
+    "shoal": "0x3df0037379314d2722f25da77d269f43872d44f2"
+  },
+  "tokens": [
+    {
+      "address": "0xAe9b0D43C1d557ef76aD0596B4E07fD837D8610f",
+      "symbol": "TIDE",
+      "presetId": "475484303159",
+      "note": "Launched with the preset; its first trade was the buy of the round its opener ran."
+    }
+  ],
+  "notes": [
+    "The Registry above is developer-owned. Nothing here was written to an official OpenFour Registry.",
+    "The one slot this preset changes is the trade module; every other module is the bonding preset of the fork, unchanged.",
+    "The module needs no page of its own on four.meme: the opening round is run on Shoal's site, and after its buy the token trades like any other."
+  ]
+}

@@ -304,7 +304,9 @@ export function NewRound() {
                 {runner.private
                   ? 'This relayer hands its buy straight to block builders, so it is first seen inside its block.'
                   : network.test
-                    ? 'On this test network the relayer runs inside this page and sends its buy the ordinary way.'
+                    ? network.relayerUrl
+                      ? 'On this test network the relayer is a separate service and sends its buy the ordinary way.'
+                      : 'On this test network the relayer runs inside this page and sends its buy the ordinary way.'
                     : 'This relayer sends its buy the ordinary way, so it can still be seen before its block.'}
               </span>
             </span>

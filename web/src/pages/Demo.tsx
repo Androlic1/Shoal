@@ -280,6 +280,10 @@ export function DemoPage() {
                 Two lists, and nothing on chain that joins a line on the left to a line on the right. Every claim was sent by the relayer and every proof says only "one of the{' '}
                 {TOTAL} tickets".
               </div>
+              <p className="muted small" style={{ margin: 0 }}>
+                A demo this small hides little: with three wallets and {TOTAL} tickets, a guess from the public ticket counts alone is right two times in five. The same guess on a
+                round of 24 wallets is right about one time in sixteen; open such a round and press "Try to join the two lists" to see what an observer gets.
+              </p>
               <a className="btn" href={`#/round/${result.round}`}>
                 Open round {result.round.toString()}
               </a>
@@ -296,8 +300,12 @@ export function DemoPage() {
             <h3>What is real here and what is not</h3>
             <ul className="stack muted small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>The contract, the proofs, the transactions and the OpenFour buy are real, on a test network whose coin has no value.</li>
-              <li>The three paying wallets and the relayer use keys published in this page, so that no wallet or coin is needed to watch.</li>
-              <li>The relayer runs inside this page here. On a network with real coin it is a separate service; its code is in the repository.</li>
+              <li>The three paying wallets use keys published in this page, so that no wallet or coin is needed to watch.</li>
+              <li>
+                {network.relayerUrl
+                  ? 'The relayer is a separate service on a test key that is not in this page; its code is in the repository.'
+                  : 'The relayer runs inside this page here, with a published test key. On a network with real coin it is a separate service; its code is in the repository.'}
+              </li>
             </ul>
           </div>
         </div>
