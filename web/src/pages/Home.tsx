@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { privateKeyToAccount } from 'viem/accounts'
 import { ShoalCanvas } from '../components/Shoal'
 import { StatePill, TokenBadge } from '../components/ui'
 import { network } from '../config'
@@ -7,6 +9,15 @@ import { liveState, useNow, useRounds, type RoundView } from '../lib/hooks'
 export function Home() {
   const { data, error } = useRounds()
   const now = useNow()
+  const [all, setAll] = useState(false)
+  // Rounds that still take tickets or wait for their buy come first. Finished runs of the live demo all look alike:
+  // the newest stays, the rest are folded away.
+  const demoOpener = network.demo ? privateKeyToAccount(network.demo.wallets[0]!).address.toLowerCase() : null
+  const live = (r: RoundView) => ['Open', 'Ready'].includes(liveState(r, now))
+  const sorted = [...(data ?? [])].sort((a, b) => Number(live(b)) - Number(live(a)) || Number(b.id - a.id))
+  const demoRuns = sorted.filter((r) => !live(r) && r.creator.toLowerCase() === demoOpener)
+  const runs = demoRuns.slice(1)
+  const shown = all ? sorted : sorted.filter((r) => !runs.includes(r))
   return (
     <>
       <section className="hero">
@@ -64,11 +75,24 @@ export function Home() {
         </div>
       )}
       {data && data.length > 0 && (
-        <div className="grid-3" data-testid="rounds">
-          {data.map((r) => (
-            <RoundCard key={r.id.toString()} r={r} now={now} />
-          ))}
-        </div>
+        <>
+          <div className="grid-3" data-testid="rounds">
+            {shown.map((r) => (
+              <RoundCard key={r.id.toString()} r={r} now={now} />
+            ))}
+          </div>
+          {runs.length > 0 && (
+            <p className="small muted" style={{ marginTop: 14 }}>
+              {all
+                ? `Showing all ${data.length} rounds, `
+                : `${runs.length} finished run${runs.length === 1 ? '' : 's'} of the live demo ${runs.length === 1 ? 'is' : 'are'} not shown. `}
+              <button type="button" className="btn small" onClick={() => setAll(!all)} data-testid="rounds-all">
+                {all ? 'hide the runs of the live demo' : 'Show them'}
+              </button>
+              {all ? '.' : ''}
+            </p>
+          )}
+        </>
       )}
     </>
   )

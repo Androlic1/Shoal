@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { erc20Abi, parseEther, type Address, type Hex } from 'viem'
+import { erc20Abi, parseEther, type Address, type Hex, type WalletClient } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import * as actions from '../../../sdk/src/actions'
 import { auditRound } from '../../../sdk/src/audit'
@@ -34,6 +34,31 @@ const WINDOW = 50
 // What a demo wallet needs beside its tickets, for the gas of opening, buying tickets and the buy.
 const GAS_ROOM = parseEther('0.0004')
 const TOTAL = COUNTS.reduce((a, b) => a + b, 0)
+
+/// A wallet whose next transaction number is ahead of what the chain has taken has one waiting. If it still waits a few
+/// seconds later it is stuck, and an empty transaction with the same number and a higher fee takes its place.
+async function clearTheWay(wallet: WalletClient): Promise<void> {
+  const address = wallet.account!.address
+  const count = (blockTag: 'latest' | 'pending') => publicClient.getTransactionCount({ address, blockTag })
+  for (let tries = 0; tries < 4; tries++) {
+    const taken = await count('latest')
+    if ((await count('pending')) <= taken) return
+    await new Promise((r) => setTimeout(r, 6_000))
+    if ((await count('latest')) !== taken) continue
+    const price = (await publicClient.getGasPrice()) * 3n
+    const hash = await wallet.sendTransaction({
+      account: wallet.account!,
+      chain: wallet.chain,
+      to: address,
+      value: 0n,
+      nonce: taken,
+      gas: 21_000n,
+      maxFeePerGas: price,
+      maxPriorityFeePerGas: price,
+    })
+    await publicClient.waitForTransactionReceipt({ hash, timeout: 30_000 })
+  }
+}
 
 export function DemoPage() {
   const [steps, setSteps] = useState<Step[]>(titles.map((title) => ({ title, state: 'wait', hashes: [] })))
@@ -85,6 +110,11 @@ export function DemoPage() {
             'Nothing is wrong with the contract: connect a wallet of your own and open a round by hand, or see the rounds already run on this network.',
         )
       }
+
+      // The wallets are shared, so an earlier run can leave a transaction that the network never took: every later one of that wallet would wait behind it.
+      set(0, { state: 'now', detail: 'Checking the shared wallets…' })
+      await Promise.all(wallets.map((w) => clearTheWay(w)))
+      if (!alive.current) return
 
       // 1. A round.
       set(0, { state: 'now', detail: 'Asking OpenFour for its price…' })

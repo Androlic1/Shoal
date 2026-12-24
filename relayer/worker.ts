@@ -141,6 +141,21 @@ export class Relayer extends DurableObject<Env> {
     }
     const { info, ctx, relayer } = made
     if (request.method === 'GET' && path === '/info') return reply(200, info)
+    if (request.method === 'GET' && path === '/')
+      return reply(200, {
+        service: 'Shoal relayer',
+        what: 'Sends claims and refunds of Shoal tickets, so that the paying wallet never appears beside the receiving address. It holds no tickets and cannot change where a payout goes.',
+        routes: ['GET /info', 'GET /quote', 'POST /relay', 'GET /held', 'POST /run', 'GET /health'],
+        source: 'https://github.com/Androlic1/Shoal/blob/main/relayer/worker.ts',
+      })
+    if (request.method === 'GET' && path === '/health') {
+      try {
+        const [block, coin] = await Promise.all([ctx.publicClient.getBlockNumber(), ctx.publicClient.getBalance({ address: relayer })])
+        return reply(200, { ok: coin > 0n, block: block.toString(), relayer, coin: coin.toString() })
+      } catch {
+        return reply(503, { ok: false, error: 'The node did not answer.' })
+      }
+    }
     if (request.method === 'GET' && path === '/held') {
       const id = url.searchParams.get('id') ?? ''
       const h = /^[0-9a-f]{32}$/.test(id) ? await this.ctx.storage.get<Kept>(`held:${id}`) : undefined

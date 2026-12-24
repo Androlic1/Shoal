@@ -295,8 +295,14 @@ export function NewRound() {
 
         {runner && (
           <label className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
-            <input type="checkbox" checked={useRunner} onChange={(e) => setUseRunner(e.target.checked)} data-testid="use-runner" />
-            <span>
+            <input
+              type="checkbox"
+              checked={useRunner}
+              onChange={(e) => setUseRunner(e.target.checked)}
+              data-testid="use-runner"
+              style={{ flex: '0 0 auto', width: 'auto', marginTop: 4 }}
+            />
+            <span style={{ flex: 1, minWidth: 0 }}>
               Have the relayer make the buy
               <span className="hint" style={{ display: 'block' }}>
                 For the first five minutes after the sale closes only the relayer ({short(runner.address)}) may make the buy; after that, anyone. Without this, anyone may make it

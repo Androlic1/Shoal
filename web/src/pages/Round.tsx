@@ -9,7 +9,7 @@ import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/s
 import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
 import { relayRequest, type Held, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
 import { readPayouts } from '../../../sdk/src/round'
-import { observe, type Observation } from '../../../sdk/src/observer'
+import { observe, type Clue, type Observation } from '../../../sdk/src/observer'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
 import { ARTIFACTS, network } from '../config'
@@ -1104,6 +1104,28 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
   )
 }
 
+const TIES: Partial<Record<Clue['kind'], string>> = {
+  'paid-to-a-payer': 'paid to a wallet that bought tickets',
+  'sent-by-a-payer': 'the paying wallet sent the claim itself',
+  'token-moved': 'the token was later moved between the two',
+  'token-moved-through': 'the token went back to the wallet through one address in between',
+  'used-before': 'the address was not new when it was paid',
+  'shares-a-funder': 'its first coin came from the address that also funded the wallet',
+  'paid-in-other-rounds': 'the same address was paid in other rounds, and only this wallet paid in all of them',
+}
+const LEADS: Partial<Record<Clue['kind'], string>> = {
+  'used-before': 'not a new address when it was paid',
+  'shares-a-funder': 'first funded by an address that also funded paying wallets',
+  'paid-in-other-rounds': 'paid in other rounds too, which leaves only the wallets that paid in all of them',
+  'bought-in-other-rounds': 'bought tickets itself in another round',
+  'same-destination': 'sent the token to the same address as another receiving address',
+  'own-sender': 'claimed without a relayer, from an address of its own',
+  'in-a-burst': 'paid within two minutes of other payouts',
+  'soon-after-the-buy': 'paid within an hour of the sale closing',
+  'several-tickets': 'took several tickets, which fewer wallets could have held',
+  'relayer-took-part': 'its relayer opened the round or bought tickets in it',
+}
+
 /// The attacker's side: what someone who only watches the chain can work out about this round, worked out here.
 function ObserverView({ round }: { round: RoundView }) {
   const [busy, setBusy] = useState(false)
@@ -1122,14 +1144,19 @@ function ObserverView({ round }: { round: RoundView }) {
   }
   const pct = (x: number) => `${(x * 100).toFixed(1)}%`
   const tied = seen?.receivers.filter((r) => r.linkedTo) ?? []
+  // Leads on addresses the chain does not tie to a wallet, counted by kind.
+  const counted = new Map<string, number>()
+  for (const r of seen?.receivers ?? [])
+    if (!r.linkedTo) for (const k of new Set(r.clues.filter((c) => LEADS[c.kind]).map((c) => LEADS[c.kind]!))) counted.set(k, (counted.get(k) ?? 0) + 1)
+  const leads = [...counted.entries()]
   return (
     <div className="stack" style={{ gap: 8 }}>
       <button type="button" className="btn small" onClick={() => void run()} disabled={busy} data-testid="observe">
         <Busy busy={busy}>Try to join the two lists</Busy>
       </button>
       <p className="hint">
-        Plays the observer against this round, with public data only: who sent each claim, where it went, what the receiving addresses did with the token, how many tickets each
-        took.
+        Plays the observer against this round, with public data only: who sent each claim and when, whether a receiving address was new and who funded it, whether it shows up in
+        other rounds, where it sent the token next, and how many tickets it took.
       </p>
       {error && <p className="bad small">{error}</p>}
       {seen && (
@@ -1147,24 +1174,27 @@ function ObserverView({ round }: { round: RoundView }) {
             <ul className="small" style={{ margin: '8px 0 0', paddingLeft: 18 }}>
               {tied.map((r) => (
                 <li key={r.address}>
-                  <Addr address={r.address} /> is <Addr address={r.linkedTo!} />:{' '}
-                  {r.clues
-                    .filter((c) => c.kind === 'paid-to-a-payer' || c.kind === 'sent-by-a-payer' || c.kind === 'token-moved')
-                    .map((c) =>
-                      c.kind === 'paid-to-a-payer'
-                        ? 'paid to a wallet that bought tickets'
-                        : c.kind === 'sent-by-a-payer'
-                          ? 'the paying wallet sent the claim itself'
-                          : 'the token was later moved between the two',
-                    )
-                    .join('; ')}
-                  .
+                  <Addr address={r.address} /> is <Addr address={r.linkedTo!} />: {[...new Set(r.clues.filter((c) => TIES[c.kind]).map((c) => TIES[c.kind]!))].join('; ')}.
                 </li>
               ))}
             </ul>
           )}
+          {leads.length > 0 && (
+            <>
+              <p className="small" style={{ margin: '8px 0 0' }}>
+                Leads that tie nothing by themselves, but that an observer would follow:
+              </p>
+              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18 }} data-testid="observe-leads">
+                {leads.map(([text, n]) => (
+                  <li key={text}>
+                    {n} address{n === 1 ? '' : 'es'}: {text}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <p className="small muted" style={{ margin: '8px 0 0' }}>
-            Not looked at: coin sent to a receiving address from inside another contract call, and anything off the chain.
+            Not looked at: {seen.notChecked.join(' ')} And anything off the chain.
           </p>
         </div>
       )}

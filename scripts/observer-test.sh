@@ -12,11 +12,15 @@ for _ in $(seq 1 60); do
   cast block-number --rpc-url "http://127.0.0.1:$PORT" >/dev/null 2>&1 || break
   sleep 0.5
 done
+if cast block-number --rpc-url "http://127.0.0.1:$PORT" >/dev/null 2>&1; then
+  echo "FAIL port $PORT is still in use by an earlier local chain" >&2
+  exit 1
+fi
 anvil --fork-url "$BSC_RPC_URL" --port "$PORT" --silent &
 ANVIL=$!
-trap 'kill $ANVIL 2>/dev/null || true' EXIT
+trap 'kill $ANVIL 2>/dev/null || true; sleep 1; kill -9 $ANVIL 2>/dev/null || true' EXIT
 for _ in $(seq 1 60); do
   cast block-number --rpc-url "http://127.0.0.1:$PORT" >/dev/null 2>&1 && break
   sleep 0.5
 done
-RPC="http://127.0.0.1:$PORT" TOKEN="$TOKEN" OUT="${OUT:-}" npx tsx scripts/observer-test.ts
+RPC="http://127.0.0.1:$PORT" TOKEN="$TOKEN" OUT="${OUT:-}" timeout 900 npx tsx scripts/observer-test.ts || { echo "FAIL the observer test did not finish cleanly"; exit 1; }

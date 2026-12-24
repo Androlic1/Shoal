@@ -127,9 +127,18 @@
       "linkedTo": null,
       "clues": [
         {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        },
+        {
           "kind": "first-payout"
         }
       ],
+      "secondsAfterClose": 3784,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -139,7 +148,17 @@
       "address": "0x640e78a5550acADAA6458f18d8ec4b38831245CE",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3786,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -149,7 +168,17 @@
       "address": "0xD0eDCc07AbAD93EC1C2f0d281e70f8C3a7862e00",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3787,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -159,7 +188,17 @@
       "address": "0xD7c337C7c1A748D42d43791CfCB5C2C6945BD89a",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3788,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -169,7 +208,17 @@
       "address": "0x28D9e54c52A92562edC1Edc8255ABC6b2C8D91De",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3790,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -179,7 +228,17 @@
       "address": "0x25eDD5d5C317f9Bf53DEaFCB84a0DFD2bc7F7F12",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3792,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -189,7 +248,17 @@
       "address": "0x9149c7FD9a1e2cd795FF82C7DdE1d28FbfDf7D2D",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3793,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -199,7 +268,17 @@
       "address": "0xf1c40974f4677754f1B5135fE6AeE1B548a35D1e",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3798,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -209,7 +288,17 @@
       "address": "0xfE215BC6F43dd2DE1c09D00364BA531731f5aAd8",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3800,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -219,7 +308,17 @@
       "address": "0x6A19ce32bd3B13Dcc5f276A45Dd01c88507944ab",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3801,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -229,7 +328,17 @@
       "address": "0x593284C176F9587622C2eACafE5CbDDDC5C1501C",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3802,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -239,7 +348,17 @@
       "address": "0xd37576Fe4Ffcd071196A63956c4E7185e6c04442",
       "tickets": 1,
       "linkedTo": null,
-      "clues": [],
+      "clues": [
+        {
+          "kind": "relayer-took-part",
+          "as": "opener"
+        },
+        {
+          "kind": "in-a-burst",
+          "others": 11
+        }
+      ],
+      "secondsAfterClose": 3804,
       "guess": {
         "wallet": "0x2250c84c25cADF56766D06695541dac1FDF3770E",
         "chance": 0.0625
@@ -250,6 +369,7 @@
   "linked": 0,
   "bestGuess": 0.0625,
   "notChecked": [
-    "Coin sent to a receiving address inside another contract call: that needs a tracing node. A plain transfer of coin from a paying wallet would show in an explorer."
+    "Coin that reached a receiving address from inside another contract call: that needs a tracing node.",
+    "Whether a paying wallet was active on the chain around the time of a payout, and coin sent to a receiving address after it was paid: both need an index of every transaction."
   ]
 }

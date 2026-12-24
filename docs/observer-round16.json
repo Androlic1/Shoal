@@ -429,6 +429,7 @@
   "linked": 0,
   "bestGuess": 0.0625,
   "notChecked": [
-    "Coin sent to a receiving address inside another contract call: that needs a tracing node. A plain transfer of coin from a paying wallet would show in an explorer."
+    "Coin that reached a receiving address from inside another contract call: that needs a tracing node.",
+    "Whether a paying wallet was active on the chain around the time of a payout, and coin sent to a receiving address after it was paid: both need an index of every transaction."
   ]
 }

@@ -56,7 +56,16 @@ const { id } = await sdk.createRound(
 )
 
 // Thirty wallets, one to three tickets each.
-const buyers = await Promise.all(Array.from({ length: WALLETS }, () => wallet()))
+// Wallet 16 gets its coin from a funding address, as a wallet filled from an exchange or a main wallet would.
+const funder = await wallet()
+const buyers = await Promise.all(
+  Array.from({ length: WALLETS }, async (_, i) => {
+    if (i !== 16) return wallet()
+    const account = privateKeyToAccount(generatePrivateKey())
+    await publicClient.waitForTransactionReceipt({ hash: await funder.sendTransaction({ to: account.address, value: parseEther('0.5') }) })
+    return createWalletClient({ account, chain, transport: http(RPC) })
+  }),
+)
 const vaults: sdk.Vault[] = []
 const took: number[] = []
 for (const [i, b] of buyers.entries()) {
@@ -66,9 +75,21 @@ for (const [i, b] of buyers.entries()) {
   took.push(n)
   await sdk.buyTickets({ publicClient, wallet: b, shoal }, id, sdk.nextCommitments(v, id, await sdk.readTickets(publicClient, shoal, id), n), SIZE)
 }
+// A second, small round at the same time: wallet 21 and two wallets that are not in the first.
+const others = [buyers[21]!, await wallet(), await wallet()]
+const { id: id2 } = await sdk.createRound(
+  { publicClient, wallet: creator, shoal },
+  { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 20, commitEnd: now + 600n, executeEnd: now + 600n + 3600n },
+)
+const vault21 = vaults[21]!
+for (const b of others) {
+  const v = b === buyers[21] ? vault21 : sdk.vaultFromSignature(await b.signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)
+  await sdk.buyTickets({ publicClient, wallet: b, shoal }, id2, sdk.nextCommitments(v, id2, await sdk.readTickets(publicClient, shoal, id2), 1), SIZE)
+}
 await test.increaseTime({ seconds: 601 })
 await test.mine({ blocks: 1 })
 await sdk.execute({ publicClient, wallet: creator, shoal }, id)
+await sdk.execute({ publicClient, wallet: creator, shoal }, id2)
 const round = await sdk.readRound(publicClient, shoal, id)
 const total = took.reduce((a, b) => a + b, 0)
 check(`A round of ${WALLETS} wallets and ${total} tickets buys through OpenFour`, round.state === 'Bought' && round.wallets === WALLETS && round.tickets === total)
@@ -122,22 +143,84 @@ await viaRelayer(14, 0, movedBack.address)
 const three = fresh()
 for (let n = 0; n < 3; n++) await viaRelayer(17, n, three)
 
+// Careless 4: wallet 15 sends a little coin for fees to a new address, then claims to it.
+const paidFor = fresh()
+await publicClient.waitForTransactionReceipt({ hash: await buyers[15]!.sendTransaction({ to: paidFor, value: parseEther('0.001') }) })
+await viaRelayer(15, 0, paidFor)
+// Careless 5: the address that filled wallet 16 also sends coin to the new address wallet 16 claims to.
+const sameSource = fresh()
+await publicClient.waitForTransactionReceipt({ hash: await funder.sendTransaction({ to: sameSource, value: parseEther('0.001') }) })
+await viaRelayer(16, 0, sameSource)
+// Careless 6: wallet 20 claims to a new address, which sends the token to a second new address, which sends it to wallet 20.
+const send = async (from: ReturnType<typeof privateKeyToAccount>, to: Address) => {
+  await test.setBalance({ address: from.address, value: parseEther('0.01') })
+  const w = createWalletClient({ account: from, chain, transport: http(RPC) })
+  const amount = await publicClient.readContract({ address: TOKEN, abi: erc20Abi, functionName: 'balanceOf', args: [from.address] })
+  await publicClient.waitForTransactionReceipt({ hash: await w.writeContract({ address: TOKEN, abi: erc20Abi, functionName: 'transfer', args: [to, amount] }) })
+}
+const hop = privateKeyToAccount(generatePrivateKey())
+const between = privateKeyToAccount(generatePrivateKey())
+await viaRelayer(20, 0, hop.address)
+await send(hop, between.address)
+await send(between, buyers[20]!.account.address)
+// A lead, not a tie: wallets 18 and 19 claim to two new addresses, and both send the token on to one and the same address.
+const gathered = [privateKeyToAccount(generatePrivateKey()), privateKeyToAccount(generatePrivateKey())]
+const pot = fresh()
+await viaRelayer(18, 0, gathered[0]!.address)
+await viaRelayer(19, 0, gathered[1]!.address)
+for (const g of gathered) await send(g, pot)
+// Careless 7: wallet 21 uses one address for its payout in this round and in the small round.
+const reused = fresh()
+await viaRelayer(21, 0, reused)
+{
+  const round2 = await sdk.readRound(publicClient, shoal, id2)
+  const tickets2 = await sdk.readTickets(publicClient, shoal, id2)
+  const quote2 = await sdk.quoteSpend({ ...relayCtx, relayer: me }, round2, 'claim', false)
+  const proof = await sdk.proveSpend(
+    sdk.findTickets(vault21, id2, tickets2)[0]!.identity,
+    tickets2,
+    { chainId, shoal, round: id2, action: sdk.ACTION_CLAIM, to: reused, relayer: me, ...quote2 },
+    ARTIFACTS,
+  )
+  await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, id2, 'claim', reused, me, quote2, proof))
+}
+
 const o = await sdk.observe(publicClient, shoal, id)
 const of = (a: Address) => o.receivers.find((r) => r.address.toLowerCase() === a.toLowerCase())!
-check('The observer sees every payout', o.paidOut === 18 && o.receivers.length === 16, `${o.paidOut} payouts to ${o.receivers.length} addresses`)
+check('The observer sees every payout', o.paidOut === 24 && o.receivers.length === 22, `${o.paidOut} payouts to ${o.receivers.length} addresses`)
 check('A claim sent by the paying wallet is tied to it', same(of(sentByPayer).linkedTo, buyers[12]!.account.address))
 check('A claim paid to the paying wallet is tied to it', same(of(buyers[13]!.account.address).linkedTo, buyers[13]!.account.address))
 check('Tokens sent on to the paying wallet tie the address to it', same(of(movedBack.address).linkedTo, buyers[14]!.account.address))
-check('Nothing else is tied to a wallet', o.linked === 3 && careful.every((a) => of(a).linkedTo === null) && of(three).linkedTo === null)
+check('Coin sent to the new address by the paying wallet ties the address to it', same(of(paidFor).linkedTo, buyers[15]!.account.address))
+check(
+  'Coin from the address that also filled one paying wallet ties the new address to that wallet',
+  same(of(sameSource).linkedTo, buyers[16]!.account.address) && of(sameSource).clues.some((c) => c.kind === 'shares-a-funder' && c.wallets.length === 1),
+)
+check('Tokens sent to the paying wallet through one address in between tie the address to it', same(of(hop.address).linkedTo, buyers[20]!.account.address))
+check(
+  'One address paid in two rounds is tied to the only wallet that paid in both',
+  same(of(reused).linkedTo, buyers[21]!.account.address) && of(reused).clues.some((c) => c.kind === 'paid-in-other-rounds' && c.walletsInAll === 1),
+)
+check(
+  'Two addresses that send the token to one place are marked, and tied to no wallet',
+  gathered.every((g) => of(g.address).linkedTo === null && of(g.address).clues.some((c) => c.kind === 'same-destination' && c.others === 1)),
+)
+check(
+  'Nothing else is tied to a wallet',
+  o.linked === 7 &&
+    careful.every((a) => of(a).linkedTo === null && !of(a).clues.some((c) => c.kind === 'used-before' || c.kind === 'paid-in-other-rounds')) &&
+    of(three).linkedTo === null,
+)
+check('The observer says what it did not look at', o.notChecked.length > 0 && !o.notChecked.some((n) => /does not serve|did not serve/.test(n)), o.notChecked.join(' | '))
 const worst = Math.max(...careful.map((a) => of(a).guess?.chance ?? 1))
-const leftTickets = total - 3
+const leftTickets = total - 7
 check(
   'For a careful claim the best guess is one of the largest wallets, at its share of the tickets left',
   Math.abs(worst - 3 / leftTickets) < 1e-9,
   `${(worst * 100).toFixed(1)}% against ${(100 / WALLETS).toFixed(1)}% with no information`,
 )
 const narrowed = of(three)
-const fits = took.filter((n, i) => n === 3 && i !== 12 && i !== 13 && i !== 14).length
+const fits = took.filter((n, i) => n === 3 && ![12, 13, 14, 15, 16, 20, 21].includes(i)).length
 check(
   'Three tickets to one address narrow it to the wallets that hold three',
   narrowed.guess !== null && Math.abs(narrowed.guess.chance - 1 / fits) < 1e-9 && narrowed.clues.some((c) => c.kind === 'several-tickets' && c.walletsThatFit === fits),
