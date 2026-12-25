@@ -166,18 +166,23 @@ contract SealedForkTest is Test {
     function _round(address who, uint256 tickets) internal returns (uint256 id) {
         vm.startPrank(who);
         id = shoal.createRound(
-            token,
-            SIZE,
-            1,
-            2,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                token,
+                SIZE,
+                1,
+                2,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         uint256[] memory c = new uint256[](tickets);
         for (uint256 i; i < tickets; ++i) {
@@ -209,6 +214,8 @@ contract SealedForkTest is Test {
         assertEq(module.shoal(), address(shoal));
         assertEq(module.opener(), opener);
         assertEq(module.sealedUntil(), block.timestamp + 1 days);
+        assertEq(module.openingRound(), 0);
+        assertFalse(module.opened());
     }
 
     function test_fork_nobody_buys_before_the_opening_round() public {
@@ -219,16 +226,36 @@ contract SealedForkTest is Test {
         _directBuyFails(stranger);
         _directBuyFails(opener);
 
-        // A round on Shoal by someone else cannot open the launch either.
+        // A round on Shoal by someone else cannot open the launch either, and
+        // nor can a second round of the opener's own: one round is named, and
+        // only that one makes the first buy.
         uint256 theirs = _round(stranger, 3);
         uint256 ours = _round(opener, 4);
+        uint256 second = _round(opener, 2);
+        vm.prank(stranger);
+        vm.expectRevert(SealedOpening.NotTheOpener.selector);
+        module.nameOpeningRound(theirs);
+        vm.prank(opener);
+        vm.expectRevert(SealedOpening.NotTheOpenersRoundForThisToken.selector);
+        module.nameOpeningRound(theirs);
+        vm.prank(opener);
+        module.nameOpeningRound(ours);
+        assertEq(module.openingRound(), ours);
+        vm.prank(opener);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundAlreadyNamed.selector, ours));
+        module.nameOpeningRound(second);
+
         vm.warp(block.timestamp + 1 hours);
         vm.expectRevert();
         shoal.execute(theirs);
+        vm.expectRevert();
+        shoal.execute(second);
+        assertFalse(module.opened());
         _directBuyFails(stranger);
 
-        // The opener's round makes the first buy, at one price for every ticket.
+        // The named round makes the first buy, at one price for every ticket.
         shoal.execute(ours);
+        assertTrue(module.opened());
         Shoal.Round memory r = shoal.roundOf(ours);
         assertTrue(r.bought);
         assertGt(r.tokensPerTicket, 0);
@@ -241,6 +268,51 @@ contract SealedForkTest is Test {
         shoal.execute(theirs);
         assertTrue(shoal.roundOf(theirs).bought);
         assertLt(shoal.roundOf(theirs).tokensPerTicket, r.tokensPerTicket);
+    }
+
+    function test_fork_a_round_the_opener_did_not_name_cannot_buy_first() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        // The opener opens a round and names none: nothing buys, not even that round.
+        uint256 unnamed = _round(opener, 3);
+        vm.warp(block.timestamp + 1 hours);
+        vm.expectRevert();
+        shoal.execute(unnamed);
+        assertEq(module.openingRound(), 0);
+        // It is too late to name it: its sale has closed.
+        vm.prank(opener);
+        vm.expectRevert(SealedOpening.RoundIsNotSelling.selector);
+        module.nameOpeningRound(unnamed);
+        _directBuyFails(stranger);
+    }
+
+    function test_fork_after_a_failed_opening_round_the_token_opens_only_by_time() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        // The named round sells one ticket where it needs two, so it fails.
+        uint256 ours = _round(opener, 1);
+        vm.prank(opener);
+        module.nameOpeningRound(ours);
+        uint256 second = _round(opener, 3);
+        vm.warp(block.timestamp + 1 hours);
+        assertEq(uint8(shoal.stateOf(ours)), uint8(Shoal.State.Failed));
+        // No other round takes its place.
+        vm.prank(opener);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundAlreadyNamed.selector, ours));
+        module.nameOpeningRound(second);
+        vm.expectRevert();
+        shoal.execute(second);
+        _directBuyFails(stranger);
+        _directBuyFails(opener);
+        assertFalse(module.opened());
+        // When the sealed time runs out, the token opens to everyone.
+        vm.warp(module.sealedUntil());
+        vm.prank(stranger);
+        IOpenFourCore(address(core)).buyByBudget{value: SIZE}(token, SIZE, 0, 0, "");
     }
 
     function test_fork_the_launch_opens_by_itself_if_the_round_never_buys() public {
@@ -334,18 +406,23 @@ contract QuotedForkTest is Test {
 
         uint256 n = 4;
         uint256 id = shoal.createRound(
-            token,
-            SIZE,
-            1,
-            2,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                token,
+                SIZE,
+                1,
+                2,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         assertEq(shoal.roundOf(id).quote, USDT);
         _tickets(id, n);
@@ -372,18 +449,23 @@ contract QuotedForkTest is Test {
         }
         // A price limit nothing can meet.
         uint256 id = shoal.createRound(
-            token,
-            SIZE,
-            type(uint128).max,
-            2,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                token,
+                SIZE,
+                type(uint128).max,
+                2,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         _tickets(id, 3);
         vm.warp(block.timestamp + 1 hours);

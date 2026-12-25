@@ -171,6 +171,38 @@ if (process.env.SEED !== '0') {
   await test.mine({ blocks: 1 })
   await sdk.execute(ctx(keys.deployer), slow.id)
   console.log(`round ${listed.id}: open, for invited wallets only; round ${slow.id}: bought, claims open an hour after the buy`)
+
+  // A bought round that pays every share in three parts an hour apart: the first can be claimed, the others later.
+  // And an open round by private invitation: the second and third demo wallets hold invitations, the first does not,
+  // and the third has already taken a ticket with its own.
+  const t3 = await now()
+  const parted = await sdk.createRound(ctx(keys.deployer), { ...terms, commitEnd: t3 + 40n, executeEnd: t3 + 40n + 3600n, parts: 3, partInterval: 3600 })
+  await buy(parted.id, keys.demo[0]!, 2)
+  await buy(parted.id, keys.demo[2]!, 1)
+  await test.increaseTime({ seconds: 45 })
+  await test.mine({ blocks: 1 })
+  await sdk.execute(ctx(keys.deployer), parted.id)
+  const t4 = await now()
+  const holders = [await vaultOf(keys.demo[1]!), await vaultOf(keys.demo[2]!)]
+  const invitedPrivately = await sdk.createRound(ctx(keys.deployer), {
+    ...terms,
+    commitEnd: t4 + 1800n,
+    executeEnd: t4 + 1800n + 3600n,
+    maxPerWallet: 3,
+    invitations: holders.map((v) => sdk.invitationIdentity(v).commitment),
+  })
+  {
+    const wallet = walletOf(keys.demo[2]!)
+    const mine = sdk.nextCommitments(holders[1]!, invitedPrivately.id, [], 1)
+    const proof = await sdk.proveInvitation(
+      sdk.invitationIdentity(holders[1]!),
+      await sdk.readInvitations(publicClient, shoal, invitedPrivately.id),
+      { chainId, shoal, round: invitedPrivately.id, wallet: wallet.account.address, commitments: mine },
+      { base: new URL('../web/public/artifacts', import.meta.url).pathname },
+    )
+    await sdk.buyTicketsInvited(ctx(keys.demo[2]!), invitedPrivately.id, mine, proof, SIZE)
+  }
+  console.log(`round ${parted.id}: bought, shares in three parts an hour apart; round ${invitedPrivately.id}: open, by private invitation`)
 }
 
 const file = {

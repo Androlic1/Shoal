@@ -375,7 +375,7 @@ try {
             () => 'sent',
             (e: Error) => e.message,
           )
-          check('A claim to be sent at once is refused before claims open, with the time', /^Claims of this round open at \d{4}-/.test(early), early)
+          check('A claim to be sent at once is refused before claims open, with the time', /^These claims open at \d{4}-/.test(early), early)
           const wrong = await later.sendLater({ ...sReq, to: account.address }, 5).then(
             () => 'held',
             (e: Error) => e.message,
@@ -407,6 +407,157 @@ try {
             (e: Error) => e.message,
           )
           check('After that the same claim is refused as spent', /TicketAlreadySpent/.test(again), again)
+        }
+
+        // ---- a round that pays its shares in parts: each part is quoted, held and sent on its own
+        {
+          const t2 = (await publicClient.getBlock()).timestamp
+          const GAP = 25
+          const parted = (
+            await sdk.createRound(
+              { publicClient, wallet: w(k), shoal: net.shoal },
+              {
+                token: after.token,
+                ticketSize: after.ticketSize,
+                minTokensPerTicket: 1n,
+                minTickets: 2,
+                maxTickets: 20,
+                commitEnd: t2 + 60n,
+                executeEnd: t2 + 60n + 3600n,
+                parts: 3,
+                partInterval: GAP,
+              },
+            )
+          ).id
+          await sdk.buyTickets({ publicClient, wallet: w(k), shoal: net.shoal }, parted, sdk.nextCommitments(v, parted, [], 2), after.ticketSize)
+          await test.increaseTime({ seconds: 61 })
+          await test.mine({ blocks: 1 })
+          await sdk.execute({ publicClient, wallet: w(k), shoal: net.shoal }, parted)
+          const pr = await sdk.readRound(publicClient, net.shoal, parted)
+          const pAll = await sdk.readTickets(publicClient, net.shoal, parted)
+          const pMine = sdk.findTickets(v, parted, pAll)
+          const quotes = await Promise.all([0, 1, 2].map((part) => later.quote(parted, 'claim', false, part)))
+          check(
+            'GET /quote prices each part against that part, and names when a later part opens',
+            quotes.every((x, part) => x.fee >= sdk.relayFee(info.feeBps, sdk.partShare(pr, part).tokens) && x.fee <= sdk.maxFee(pr, part)) &&
+              quotes[0]!.opensAt === undefined &&
+              quotes[1]!.opensAt === Number(sdk.partOpensAt(pr, 1)) &&
+              quotes[2]!.opensAt === Number(sdk.partOpensAt(pr, 2)),
+          )
+          const none = await fetch(`${base}/quote?round=${parted}&action=claim&gift=0&part=3`)
+          check('GET /quote refuses a part the round does not have', none.status === 400 && /no such part/.test(((await none.json()) as { error: string }).error))
+          const bad = await fetch(`${base}/quote?round=${parted}&action=claim&gift=0&part=x`)
+          check('And a part that is not a number', bad.status === 400)
+          const dests = [0, 1, 2].map(() => privateKeyToAccount(generatePrivateKey()).address)
+          const reqs = await Promise.all(
+            [0, 1, 2].map(async (part) =>
+              sdk.relayRequest(
+                net.chainId,
+                net.shoal,
+                parted,
+                'claim',
+                dests[part]!,
+                info.relayer,
+                quotes[part]!,
+                await sdk.proveSpend(
+                  pMine[0]!.identity,
+                  pAll,
+                  {
+                    chainId: net.chainId,
+                    shoal: net.shoal,
+                    round: parted,
+                    action: sdk.ACTION_CLAIM,
+                    part,
+                    to: dests[part]!,
+                    relayer: info.relayer,
+                    fee: quotes[part]!.fee,
+                    gift: quotes[part]!.gift,
+                  },
+                  ARTIFACTS,
+                ),
+                part,
+              ),
+            ),
+          )
+          const tooEarly = await later.send(reqs[2]!).then(
+            () => 'sent',
+            (e: Error) => e.message,
+          )
+          check('A later part to be sent at once is refused before its time', /^These claims open at \d{4}-/.test(tooEarly), tooEarly)
+          const relabelled = await later.send({ ...reqs[0]!, part: 1 }).then(
+            () => 'sent',
+            (e: Error) => e.message,
+          )
+          check('A proof for one part offered as another is refused', /another part|open at/.test(relabelled), relabelled)
+          const handedAt = Date.now()
+          const helds = []
+          for (const r of reqs) helds.push(await later.sendLater(r, 3))
+          check(
+            'All three parts are handed over at once, and each is to be sent after its own time',
+            helds[0]!.by < helds[1]!.by && helds[1]!.by < helds[2]!.by && helds[2]!.by - helds[0]!.by >= GAP,
+            helds.map((h) => `${h.by - Math.floor(handedAt / 1000)} s`).join(', '),
+          )
+          let states = await Promise.all(helds.map((h) => later.held(h.id)))
+          while (states.some((x) => x.state === 'waiting') && Date.now() - handedAt < 120_000) {
+            await new Promise((r) => setTimeout(r, 500))
+            states = await Promise.all(helds.map((h) => later.held(h.id)))
+          }
+          const times = await Promise.all(
+            states.map(async (x) =>
+              x.hash ? (await publicClient.getBlock({ blockNumber: (await publicClient.getTransactionReceipt({ hash: x.hash })).blockNumber })).timestamp : 0n,
+            ),
+          )
+          const landed = await Promise.all(dests.map((d) => publicClient.readContract({ address: after.token, abi: erc20Abi, functionName: 'balanceOf', args: [d] })))
+          check(
+            'Each part is sent once its time has come, never before, to its own address',
+            states.every((x) => x.state === 'sent') &&
+              times.every((at, part) => at >= sdk.partOpensAt(pr, part)) &&
+              landed.every((got, part) => got === sdk.partShare(pr, part).tokens - quotes[part]!.fee),
+            states.map((x, part) => `${x.state}${x.error ? `: ${x.error}` : ''} ${times[part]! - sdk.partOpensAt(pr, part)} s after opening`).join('; '),
+          )
+          check(
+            "The three addresses hold one ticket's whole share between them, less the fees",
+            landed.reduce((x, y) => x + y, 0n) === pr.tokensPerTicket - quotes.reduce((x, y) => x + y.fee, 0n),
+          )
+        }
+
+        // ---- a part that opens further ahead than a relayer holds a claim
+        {
+          const t3 = (await publicClient.getBlock()).timestamp
+          const far = (
+            await sdk.createRound(
+              { publicClient, wallet: w(k), shoal: net.shoal },
+              {
+                token: after.token,
+                ticketSize: after.ticketSize,
+                minTokensPerTicket: 1n,
+                minTickets: 2,
+                maxTickets: 20,
+                commitEnd: t3 + 60n,
+                executeEnd: t3 + 60n + 3600n,
+                parts: 2,
+                partInterval: sdk.MAX_HOLD_AHEAD + 86_400,
+              },
+            )
+          ).id
+          await sdk.buyTickets({ publicClient, wallet: w(k), shoal: net.shoal }, far, sdk.nextCommitments(v, far, [], 2), after.ticketSize)
+          await test.increaseTime({ seconds: 61 })
+          await test.mine({ blocks: 1 })
+          await sdk.execute({ publicClient, wallet: w(k), shoal: net.shoal }, far)
+          const fAll = await sdk.readTickets(publicClient, net.shoal, far)
+          const fq = await later.quote(far, 'claim', false, 1)
+          const fDest = privateKeyToAccount(generatePrivateKey()).address
+          const fProof = await sdk.proveSpend(
+            sdk.findTickets(v, far, fAll)[0]!.identity,
+            fAll,
+            { chainId: net.chainId, shoal: net.shoal, round: far, action: sdk.ACTION_CLAIM, part: 1, to: fDest, relayer: info.relayer, fee: fq.fee, gift: fq.gift },
+            ARTIFACTS,
+          )
+          const refusal = await later.sendLater(sdk.relayRequest(net.chainId, net.shoal, far, 'claim', fDest, info.relayer, fq, fProof, 1), 3).then(
+            () => 'held',
+            (e: Error) => e.message,
+          )
+          check('A claim for a part more than 35 days ahead is not held', /too far ahead/.test(refusal), refusal)
         }
       } finally {
         holder.server.close()

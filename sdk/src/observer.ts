@@ -1,6 +1,6 @@
 import { erc20Abi, zeroAddress, type Address, type Hash, type PublicClient } from 'viem'
 import { shoalAbi } from './abi.js'
-import { readPayoutEvents, readRound, type Round } from './round.js'
+import { partOpensAt, readPayoutEvents, readRound, type Round } from './round.js'
 
 /// What someone who only watches the chain can work out about a round: who
 /// paid, where payouts went, and every way known to us of joining the two.
@@ -14,7 +14,7 @@ export type Clue =
   | { kind: 'sent-by-a-payer'; wallet: Address }
   /// The receiving address and a paying wallet later moved the round's token between them.
   | { kind: 'token-moved'; wallet: Address; tx: Hash }
-  /// The receiving address took more tickets than some paying wallets hold.
+  /// What the receiving address took needs more tickets than some paying wallets hold.
   | { kind: 'several-tickets'; tickets: number; walletsThatFit: number }
   /// Sent without a relayer, by an address that is not a paying wallet: that sender is a lead of its own.
   | { kind: 'own-sender'; sender: Address }
@@ -43,7 +43,13 @@ export type Clue =
 
 export type Receiver = {
   address: Address
+  /// The fewest tickets that explain what the address was paid. In a round
+  /// that pays in one part this is the number of claims; where shares come in
+  /// parts, claims of different parts may be one ticket's, and only claims of
+  /// the same part must be different tickets.
   tickets: number
+  /// How many claims paid this address.
+  claims: number
   /// The paying wallet the chain itself ties this address to, if any.
   linkedTo: Address | null
   clues: Clue[]
@@ -125,6 +131,8 @@ export type Observation = {
   summary: Summary
   /// What was not looked at, in words.
   notChecked: string[]
+  /// For a round that pays shares in parts: what that means for an observer, in words. Null otherwise.
+  parts: string | null
 }
 
 export type ObserveOptions = {
@@ -483,10 +491,13 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
   const { splits, rare } = claimSplits(detail.map((p) => ({ relayer: p.relayer, gift: p.gift > 0n })))
 
   const byReceiver = new Map<string, Receiver>()
+  // Receiving address => part => claims of that part paid to it.
+  const perPart = new Map<string, Map<number, number>>()
   for (const [n, p] of detail.entries()) {
     const r: Receiver = byReceiver.get(p.to.toLowerCase()) ?? {
       address: p.to,
       tickets: 0,
+      claims: 0,
       linkedTo: null,
       clues: [],
       secondsAfterClose: null,
@@ -497,7 +508,10 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
       movedToken: false,
       status: 'inert',
     }
-    r.tickets++
+    r.claims++
+    const ofPart = (perPart.get(p.to.toLowerCase()) ?? perPart.set(p.to.toLowerCase(), new Map()).get(p.to.toLowerCase())!) as Map<number, number>
+    ofPart.set(p.part, (ofPart.get(p.part) ?? 0) + 1)
+    r.tickets = Math.max(...ofPart.values())
     const add = (c: Clue) => {
       if (!r.clues.some((x) => JSON.stringify(x) === JSON.stringify(c))) r.clues.push(c)
     }
@@ -521,9 +535,11 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
     if (near > 0 && !r.clues.some((c) => c.kind === 'in-a-burst')) add({ kind: 'in-a-burst', others: near })
     if (r.secondsAfterClose === null && p.time >= round.commitEnd) r.secondsAfterClose = Number(p.time - round.commitEnd)
     if (p.block === firstBlock) add({ kind: 'first-payout' })
-    // A round that keeps its shares back has no claim near its buy: what stands out there is a claim in the first hour after claims opened.
-    if (round.bought && round.claimDelay > 0) {
-      if (p.time - round.claimsOpenAt < 3600n) add({ kind: 'soon-after-the-buy', seconds: Number(p.time - round.claimsOpenAt), held: true })
+    // A share that is kept back has no claim near the buy: what stands out there is a claim in the first hour
+    // after it could be made. That holds for a round with a claim delay and for every later part of a share.
+    if (round.bought && (round.claimDelay > 0 || p.part > 0)) {
+      const openedAt = partOpensAt(round, p.part)
+      if (p.time - openedAt < 3600n) add({ kind: 'soon-after-the-buy', seconds: Number(p.time - openedAt), held: true })
     } else if (round.bought && p.time >= round.commitEnd && p.time - round.commitEnd < 3600n) add({ kind: 'soon-after-the-buy', seconds: Number(p.time - round.commitEnd) })
     const odd = rare[n]
     if (odd) add(odd)
@@ -730,6 +746,12 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
   } catch {
     notChecked.push('Whether a receiving address was used or funded before it was paid: this node does not serve old state.')
   }
+  // Shares in parts: every part of a ticket is claimed under a mark of its own, and the marks of one ticket's
+  // parts have nothing in common. There is no join to make here; what remains is what any two claims can share.
+  const parts =
+    round.parts > 1
+      ? `Shares of this round are paid in ${round.parts} parts. Each part is claimed under its own mark, and nothing on the chain says which claims are parts of one ticket; two parts are joined only by what joins any two claims: the same receiving address, the same sender, or money that later moves between them. An address is counted with the fewest tickets that explain what it was paid.`
+      : null
   notChecked.push(
     'Whether a paying wallet was active on the chain around the time of a payout, and coin sent to a receiving address after it was paid: both need an index of every transaction.',
   )
@@ -774,6 +796,7 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
     splits,
     summary: summarize({ payers, groups, receivers }),
     notChecked,
+    parts,
   }
 }
 
@@ -787,7 +810,7 @@ export function clueText(c: Clue): string {
     case 'token-moved':
       return `it and paying wallet ${c.wallet} later moved the token between them`
     case 'several-tickets':
-      return `it took ${c.tickets} tickets, which ${c.walletsThatFit} paying wallet${c.walletsThatFit === 1 ? '' : 's'} could have held alone`
+      return `what it took needs ${c.tickets} tickets, which ${c.walletsThatFit} paying wallet${c.walletsThatFit === 1 ? '' : 's'} could have held alone`
     case 'own-sender':
       return `sent without a relayer by ${c.sender}, which is a lead of its own`
     case 'first-payout':
@@ -824,8 +847,7 @@ export function clueText(c: Clue): string {
       return `${only(c.claims)} of ${c.of} ${how} ${gift}`
     }
     case 'soon-after-the-buy':
-      if (c.held)
-        return c.seconds < 90 ? "paid out within a minute or so of the round's claims opening" : `paid out ${Math.round(c.seconds / 60)} min after the round's claims opened`
+      if (c.held) return c.seconds < 90 ? 'paid out within a minute or so of the time its claim opened' : `paid out ${Math.round(c.seconds / 60)} min after its claim opened`
       return c.seconds < 90 ? 'paid out within a minute or so of the sale closing' : `paid out ${Math.round(c.seconds / 60)} min after the sale closed`
   }
 }

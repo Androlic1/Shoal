@@ -22,9 +22,30 @@ export function groupOf(tickets: readonly bigint[]): Group {
   return new Group([EMPTY_LEAF, ...tickets])
 }
 
-/// Same value as the contract's spendScope(id).
-export function spendScope(chainId: number, shoal: Address, round: bigint): bigint {
-  return BigInt(keccak256(encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }], ['shoal.spend', BigInt(chainId), shoal, round])))
+/// Same value as the contract's spendScope(id, part). Every part of a round's
+/// shares has a scope of its own, so the marks of two parts of one ticket have
+/// nothing in common.
+export function spendScope(chainId: number, shoal: Address, round: bigint, part = 0): bigint {
+  return BigInt(
+    keccak256(
+      encodeAbiParameters(
+        [{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }, { type: 'uint8' }],
+        ['shoal.spend', BigInt(chainId), shoal, round, part],
+      ),
+    ),
+  )
+}
+
+/// Same value as the contract's invitationScope(id).
+export function invitationScope(chainId: number, shoal: Address, round: bigint): bigint {
+  return BigInt(
+    keccak256(encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }], ['shoal.invitation', BigInt(chainId), shoal, round])),
+  )
+}
+
+/// Same value as the contract's invitationMessage(wallet, commitments).
+export function invitationMessage(wallet: Address, commitments: readonly bigint[]): bigint {
+  return BigInt(keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'uint256[]' }], [wallet, commitments])))
 }
 
 /// Same value as the contract's messageFor(action, to, relayer, fee, gift).
@@ -47,9 +68,16 @@ export function passScope(chainId: number, shoal: Address, round: bigint, label:
   )
 }
 
-async function prove(identity: Identity, tickets: readonly bigint[], message: bigint, scope: bigint, artifacts: Artifacts): Promise<Proof> {
+async function prove(
+  identity: Identity,
+  tickets: readonly bigint[],
+  message: bigint,
+  scope: bigint,
+  artifacts: Artifacts,
+  missing = 'This key holds no ticket in the round.',
+): Promise<Proof> {
   const group = groupOf(tickets)
-  if (group.indexOf(identity.commitment) < 0) throw new Error('This key holds no ticket in the round.')
+  if (group.indexOf(identity.commitment) < 0) throw new Error(missing)
   const depth = Math.max(group.depth, 1)
   if (depth > MAX_DEPTH) throw new Error(`A tree of depth ${depth} is deeper than the bundled proving files.`)
   const base = artifacts.base.replace(/\/$/, '')
@@ -72,6 +100,8 @@ export type SpendRequest = {
   shoal: Address
   round: bigint
   action: typeof ACTION_CLAIM
+  /// Which part of the share, counted from 0; the first if left out.
+  part?: number
   to: Address
   relayer?: Address
   fee?: bigint
@@ -79,15 +109,42 @@ export type SpendRequest = {
   gift?: bigint
 }
 
-/// A proof that spends one ticket: a claim of its share. A failed round pays
-/// tickets back to the wallet that bought them and needs no proof.
+/// A proof that claims one part of one ticket's share. A round that releases
+/// shares in one part has only part 0. A failed round pays tickets back to
+/// the wallet that bought them and needs no proof.
 export async function proveSpend(identity: Identity, tickets: readonly bigint[], req: SpendRequest, artifacts: Artifacts): Promise<Proof> {
   const relayer = req.relayer ?? zeroAddress
   const fee = req.fee ?? 0n
   const gift = req.gift ?? 0n
   if (relayer === zeroAddress && fee !== 0n) throw new Error('A fee needs a relayer.')
   if (req.action !== ACTION_CLAIM) throw new Error('A proof spends a ticket only as a claim.')
-  return prove(identity, tickets, messageFor(req.action, req.to, relayer, fee, gift), spendScope(req.chainId, req.shoal, req.round), artifacts)
+  return prove(identity, tickets, messageFor(req.action, req.to, relayer, fee, gift), spendScope(req.chainId, req.shoal, req.round, req.part ?? 0), artifacts)
+}
+
+/// A proof that the holder of `identity` has one of a round's private
+/// invitations, for a purchase of `commitments` by `wallet`. It is of no use
+/// to another wallet or for other tickets. `invitations` is the round's
+/// published list, as `readInvitations` gives it.
+export async function proveInvitation(
+  identity: Identity,
+  invitations: readonly bigint[],
+  where: { chainId: number; shoal: Address; round: bigint; wallet: Address; commitments: readonly bigint[] },
+  artifacts: Artifacts,
+): Promise<Proof> {
+  return prove(
+    identity,
+    invitations,
+    invitationMessage(where.wallet, where.commitments),
+    invitationScope(where.chainId, where.shoal, where.round),
+    artifacts,
+    "This invitation is not among the round's invitations.",
+  )
+}
+
+/// The mark an invitation shows when it is used in a round, computed without
+/// making a proof. Only the invitation's holder can compute it.
+export function invitationNullifier(identity: Identity, chainId: number, shoal: Address, round: bigint): bigint {
+  return poseidon2([toField(invitationScope(chainId, shoal, round)), identity.secretScalar])
 }
 
 /// A backer pass: proof of holding a ticket of the round, good once per label.
@@ -192,9 +249,10 @@ function toField(value: bigint): bigint {
   return BigInt(keccak256(encodeAbiParameters([{ type: 'uint256' }], [value]))) >> 8n
 }
 
-/// The nullifier a ticket's spend will show, computed without making a proof.
-/// Only the ticket's owner can compute it, so only the owner can tell from the
-/// chain whether a ticket was spent.
-export function spendNullifier(identity: Identity, chainId: number, shoal: Address, round: bigint): bigint {
-  return poseidon2([toField(spendScope(chainId, shoal, round)), identity.secretScalar])
+/// The nullifier the claim of a ticket's part will show, computed without
+/// making a proof. Only the ticket's owner can compute it, so only the owner
+/// can tell from the chain whether a part was claimed, and that two claims
+/// were parts of one ticket.
+export function spendNullifier(identity: Identity, chainId: number, shoal: Address, round: bigint, part = 0): bigint {
+  return poseidon2([toField(spendScope(chainId, shoal, round, part)), identity.secretScalar])
 }

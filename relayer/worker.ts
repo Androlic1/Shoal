@@ -19,7 +19,19 @@
 import { DurableObject } from 'cloudflare:workers'
 import { createPublicClient, createWalletClient, http, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { ClaimsNotOpen, quoteSpend, randomDelay, relay, RelayRefused, requestOpensIn, type Held, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
+import {
+  ClaimsNotOpen,
+  MAX_HOLD_AHEAD,
+  quoteSpend,
+  randomDelay,
+  relay,
+  RelayRefused,
+  requestOpensIn,
+  TOO_FAR_AHEAD,
+  type Held,
+  type RelayInfo,
+  type RelayRequest,
+} from '../sdk/src/relay.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute } from '../sdk/src/actions.js'
 import { shoalAbi } from '../sdk/src/abi.js'
@@ -171,11 +183,12 @@ export class Relayer extends DurableObject<Env> {
       if (!this.allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
       const round = url.searchParams.get('round') ?? ''
       const action = url.searchParams.get('action')
-      if (!/^\d{1,30}$/.test(round) || action !== 'claim') return reply(400, { error: 'Bad request.' })
+      const part = url.searchParams.get('part') ?? '0'
+      if (!/^\d{1,30}$/.test(round) || action !== 'claim' || !/^[0-7]$/.test(part)) return reply(400, { error: 'Bad request.' })
       try {
         const r = await readRound(ctx.publicClient, info.shoal, BigInt(round))
         if (r.state !== 'Bought') throw new Error('wrong state')
-        const quote = await quoteSpend({ ...ctx, relayer }, r, action, url.searchParams.get('gift') === '1')
+        const quote = await quoteSpend({ ...ctx, relayer }, r, action, url.searchParams.get('gift') === '1', Number(part))
         return reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString(), ...(quote.opensAt ? { claimsOpenAt: quote.opensAt } : {}) })
       } catch (e) {
         return reply(400, { error: e instanceof RelayRefused ? e.message : 'No quote for this round.' })
@@ -255,6 +268,7 @@ export class Relayer extends DurableObject<Env> {
         console.error('check failed:', (e as Error).message)
         return reply(502, { error: 'The relayer could not check the request.' })
       }
+      if (opensIn > MAX_HOLD_AHEAD) return reply(400, { error: TOO_FAR_AHEAD })
       const handle = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
       // Where the round keeps its shares back, the moment is picked after claims open.
       const due = Date.now() + opensIn * 1000 + randomDelay(within)

@@ -1,6 +1,7 @@
 # Faults for scripts/faults.sh. One record per fault, records separated by a
-# blank line. `old` must occur exactly once in contracts/src/Shoal.sol and is
-# replaced by `new` (an empty `new` deletes it) in a temporary copy only.
+# blank line. `old` must occur exactly once in the fault's file and is
+# replaced by `new` (an empty `new` deletes it) in a temporary copy only. The
+# file is contracts/src/Shoal.sol unless the record names another with `file`.
 
 fault: wallets-counted-too-often
 what: buyTickets counts a wallet on every purchase, not only its first
@@ -24,7 +25,7 @@ new:
 
 fault: proof-round-not-checked
 what: _spend does not check the proof's scope (the round it was made for)
-old: if (proof.scope != spendScope(id)) revert WrongScope();
+old: if (proof.scope != spendScope(id, part)) revert WrongScope();
 new:
 
 fault: claim-fee-cap-removed
@@ -74,10 +75,100 @@ new: uint256 minOut = 0;
 
 fault: invitation-ignored
 what: buyTickets sells to a wallet that is not on the round's list of invited wallets
-old: if (r.invited != 0 && !_invited[id][msg.sender]) revert NotInvited();
+old: if ((r.invited != 0 || r.invitations != 0) && !_invited[id][msg.sender]) revert NotInvited();
 new:
 
 fault: claim-delay-ignored
 what: claim pays a share before the round's claim delay has passed
 old: if (block.timestamp < openAt) revert ClaimsNotOpen(openAt);
 new:
+
+fault: any-round-of-the-opener-opens
+file: SealedOpening.sol
+what: the module lets any round that is buying make the first buy, not only the named one
+old: return IShoalRounds(shoal).buying() == id;
+new: return IShoalRounds(shoal).buying() != 0;
+
+fault: opening-round-renamed
+file: SealedOpening.sol
+what: the opener can name another opening round after the first
+old: if (openingRound != 0) revert OpeningRoundAlreadyNamed(openingRound);
+new:
+
+fault: opening-round-named-by-anyone
+file: SealedOpening.sol
+what: anyone, not only the opener, can name the opening round
+old: if (msg.sender != opener) revert NotTheOpener();
+new:
+
+fault: closed-round-named
+file: SealedOpening.sol
+what: a round that has already closed, bought or failed can be named the opening round
+old: if (IShoalRounds(shoal).stateOf(id) != ROUND_OPEN) revert RoundIsNotSelling();
+new:
+
+fault: last-part-without-remainder
+what: the last part of a share is the same as the others, so what is left over after the division is never paid
+old: return part + 1 == parts ? whole - each * (parts - 1) : each;
+new: return each;
+
+fault: part-paid-in-full
+what: claim pays the whole share for every part of a ticket
+old: uint256 share = _partOf(r.tokensPerTicket, part, r.parts);
+new: uint256 share = r.tokensPerTicket;
+
+fault: part-scope-without-part
+what: the scope of a claim does not name the part, so the parts of a ticket share one mark
+old: return uint256(keccak256(abi.encode("shoal.spend", block.chainid, address(this), id, part)));
+new: return uint256(keccak256(abi.encode("shoal.spend", block.chainid, address(this), id, uint8(0))));
+
+fault: part-not-counted
+what: _spend does not stop a part from being paid to more tickets than the round sold
+old: if (claimed >= r.tickets) revert TicketAlreadySpent();
+new:
+
+fault: part-time-ignores-interval
+what: every part can be claimed as soon as the first can
+old: return uint256(r.boughtAt) + r.claimDelay + uint256(part) * r.partInterval;
+new: return uint256(r.boughtAt) + r.claimDelay;
+
+fault: part-that-does-not-exist
+what: claim accepts a part number the round does not have
+old: if (part >= r.parts) revert NoSuchPart();
+new:
+
+fault: pass-under-a-part-scope
+what: isBacker refuses the claim scope of the first part only, so a pass can carry the mark of a later part
+old: for (uint8 part; part < r.parts; ++part) {
+new: for (uint8 part; part < 1; ++part) {
+
+fault: release-longer-than-a-year
+what: createRound accepts a release of any length
+old: : (t.partInterval == 0 || uint256(t.parts - 1) * t.partInterval > MAX_RELEASE_TIME)) revert BadSchedule();
+new: : (t.partInterval == 0)) revert BadSchedule();
+
+fault: invitation-not-bound-to-wallet
+what: buyTicketsInvited does not check that the proof signs the paying wallet and its tickets
+old: if (invitation.message != invitationMessage(msg.sender, commitments)) revert WrongMessage();
+new:
+
+fault: invitation-for-many-wallets
+what: buyTicketsInvited lets a second wallet use an invitation that a first one used
+old: if (usedBy != address(0) && usedBy != msg.sender) revert InvitationAlreadyUsed();
+new:
+
+fault: invitation-root-not-checked
+what: buyTicketsInvited accepts a proof against a list the round never had
+old: if (!_inviteRoots[id][invitation.merkleTreeRoot]) revert WrongRoot();
+new:
+
+fault: invitation-round-not-checked
+what: buyTicketsInvited does not check the round the invitation proof was made for
+old: if (invitation.scope != invitationScope(id)) revert WrongScope();
+new:
+
+fault: private-list-open-to-all
+what: a round with private invitations only lets any wallet buy without one
+old: if ((r.invited != 0 || r.invitations != 0) && !_invited[id][msg.sender]) revert NotInvited();
+new: if (r.invited != 0 && !_invited[id][msg.sender]) revert NotInvited();
+

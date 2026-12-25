@@ -4,11 +4,11 @@ import { auditRound, type Check } from '../../../sdk/src/audit'
 import { shoalAbi } from '../../../sdk/src/abi'
 import * as actions from '../../../sdk/src/actions'
 import { ACTION_CLAIM, MAX_TICKETS_PER_CALL, RUNNER_TIME } from '../../../sdk/src/constants'
-import { findTickets, nextCommitments, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
+import { findTickets, identityFromSeed, invitationCode, invitationIdentity, nextCommitments, parseInvitationCodes, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
 import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
-import { proveSpend, spendNullifier } from '../../../sdk/src/proof'
+import { invitationNullifier, proveInvitation, proveSpend, spendNullifier } from '../../../sdk/src/proof'
 import { relayRequest, type Held, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
-import { isInvited, parseWallets, readPayouts, ticketsBoughtBy } from '../../../sdk/src/round'
+import { claimsInAll, invitationUsedBy, isInvited, partOpensAt, partShare, parseWallets, readInvitations, readPayouts, ticketsBoughtBy } from '../../../sdk/src/round'
 import { clueText, observe, type Clue, type Observation } from '../../../sdk/src/observer'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Copy, StatePill, TokenBadge, Tx, useToast } from '../components/ui'
@@ -89,9 +89,9 @@ export function RoundPage({ id }: { id: bigint }) {
                 </b>
               </div>
               <div>
-                <span>Claimed</span>
-                <b className="num">
-                  {round.spent} of {round.tickets}
+                <span>{round.parts > 1 ? 'Parts claimed' : 'Claimed'}</span>
+                <b className="num" data-testid="claimed-count">
+                  {round.spent} of {claimsInAll(round)}
                 </b>
               </div>
             </>
@@ -130,10 +130,27 @@ export function RoundPage({ id }: { id: bigint }) {
             {round.minWallets > 0 ? `; it would not have bought with fewer than ${round.minWallets} wallets.` : '.'}
           </p>
         )}
-        {round.invited > 0 && (
+        {round.invited > 0 && round.invitations === 0 && (
           <p className="small muted" data-testid="invited-line">
             Invited wallets only: {round.invited} invited. No other wallet can buy a ticket in this round
             {state === 'Open' ? '; its opener can add wallets while tickets are sold, and cannot take one off.' : '.'}
+          </p>
+        )}
+        {round.invitations > 0 && (
+          <p className="small muted" data-testid="invitations-line">
+            By invitation only: {round.invitations} private invitation{round.invitations === 1 ? '' : 's'}
+            {round.invited > 0 ? ` and ${round.invited} wallet${round.invited === 1 ? '' : 's'} named by address` : ''}. A private invitation names no wallet: whoever holds one
+            takes tickets from any wallet, and the chain shows that an invited person paid from that wallet, not which invitation it was
+            {state === 'Open' ? '. The opener can give out more while tickets are sold, and cannot take one back.' : '.'}
+          </p>
+        )}
+        {round.parts > 1 && (
+          <p className="small muted" data-testid="parts-line">
+            Shares are paid in {round.parts} equal parts, one every {span(round.partInterval)}
+            {round.bought
+              ? `: the first ${now >= Number(round.claimsOpenAt) ? 'since' : 'from'} ${when(round.claimsOpenAt)}, the last from ${when(partOpensAt(round, round.parts - 1))}.`
+              : `, the first ${round.claimDelay > 0 ? `${span(round.claimDelay)} after the buy` : 'right after the buy'}.`}{' '}
+            Nobody who backed this round can sell all of it at once, and each part can go to an address of its own.
           </p>
         )}
         {round.claimDelay > 0 && (
@@ -156,7 +173,7 @@ export function RoundPage({ id }: { id: bigint }) {
       <div className="grid-2">
         <div className="stack-l">
           {state === 'Open' && <BuyPanel round={round} tickets={tickets} reload={reload} />}
-          {state === 'Open' && round.invited > 0 && <InvitePanel round={round} reload={reload} />}
+          {state === 'Open' && (round.invited > 0 || round.invitations > 0) && <InvitePanel round={round} reload={reload} />}
           {state === 'Ready' && <RunPanel round={round} reload={reload} />}
           {state === 'Bought' && <SpendPanel round={round} tickets={tickets} reload={reload} />}
           {state === 'Failed' && <RefundPanel round={round} reload={reload} />}
@@ -174,9 +191,13 @@ export function RoundPage({ id }: { id: bigint }) {
 // ------------------------------------------------------------ shared bits
 
 /// Shown when the token was launched with the SealedOpening module: nobody can
-/// buy it on OpenFour before its opener's round does.
+/// buy it on OpenFour before the one round its opener named does.
 function SealedNote({ round, state }: { round: RoundView; state: RoundView['state'] }) {
   const [sealed, setSealed] = useState<SealedLaunch | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [tick, setTick] = useState(0)
+  const { session } = useWallet()
+  const toast = useToast()
   const now = useNow()
   useEffect(() => {
     let live = true
@@ -184,20 +205,59 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
     return () => {
       live = false
     }
-  }, [round.token])
+  }, [round.token, tick])
   if (!sealed) return null
-  const opening = sealed.opener.toLowerCase() === round.creator.toLowerCase()
+  const symbol = round.tokenInfo.symbol
   const over = now >= Number(sealed.sealedUntil)
+  const named = sealed.openingRound !== 0n
+  const opening = named && sealed.openingRound === round.id
+  const byOpener = sealed.opener.toLowerCase() === round.creator.toLowerCase()
+  const mayName = !named && byOpener && state === 'Open' && !over && session?.address.toLowerCase() === sealed.opener.toLowerCase()
+  const name = async () => {
+    if (!session) return
+    setBusy(true)
+    try {
+      const hash = await actions.nameOpeningRound({ publicClient, wallet: session.wallet, shoal: network.shoal }, sealed.module, round.id)
+      toast({ kind: 'good', text: `Round ${round.id} is now the opening round of ${symbol}.`, hash })
+      setTick((t) => t + 1)
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const text = opening
+    ? round.bought
+      ? `${symbol} was launched sealed, and this round made its first buy: nobody could buy it on OpenFour before these tickets did.`
+      : !over && (state === 'Open' || state === 'Ready')
+        ? `${symbol} was launched sealed and this is its opening round, named on chain and not changeable. Until this round buys, or until ${when(sealed.sealedUntil)}, OpenFour refuses every other buy, any other round included, so nobody gets in ahead of these tickets.`
+        : state === 'Failed'
+          ? `${symbol} was launched sealed with this round as its opening round. The round did not buy, and no other round can take its place: the token ${over ? `opened to everyone on ${when(sealed.sealedUntil)}` : `opens to everyone on ${when(sealed.sealedUntil)}`}.`
+          : `${symbol} was launched sealed with this round as its opening round. The seal ended on ${when(sealed.sealedUntil)}.`
+    : named
+      ? `${symbol} was launched sealed, and its first buy belongs to round ${sealed.openingRound} alone. This is not that round: ${sealed.opened || over ? 'it buys like any other now that trading is open' : `it cannot buy until round ${sealed.openingRound} has bought or ${when(sealed.sealedUntil)} has passed`}.`
+      : over
+        ? `${symbol} was launched sealed and no opening round was named. The seal ended on ${when(sealed.sealedUntil)}.`
+        : `${symbol} was launched sealed, and its launcher has not named an opening round yet. Until one is named no round can buy, this one included; the token opens to everyone on ${when(sealed.sealedUntil)}. Do not count on this round making the first buy before it is named here.`
   return (
     <div className="note" data-testid="sealed-launch">
-      <b>Sealed launch.</b>{' '}
-      {opening && round.bought
-        ? `${round.tokenInfo.symbol} was launched sealed, and this round made its first buy: nobody could buy it on OpenFour before these tickets did.`
-        : opening && !over && (state === 'Open' || state === 'Ready')
-          ? `${round.tokenInfo.symbol} was launched sealed and this is its opening round. Until this round buys, or until ${when(sealed.sealedUntil)}, OpenFour refuses every other buy, so no bot gets in ahead of these tickets.`
-          : opening
-            ? `${round.tokenInfo.symbol} was launched sealed with this round as its opening round. The seal ended ${over ? `on ${when(sealed.sealedUntil)}` : 'when trading opened'}.`
-            : `${round.tokenInfo.symbol} was launched sealed: its first buy belongs to a round opened by its launcher${over ? '' : `, until ${when(sealed.sealedUntil)}`}. This round was opened by someone else and buys only once trading is open.`}
+      <b>Sealed launch.</b> {text}
+      {named && !opening && (
+        <>
+          {' '}
+          <a href={`#/round/${sealed.openingRound}`} data-testid="sealed-opening-link">
+            Round {sealed.openingRound.toString()}
+          </a>
+        </>
+      )}
+      {mayName && (
+        <div style={{ marginTop: 8 }}>
+          <button type="button" className="btn small" onClick={() => void name()} disabled={busy} data-testid="name-opening-round">
+            <Busy busy={busy}>{busy ? 'Sending…' : 'Name this round as the opening round'}</Busy>
+          </button>{' '}
+          <span className="small muted">This can be done once and cannot be undone. Only the named round can make the token's first buy.</span>
+        </div>
+      )}
     </div>
   )
 }
@@ -215,8 +275,13 @@ function NeedWallet({ what }: { what: string }) {
 }
 
 /// The connected wallet's tickets in a round, once its ticket key is at hand.
+/// One part of one ticket: what a single claim takes.
+type Unit = { key: string; index: number; part: number; ticket: OwnedTicket }
+const unitKey = (index: number, part: number) => `${index}:${part}`
+
 function useMine(round: RoundView, tickets: bigint[], session: Session | null) {
-  const [spent, setSpent] = useState<Record<number, boolean>>({})
+  // Which parts of which tickets are paid out, by ticket and part.
+  const [spent, setSpent] = useState<Record<string, boolean>>({})
   const address = session?.address
   const vault: Vault | null = useVault(address)
   useEffect(() => setSpent({}), [address])
@@ -235,36 +300,46 @@ function useMine(round: RoundView, tickets: bigint[], session: Session | null) {
       (paid) => {
         if (!live) return
         setUnknown(false)
-        setSpent(Object.fromEntries(mine.map((t) => [t.index, paid.has(spendNullifier(t.identity, network.chainId, network.shoal, round.id))])))
+        setSpent(
+          Object.fromEntries(
+            mine.flatMap((t) =>
+              Array.from({ length: round.parts }, (_, part) => [unitKey(t.index, part), paid.has(spendNullifier(t.identity, network.chainId, network.shoal, round.id, part))]),
+            ),
+          ),
+        )
       },
       () => {
         if (!live) return
         // The node keeps no history: go by what this browser itself paid out.
-        let here: number[] = []
+        let here: string[] = []
         try {
-          here = JSON.parse(localStorage.getItem(remembered) ?? '[]') as number[]
+          here = JSON.parse(localStorage.getItem(remembered) ?? '[]') as string[]
         } catch {
           here = []
         }
         setUnknown(true)
-        setSpent((s) => ({ ...Object.fromEntries(here.map((i) => [i, true])), ...s }))
+        setSpent((s) => ({
+          ...Object.fromEntries(mine.flatMap((t) => Array.from({ length: round.parts }, (_, part) => [unitKey(t.index, part), false]))),
+          ...Object.fromEntries(here.map((k) => [k, true])),
+          ...s,
+        }))
       },
     )
     return () => {
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, settled, round.spent, round.id])
+  }, [key, settled, round.spent, round.id, round.parts])
   const unlock = useCallback(async () => {
     if (!session) return null
     return obtainVault(session)
   }, [session])
   const markSpent = useCallback(
-    (index: number) => {
-      setSpent((s) => ({ ...s, [index]: true }))
+    (unit: string) => {
+      setSpent((s) => ({ ...s, [unit]: true }))
       try {
-        const here = new Set(JSON.parse(localStorage.getItem(remembered) ?? '[]') as number[])
-        here.add(index)
+        const here = new Set(JSON.parse(localStorage.getItem(remembered) ?? '[]') as string[])
+        here.add(unit)
         localStorage.setItem(remembered, JSON.stringify([...here]))
       } catch {
         // Without storage the page still knows for as long as it is open.
@@ -375,7 +450,7 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
   const [onList, setOnList] = useState<boolean | null>(null)
   useEffect(() => {
     setOnList(null)
-    if (!session || round.invited === 0) return
+    if (!session || (round.invited === 0 && round.invitations === 0)) return
     let live = true
     void isInvited(publicClient, network.shoal, round.id, session.address).then(
       (yes) => live && setOnList(yes),
@@ -384,8 +459,29 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
     return () => {
       live = false
     }
-  }, [session?.address, round.id, round.invited])
-  const shutOut = round.invited > 0 && session !== null && onList === false
+  }, [session?.address, round.id, round.invited, round.invitations])
+  const listed = round.invited > 0 || round.invitations > 0
+  // A wallet that is not named by address can still take tickets with a private invitation, if the round has any.
+  const byInvitation = round.invitations > 0 && onList === false
+  const shutOut = listed && session !== null && onList === false && round.invitations === 0
+  // The invitation this wallet's ticket key stands for, once it has been looked up: whether the round lists it, and whether another wallet has used it.
+  const [invitation, setInvitation] = useState<{ code: string; onList: boolean; usedBy: Address | null } | null>(null)
+  const [otherKey, setOtherKey] = useState('')
+  useEffect(() => setInvitation(null), [session?.address, round.id, round.invitations, otherKey])
+  const pastedKey = /^0x[0-9a-fA-F]{64}$/.test(otherKey.trim()) ? (otherKey.trim() as `0x${string}`) : null
+  /// The invitation key to use: one pasted from another wallet, or this wallet's own.
+  const invitationKey = async (s: Session) => (pastedKey ? identityFromSeed(pastedKey) : invitationIdentity(await obtainVault(s)))
+  const lookUp = async () => {
+    if (!session) return null
+    const identity = await invitationKey(session)
+    const [codes, usedBy] = await Promise.all([
+      readInvitations(publicClient, network.shoal, round.id),
+      invitationUsedBy(publicClient, network.shoal, round.id, invitationNullifier(identity, network.chainId, network.shoal, round.id)),
+    ])
+    const found = { code: invitationCode(identity.commitment), onList: codes.includes(identity.commitment), usedBy }
+    setInvitation(found)
+    return { identity, codes, ...found }
+  }
   // On a test network the stand-in dollar can be minted by anyone, so a visitor can try a round paid in it.
   const [dollars, setDollars] = useState<bigint | null>(null)
   const [minted, setMinted] = useState(0)
@@ -432,9 +528,34 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
     try {
       setBusy('Getting your ticket key…')
       const vault = await obtainVault(session)
-      setBusy(round.quote ? `Allowing and sending the ${round.pay.symbol}…` : 'Sending the payment…')
       const commitments = nextCommitments(vault, round.id, tickets, n)
-      const hash = await actions.buyTickets({ publicClient, wallet: session.wallet, shoal: network.shoal }, round.id, commitments, round.ticketSize, round.quote)
+      const ctx = { publicClient, wallet: session.wallet, shoal: network.shoal }
+      let hash: string
+      if (byInvitation) {
+        setBusy('Looking for your invitation…')
+        const mine = await lookUp()
+        if (!mine) return
+        if (!mine.onList) {
+          toast({ kind: 'bad', text: "Your invitation code is not on this round's list. Send the code to the round's opener and ask to be added." })
+          return
+        }
+        if (mine.usedBy && mine.usedBy.toLowerCase() !== session.address.toLowerCase()) {
+          toast({ kind: 'bad', text: 'This invitation has already been used by another wallet. An invitation serves one wallet in a round.' })
+          return
+        }
+        setBusy('Making the proof of your invitation…')
+        const proof = await proveInvitation(
+          mine.identity,
+          mine.codes,
+          { chainId: network.chainId, shoal: network.shoal, round: round.id, wallet: session.address, commitments },
+          ARTIFACTS,
+        )
+        setBusy(round.quote ? `Allowing and sending the ${round.pay.symbol}…` : 'Sending the payment…')
+        hash = await actions.buyTicketsInvited(ctx, round.id, commitments, proof, round.ticketSize, round.quote)
+      } else {
+        setBusy(round.quote ? `Allowing and sending the ${round.pay.symbol}…` : 'Sending the payment…')
+        hash = await actions.buyTickets(ctx, round.id, commitments, round.ticketSize, round.quote)
+      }
       toast({ kind: 'good', text: `You hold ${n} more ticket${n === 1 ? '' : 's'}.`, hash })
       reload()
     } catch (e) {
@@ -453,11 +574,72 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
           One wallet may take at most {round.maxPerWallet} ticket{round.maxPerWallet === 1 ? '' : 's'} in this round{session ? `; yours has ${taken}` : ''}.
         </p>
       )}
-      {round.invited > 0 && session && onList !== null && (
+      {listed && session && onList !== null && !byInvitation && (
         <div className={onList ? 'note good' : 'note warn'} data-testid="invited-status">
           {onList
             ? 'This wallet is invited to this round.'
             : 'This wallet is not invited to this round, so it cannot buy a ticket here. Only the round\u2019s opener can add a wallet to the list.'}
+        </div>
+      )}
+      {byInvitation && session && (
+        <div className="note stack" data-testid="invitation-status">
+          <div>
+            This round is by invitation. A private invitation names no wallet: if the opener has your invitation code on the round's list, this wallet can take tickets with it, and
+            the chain will show only that some invited person paid from this wallet.
+          </div>
+          {invitation === null ? (
+            <button
+              type="button"
+              className="btn small"
+              disabled={busy !== null}
+              data-testid="invitation-check"
+              onClick={() => {
+                setBusy('Looking for your invitation…')
+                lookUp()
+                  .catch((e) => toast({ kind: 'bad', text: reason(e) }))
+                  .finally(() => setBusy(null))
+              }}
+            >
+              Check my invitation
+            </button>
+          ) : invitation.onList ? (
+            invitation.usedBy && invitation.usedBy.toLowerCase() !== session.address.toLowerCase() ? (
+              <div className="bad" data-testid="invitation-result">
+                This invitation was already used by another wallet. An invitation serves one wallet in a round.
+              </div>
+            ) : (
+              <div className="good" data-testid="invitation-result">
+                Your invitation is on this round's list{invitation.usedBy ? ', and this wallet has used it before: it can take more, up to the limit for one wallet' : ''}.
+              </div>
+            )
+          ) : (
+            <div data-testid="invitation-result">
+              Your invitation code is not on this round's list. Send it to the round's opener and ask to be added:
+              <div className="row" style={{ marginTop: 6 }}>
+                <code className="code" data-testid="invitation-code" style={{ wordBreak: 'break-all' }}>
+                  {invitation.code}
+                </code>
+                <Copy text={invitation.code} />
+              </div>
+            </div>
+          )}
+          <details>
+            <summary className="small muted">Use an invitation made with another wallet</summary>
+            <p className="small muted" style={{ margin: '6px 0' }}>
+              An invitation belongs to the ticket key it was made with. To pay from this wallet with an invitation made by another, paste that invitation's key here; the
+              Invitations page of the other wallet shows it.
+            </p>
+            <input
+              type="text"
+              className={otherKey.trim() !== '' && !pastedKey ? 'mono bad' : 'mono'}
+              value={otherKey}
+              onChange={(e) => setOtherKey(e.target.value)}
+              placeholder="0x… (64 hex digits)"
+              spellCheck={false}
+              autoComplete="off"
+              data-testid="invitation-key"
+            />
+          </details>
         </div>
       )}
       {room <= 0 ? (
@@ -497,10 +679,12 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
               type="button"
               className="btn primary big wide"
               onClick={() => void buy()}
-              disabled={busy !== null || shutOut || (round.invited > 0 && onList === null)}
+              disabled={busy !== null || shutOut || (listed && onList === null) || (byInvitation && invitation !== null && !invitation.onList)}
               data-testid="buy"
             >
-              <Busy busy={busy !== null}>{busy ?? (shutOut ? 'Not invited to this round' : `Take ${n} ticket${n === 1 ? '' : 's'}`)}</Busy>
+              <Busy busy={busy !== null}>
+                {busy ?? (shutOut ? 'Not invited to this round' : `Take ${n} ticket${n === 1 ? '' : 's'}${byInvitation ? ' with my invitation' : ''}`)}
+              </Busy>
             </button>
           ) : (
             <NeedWallet what="take tickets" />
@@ -612,7 +796,22 @@ function InvitePanel({ round, reload }: { round: RoundView; reload: () => void }
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const list = useMemo(() => parseWallets(text), [text])
+  const [codeText, setCodeText] = useState('')
+  const codes = useMemo(() => parseInvitationCodes(codeText), [codeText])
   if (!session || session.address.toLowerCase() !== round.creator.toLowerCase()) return null
+  const give = async () => {
+    setBusy(true)
+    try {
+      const hash = await actions.invitePrivately({ publicClient, wallet: session.wallet, shoal: network.shoal }, round.id, codes.commitments)
+      toast({ kind: 'good', text: `${codes.commitments.length} private invitation${codes.commitments.length === 1 ? '' : 's'} given.`, hash })
+      setCodeText('')
+      reload()
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
   const add = async () => {
     setBusy(true)
     try {
@@ -628,8 +827,37 @@ function InvitePanel({ round, reload }: { round: RoundView; reload: () => void }
   }
   return (
     <div className="card stack" data-testid="invite-panel">
-      <h3>Invite more wallets</h3>
-      <p className="muted small">You opened this round, so you can add wallets to its list while tickets are sold. A wallet cannot be taken off again.</p>
+      <h3>Invite more</h3>
+      <p className="muted small">
+        You opened this round, so you can add to its lists while tickets are sold. Nothing can be taken off again. A wallet named by address is public for good; a private
+        invitation is a code its holder sent you, and names no wallet.
+      </p>
+      <label className="field">
+        <span>Invitation codes</span>
+        <textarea
+          rows={3}
+          value={codeText}
+          onChange={(e) => setCodeText(e.target.value)}
+          placeholder="shoal-invite-…, one per line or separated by commas."
+          spellCheck={false}
+          className={codes.bad.length > 0 ? 'mono bad' : 'mono'}
+          data-testid="invite-codes"
+        />
+      </label>
+      {codes.bad.length > 0 && (
+        <div className="hint bad" data-testid="invite-codes-bad">
+          Not an invitation code:{' '}
+          {codes.bad
+            .slice(0, 5)
+            .map((b) => `line ${b.line}, "${b.text}"`)
+            .join('; ')}
+          .
+        </div>
+      )}
+      <button type="button" className="btn" onClick={() => void give()} disabled={busy || codes.commitments.length === 0 || codes.bad.length > 0} data-testid="invite-codes-send">
+        <Busy busy={busy}>{busy ? 'Sending…' : `Give ${codes.commitments.length} private invitation${codes.commitments.length === 1 ? '' : 's'}`}</Busy>
+      </button>
+      <div className="label">Wallets by address</div>
       <textarea
         rows={3}
         value={text}
@@ -658,10 +886,17 @@ function InvitePanel({ round, reload }: { round: RoundView; reload: () => void }
 
 // ------------------------------------------------------------------- spend
 
-type Destination = 'fresh' | 'paste' | 'self'
-type Done = { index: number; to: Address; hash: string }
+type Destination = 'separate' | 'fresh' | 'paste' | 'self'
+type Done = { unit: string; to: Address; hash: string }
 /// A claim a relayer holds, to send at a moment it picks.
-type Waiting = { index: number; to: Address; id: string; by: number }
+type Waiting = { unit: string; to: Address; id: string; by: number }
+
+/// A relayer's fee as a share of what the claim pays, in words: "1.2%".
+function percent(part: bigint, whole: bigint): string {
+  if (whole === 0n) return '0%'
+  const hundredths = Number((part * 10_000n + whole / 2n) / whole)
+  return `${(hundredths / 100).toFixed(hundredths % 100 === 0 ? 0 : hundredths % 10 === 0 ? 1 : 2)}%`
+}
 const DELAYS: [number, string][] = [
   [120, '2 minutes'],
   [600, '10 minutes'],
@@ -676,8 +911,10 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   const { vault, mine, spent, unknown, unlock, markSpent } = useMine(round, tickets, session)
   const relayer = useMemo(() => getRelayer(), [])
   const [info, setInfo] = useState<RelayInfo | null>(null)
-  const [dest, setDest] = useState<Destination>('fresh')
+  // A share that comes in parts goes to a new address for every part unless its holder says otherwise.
+  const [dest, setDest] = useState<Destination>(round.parts > 1 ? 'separate' : 'fresh')
   const [fresh, setFresh] = useState<Fresh | null>(null)
+  const [separate, setSeparate] = useState<Fresh[]>([])
   const [saved, setSaved] = useState(false)
   const [showKey, setShowKey] = useState(false)
   const [pasted, setPasted] = useState('')
@@ -697,11 +934,23 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
     if (relayer) void relayer.info().then(setInfo, () => setInfo(null))
   }, [relayer])
 
-  const unspent = mine.filter((t) => spent[t.index] !== true && !waiting.some((w) => w.index === t.index))
-  const known = mine.length > 0 && mine.every((t) => spent[t.index] !== undefined)
+  // A round may keep its shares back for a while after its buy, and pay them in parts; the contract refuses a claim before its part's time.
+  const now = useNow()
+  const units = useMemo<Unit[]>(
+    () => Array.from({ length: round.parts }, (_, part) => mine.map((ticket) => ({ key: unitKey(ticket.index, part), index: ticket.index, part, ticket }))).flat(),
+    [mine, round.parts],
+  )
+  const left = units.filter((u) => spent[u.key] !== true && !waiting.some((w) => w.unit === u.key))
+  // What can be claimed now: the parts whose time has come, the earliest part first.
+  const unspent = left.filter((u) => Number(partOpensAt(round, u.part)) <= now)
+  const known = mine.length > 0 && units.every((u) => spent[u.key] !== undefined)
   const n = Math.max(1, Math.min(count || unspent.length, unspent.length))
   const sym = round.tokenInfo.symbol
   const decimals = round.tokenInfo.decimals
+  // The part the next claim takes; its share is what the relayer's fee is measured against.
+  const part = unspent[0]?.part ?? left[0]?.part ?? 0
+  const share = partShare(round, part).tokens
+  const nextOpens = left.length > 0 && unspent.length === 0 ? Number(partOpensAt(round, left[0]!.part)) : 0
   // What the relayer asks for one ticket, without a gift. A relayer may refuse
   // a round whose tickets are too small to pay for its gas.
   useEffect(() => {
@@ -709,14 +958,14 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
     setPlainQuote(null)
     setQuoteError(null)
     if (relayer && via === 'relayer')
-      void relayer.quote(round, 'claim', false).then(
+      void relayer.quote(round, 'claim', false, part).then(
         (q) => live && setPlainQuote(q),
         (e) => live && setQuoteError(reason(e)),
       )
     return () => {
       live = false
     }
-  }, [relayer, via, round.id, round.tokensPerTicket, round.state])
+  }, [relayer, via, round.id, round.tokensPerTicket, round.state, part])
   const useRelayer = via === 'relayer' && relayer !== null && info !== null && plainQuote !== null
   const fee = useRelayer ? plainQuote.fee : 0n
   // Coin for network fees on the receiving address, added by the relayer to
@@ -734,8 +983,8 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
     setWaiting((all) => all.filter((x) => x.id !== w.id))
     if (h.state === 'sent' && h.hash) {
       const hash = h.hash
-      markSpent(w.index)
-      setDone((d) => (d.some((x) => x.hash === hash) ? d : [...d, { index: w.index, to: w.to, hash }]))
+      markSpent(w.unit)
+      setDone((d) => (d.some((x) => x.hash === hash) ? d : [...d, { unit: w.unit, to: w.to, hash }]))
       toast({ kind: 'good', text: 'The relayer sent a claim it was holding.' })
       reload()
     } else {
@@ -761,43 +1010,49 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
     let live = true
     setGiftQuote(null)
     if (giftOn && relayer)
-      void relayer.quote(round, 'claim', true).then(
+      void relayer.quote(round, 'claim', true, part).then(
         (q) => live && setGiftQuote(q),
         () => undefined,
       )
     return () => {
       live = false
     }
-  }, [giftOn, relayer, round.id, round.tokensPerTicket])
+  }, [giftOn, relayer, round.id, round.tokensPerTicket, part])
   const gifted = giftOn && giftQuote !== null && giftQuote.gift > 0n ? giftQuote : null
   const extra = gifted ? gifted.fee - fee : 0n
+  // One gift for one address; where every claim goes to its own address, each carries one.
+  const gifts = dest === 'separate' ? n : 1
 
   const typed = readAddress(pasted)
-  const to: Address | null = dest === 'self' ? (session?.address ?? null) : dest === 'fresh' ? (fresh?.address ?? null) : typed.address
+  const to: Address | null =
+    dest === 'self' ? (session?.address ?? null) : dest === 'fresh' ? (fresh?.address ?? null) : dest === 'separate' ? (separate[0]?.address ?? null) : typed.address
   const pastedIsPayer = dest === 'paste' && to !== null && session !== null && to.toLowerCase() === session.address.toLowerCase()
-  // A round may keep its shares back for a while after its buy; the contract refuses every claim until then.
-  const now = useNow()
-  const opensIn = round.claimDelay > 0 ? Number(round.claimsOpenAt) - now : 0
-  const ready = to !== null && (dest !== 'fresh' || saved) && unspent.length > 0 && (via === 'direct' || useRelayer) && opensIn <= 0
+  const roundOpensIn = round.claimDelay > 0 ? Number(round.claimsOpenAt) - now : 0
+  const opensIn = roundOpensIn > 0 ? roundOpensIn : nextOpens > 0 ? nextOpens - now : 0
+  const ready =
+    to !== null && (dest !== 'fresh' || saved) && (dest !== 'separate' || (saved && separate.length >= n)) && unspent.length > 0 && (via === 'direct' || useRelayer) && opensIn <= 0
 
   const spend = async () => {
     if (!session || !to || !vault) return
     const results: Done[] = []
+    const first = to
     try {
       for (let i = 0; i < n; i++) {
-        const t = unspent[i]!
+        const u = unspent[i]!
+        const to = dest === 'separate' ? separate[i]!.address : first
         // The price of a gift moves with the token's; ask again right before signing.
         let quote: RelayQuote = { fee: 0n, gift: 0n }
-        if (useRelayer) quote = await relayer.quote(round, 'claim', i === 0 && giftOn)
+        if (useRelayer) quote = await relayer.quote(round, 'claim', (i === 0 || dest === 'separate') && giftOn, u.part)
         setBusy(`Making proof ${i + 1} of ${n}…`)
         const proof = await proveSpend(
-          t.identity,
+          u.ticket.identity,
           tickets,
           {
             chainId: network.chainId,
             shoal: network.shoal,
             round: round.id,
             action: ACTION_CLAIM,
+            part: u.part,
             to,
             relayer: useRelayer ? info.relayer : undefined,
             ...quote,
@@ -808,21 +1063,30 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
         let hash: string
         if (useRelayer && delay && relayer.sendLater) {
           setBusy(`Handing ${i + 1} of ${n} to the relayer…`)
-          const h = await relayer.sendLater(relayRequest(network.chainId, network.shoal, round.id, 'claim', to, info.relayer, quote, proof), delay[0])
-          setWaiting((all) => [...all, { index: t.index, to, id: h.id, by: h.by }])
+          const h = await relayer.sendLater(relayRequest(network.chainId, network.shoal, round.id, 'claim', to, info.relayer, quote, proof, u.part), delay[0])
+          setWaiting((all) => [...all, { unit: u.key, to, id: h.id, by: h.by }])
           continue
         } else if (useRelayer) {
-          hash = await relayer.send(relayRequest(network.chainId, network.shoal, round.id, 'claim', to, info.relayer, quote, proof))
+          hash = await relayer.send(relayRequest(network.chainId, network.shoal, round.id, 'claim', to, info.relayer, quote, proof, u.part))
         } else {
           const ctx = { publicClient, wallet: session.wallet, shoal: network.shoal }
-          const s = { id: round.id, proof, to, relayer: '0x0000000000000000000000000000000000000000' as Address, fee: 0n }
+          const s = { id: round.id, part: u.part, proof, to, relayer: '0x0000000000000000000000000000000000000000' as Address, fee: 0n }
           hash = await actions.claim(ctx, s)
         }
-        markSpent(t.index)
-        results.push({ index: t.index, to, hash })
-        setDone((d) => [...d, { index: t.index, to, hash }])
+        markSpent(u.key)
+        results.push({ unit: u.key, to, hash })
+        setDone((d) => [...d, { unit: u.key, to, hash }])
       }
-      if (results.length > 0) toast({ kind: 'good', text: `${results.length} ticket${results.length === 1 ? '' : 's'} claimed.` })
+      // The addresses that were paid are used up: the next claims get new ones.
+      if (dest === 'separate') {
+        setSeparate((all) => all.slice(n))
+        setSaved(false)
+      }
+      if (results.length > 0)
+        toast({
+          kind: 'good',
+          text: round.parts > 1 ? `${results.length} part${results.length === 1 ? '' : 's'} claimed.` : `${results.length} ticket${results.length === 1 ? '' : 's'} claimed.`,
+        })
       else if (delay) toast({ kind: 'good', text: `The relayer holds ${n === 1 ? 'the request' : `${n} requests`} and will send within ${delay[1]}.` })
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
@@ -847,13 +1111,62 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
             and {amount(round.backPerTicket, round.pay.decimals)} {round.pay.symbol} that OpenFour did not spend
           </>
         )}
+        {round.parts > 1 && (
+          <>
+            , paid in {round.parts} equal parts of {amount(partShare(round, 0).tokens, decimals)} {sym}
+          </>
+        )}
         . Your proof says "I hold one of this round's {round.tickets} tickets" and nothing more.
       </p>
-      {opensIn > 0 && (
-        <div className="note" data-testid="claims-closed">
-          <b>Claims open in {duration(opensIn)}</b>, at {when(round.claimsOpenAt)}. This round keeps every share for {span(round.claimDelay)} after its buy, so nobody who backed it
-          can sell before then and no claim comes right after the buy. Your tickets lose nothing by waiting.
+      {round.parts > 1 && (
+        <div data-testid="parts">
+          <p className="hint">
+            Each part is claimed on its own, with its own proof, and can go to an address of its own. Nothing on the chain says that two parts came from one ticket, or which wallet
+            paid for it.
+          </p>
+          <table className="see" data-testid="parts-table">
+            <thead>
+              <tr>
+                <th>Part</th>
+                <th>Can be claimed</th>
+                {vault && known && <th>Yours</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {Array.from({ length: round.parts }, (_, p) => {
+                const at = Number(partOpensAt(round, p))
+                const mineOf = units.filter((u) => u.part === p)
+                const claimed = mineOf.filter((u) => spent[u.key] === true).length
+                const held = mineOf.filter((u) => waiting.some((w) => w.unit === u.key)).length
+                return (
+                  <tr key={p} data-testid={`part-${p}`}>
+                    <td>
+                      {p + 1} of {round.parts}
+                    </td>
+                    <td>{at <= now ? `since ${when(at)}` : `in ${duration(at - now)}, at ${when(at)}`}</td>
+                    {vault && known && (
+                      <td data-testid={`part-${p}-mine`}>
+                        {claimed} of {mineOf.length} claimed{held > 0 ? `, ${held} with the relayer` : ''}
+                      </td>
+                    )}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
+      )}
+      {roundOpensIn > 0 ? (
+        <div className="note" data-testid="claims-closed">
+          <b>Claims open in {duration(roundOpensIn)}</b>, at {when(round.claimsOpenAt)}. This round keeps every share for {span(round.claimDelay)} after its buy, so nobody who
+          backed it can sell before then and no claim comes right after the buy. Your tickets lose nothing by waiting.
+        </div>
+      ) : (
+        opensIn > 0 && (
+          <div className="note" data-testid="next-part">
+            <b>The next part opens in {duration(opensIn)}</b>, at {when(nextOpens)}. What is open you have claimed; the rest of your share waits here and loses nothing by waiting.
+          </div>
+        )
       )}
 
       {!session ? (
@@ -867,7 +1180,16 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
       ) : (
         <>
           <div className="note" data-testid="ticket-status">
-            You hold <b>{mine.length}</b> ticket{mine.length === 1 ? '' : 's'} here; <b>{unspent.length}</b> still to claim.
+            {round.parts > 1 ? (
+              <>
+                You hold <b>{mine.length}</b> ticket{mine.length === 1 ? '' : 's'} here, {round.parts} parts each; <b>{unspent.length}</b> part{unspent.length === 1 ? '' : 's'} can
+                be claimed now, <b>{left.length - unspent.length}</b> later.
+              </>
+            ) : (
+              <>
+                You hold <b>{mine.length}</b> ticket{mine.length === 1 ? '' : 's'} here; <b>{left.length}</b> still to claim.
+              </>
+            )}
           </div>
           {unknown && round.spent > 0 && (
             <p className="hint" data-testid="spent-unknown">
@@ -876,13 +1198,18 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
             </p>
           )}
 
-          {unspent.length > 0 && (
+          {left.length > 0 && (
             <>
               <div>
                 <div className="label">Where should it go?</div>
                 <div className="seg" role="tablist">
+                  {(round.parts > 1 || left.length > 1) && (
+                    <button type="button" className={dest === 'separate' ? 'on' : ''} onClick={() => setDest('separate')} data-testid="dest-separate">
+                      A new wallet for each
+                    </button>
+                  )}
                   <button type="button" className={dest === 'fresh' ? 'on' : ''} onClick={() => setDest('fresh')} data-testid="dest-fresh">
-                    A new wallet
+                    {round.parts > 1 || left.length > 1 ? 'One new wallet' : 'A new wallet'}
                   </button>
                   <button type="button" className={dest === 'paste' ? 'on' : ''} onClick={() => setDest('paste')} data-testid="dest-paste">
                     An address I give
@@ -892,6 +1219,65 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                   </button>
                 </div>
               </div>
+
+              {dest === 'separate' && (
+                <div className="stack" data-testid="separate">
+                  <p className="muted small">
+                    Every claim goes to a wallet of its own, made here in your browser. Nothing ties those wallets to each other or to the wallet that paid, as long as you do not
+                    move their tokens together afterwards.
+                  </p>
+                  {separate.length < n ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      data-testid="make-separate"
+                      disabled={unspent.length === 0}
+                      onClick={() => {
+                        setSeparate((all) => [...all, ...Array.from({ length: n - all.length }, () => makeFresh())])
+                        setSaved(false)
+                      }}
+                    >
+                      Make {n} new wallet{n === 1 ? '' : 's'}
+                    </button>
+                  ) : (
+                    <div className="card flat stack">
+                      <ul className="list" data-testid="separate-list">
+                        {separate.slice(0, n).map((f, i) => (
+                          <li key={f.address}>
+                            <span className="muted small">{round.parts > 1 ? `Part ${unspent[i]!.part + 1}` : `Ticket ${i + 1}`}</span>
+                            <b className="mono grow small">{f.address}</b>
+                          </li>
+                        ))}
+                      </ul>
+                      <div className="note warn">
+                        <b>Keep their keys.</b> A key is the only way to use what lands on its wallet. Import each into your wallet app as a new account.
+                      </div>
+                      <div className="row">
+                        <button
+                          type="button"
+                          className="btn small"
+                          data-testid="download-separate"
+                          onClick={() =>
+                            download(
+                              `shoal-wallets-round-${round.id}.json`,
+                              JSON.stringify(
+                                separate.slice(0, n).map((f) => ({ address: f.address, privateKey: f.key })),
+                                null,
+                                2,
+                              ),
+                            )
+                          }
+                        >
+                          Download the keys
+                        </button>
+                      </div>
+                      <label className="row small" style={{ cursor: 'pointer' }}>
+                        <input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} data-testid="saved" /> I have saved these keys
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {dest === 'fresh' && (
                 <div className="stack">
@@ -1017,8 +1403,11 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                       </span>
                     ) : (
                       <>
-                        The relayer sends the transaction and pays its network fee. For that it keeps {plainQuote ? `${amount(plainQuote.fee, decimals)} ${sym}` : '…'} of each
-                        ticket's share. It cannot change where the rest goes: your proof names the address.
+                        The relayer sends the transaction and pays its network fee. For that it keeps{' '}
+                        <b data-testid="fee-share">{plainQuote ? `${amount(plainQuote.fee, decimals)} ${sym}, ${percent(plainQuote.fee, share)}` : '…'}</b> of each{' '}
+                        {round.parts > 1 ? "claim's part" : "ticket's share"}
+                        {round.parts > 1 ? '; its network fee is the same for a part as for a whole share, so it weighs more against a part' : ''}. It cannot change where the rest
+                        goes: your proof names the address.
                       </>
                     )}
                     {relayer.kind === 'built-in' && ' On this test network the relayer runs inside this page, with a published test key.'}
@@ -1034,7 +1423,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                         {!wantGift
                           ? `Without it the address holds tokens but no ${network.currency}, and sending ${network.currency} to it from your own wallet would tie the two together.`
                           : gifted
-                            ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to the first claim and takes ${amount(extra, decimals)} ${sym} more for it. The address can then move or sell its tokens without ever being funded by you.`
+                            ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to ${dest === 'separate' ? 'each claim' : 'the first claim'} and takes ${amount(extra, decimals)} ${sym} more for it, ${percent(extra, share)} of the claim: ${percent(gifted.fee, share)} with its fee. The address can then move or sell its tokens without ever being funded by you.`
                             : giftQuote
                               ? `The relayer cannot price a gift for this token right now, so none will be added.`
                               : 'Asking the relayer for its price…'}
@@ -1073,7 +1462,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
               {unspent.length > 1 && (
                 <div className="row between">
                   <span className="label" style={{ margin: 0 }}>
-                    How many tickets now
+                    {round.parts > 1 ? 'How many claims now' : 'How many tickets now'}
                   </span>
                   <div className="stepper">
                     <button type="button" onClick={() => setCount(n - 1)} disabled={n <= 1 || busy !== null} aria-label="One fewer">
@@ -1089,11 +1478,22 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
 
               <button type="button" className="btn primary big wide" onClick={() => void spend()} disabled={!ready || busy !== null} data-testid="spend">
                 <Busy busy={busy !== null}>
-                  {busy ?? (opensIn > 0 ? `Claims open in ${duration(opensIn)}` : `Claim ${amount((round.tokensPerTicket - fee) * BigInt(n) - extra, decimals)} ${sym}`)}
+                  {busy ??
+                    (opensIn > 0
+                      ? `${roundOpensIn > 0 ? 'Claims open' : 'The next part opens'} in ${duration(opensIn)}`
+                      : `Claim ${amount(unspent.slice(0, n).reduce((sum, u) => sum + partShare(round, u.part).tokens - fee, 0n) - extra * BigInt(gifts), decimals)} ${sym}`)}
                 </Busy>
               </button>
-              {n > 1 && dest !== 'self' && (
-                <p className="hint">All {n} go to one address, so those tickets can be seen to belong together. For the least to see, claim one ticket per address.</p>
+              {n > 1 && (dest === 'fresh' || dest === 'paste') && (
+                <p className="hint" data-testid="together-hint">
+                  All {n} go to one address, so they can be seen to belong together. For the least to see, send each to an address of its own.
+                </p>
+              )}
+              {n > 1 && dest === 'separate' && !delay && (
+                <p className="hint" data-testid="burst-hint">
+                  Sent one after another now, these claims land within a minute of each other, which a watcher can read as one sitting.
+                  {delays.length > 0 ? ' Let the relayer send each at a random moment to pull them apart.' : ' Claim them at different times to pull them apart.'}
+                </p>
               )}
             </>
           )}
@@ -1233,7 +1633,7 @@ function RefundPanel({ round, reload }: { round: RoundView; reload: () => void }
 // ----------------------------------------------------------------- privacy
 
 function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['state'] }) {
-  const left = round.tickets - round.spent
+  const left = claimsInAll(round) - round.spent
   // What the observer below measured for this round, once it has been run.
   const [seen, setSeen] = useState<Observation | null>(null)
   const pct = (x: number) => `${(x * 100).toFixed(1)}%`
@@ -1242,8 +1642,8 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
       <h3>What the chain shows</h3>
       {state === 'Bought' && (
         <div className="note">
-          A claim hides among <b>{round.tickets}</b> tickets, paid for by <b>{round.wallets}</b> wallet{round.wallets === 1 ? '' : 's'}. <b>{round.spent}</b> claimed so far,{' '}
-          <b>{left}</b> to go.{' '}
+          A claim hides among <b>{round.tickets}</b> tickets, paid for by <b>{round.wallets}</b> wallet{round.wallets === 1 ? '' : 's'}. <b>{round.spent}</b>{' '}
+          {round.parts > 1 ? `of ${claimsInAll(round)} parts claimed so far` : 'claimed so far'}, <b>{left}</b> to go.{' '}
           {round.tickets < 5 ? 'With so few tickets there is little to hide in.' : round.spent === 0 ? 'The first claims stand out in time; there is no hurry.' : ''}
         </div>
       )}
@@ -1290,6 +1690,18 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
               <td>Which ticket a claim spent</td>
               <td className="no">No</td>
             </tr>
+            {round.parts > 1 && (
+              <tr data-testid="see-parts">
+                <td>Which claims are parts of the same ticket</td>
+                <td className="no">No, unless they go to one address</td>
+              </tr>
+            )}
+            {round.invitations > 0 && (
+              <tr data-testid="see-invitations">
+                <td>Which invitation a paying wallet used, and so who was invited</td>
+                <td className="no">No; the opener knows whom each code came from</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -1476,6 +1888,11 @@ function ObserverView({ round, seen, setSeen }: { round: RoundView; seen: Observ
                 ))}
               </ul>
             </>
+          )}
+          {seen.parts && (
+            <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-parts">
+              {seen.parts}
+            </p>
           )}
           <p className="small muted" style={{ margin: '8px 0 0' }}>
             Not looked at: {seen.notChecked.join(' ')} And anything off the chain.

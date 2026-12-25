@@ -9,7 +9,9 @@ import { readRound, readTickets, type Round } from './round.js'
 /// which wallet paid for that ticket and which address its payout went to,
 /// and learns nothing about any other ticket, even of the same wallet.
 ///
-/// It is for claimed tickets. A round that failed pays each wallet back to
+/// It is for tickets claimed in full. Where a round pays shares in parts, the
+/// disclosure shows where every part went, and so that those addresses belong
+/// to one holder. A round that failed pays each wallet back to
 /// itself in the open, so there is nothing there for a disclosure to show.
 ///
 /// It holds the ticket's secret. That is harmless for the payout, which is
@@ -33,13 +35,17 @@ export type DisclosureResult = {
   index: number
   /// The wallet that paid for it.
   payer: Address
-  /// The address its share of the tokens went to.
+  /// The address its share of the tokens went to; the first part's, where shares come in parts.
   paidTo: Address
+  /// Where each part of its share went, in order. One address for a round that pays in one part.
+  parts: Address[]
 }
 
 /// Opens one claimed ticket of the vault. Refuses a ticket that is not claimed
-/// yet: its secret would let the reader take the share.
-/// With `payouts` (see readPayouts) nothing is asked of the node about this one ticket.
+/// yet, or not in all its parts: its secret would let the reader take what is
+/// left. With `payouts` (see readPayouts) nothing is asked of the node about
+/// this one ticket; `parts` is the round's number of parts, one if left out.
+/// Without `payouts` it is read from the contract.
 export async function disclose(
   client: PublicClient,
   chainId: number,
@@ -49,11 +55,23 @@ export async function disclose(
   n: number,
   note = '',
   payouts?: ReadonlyMap<bigint, Address>,
+  parts?: number,
 ): Promise<Disclosure> {
   const seed = ticketSeed(vault, round, n)
-  const nullifier = spendNullifier(identityFromSeed(seed), chainId, shoal, round)
-  const paidTo = payouts ? (payouts.get(nullifier) ?? zeroAddress) : await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [round, nullifier] })
-  if (paidTo === zeroAddress) throw new Error('This ticket is not claimed yet. Disclosing it would hand its share to the reader.')
+  const identity = identityFromSeed(seed)
+  const count = parts ?? (payouts ? 1 : (await readRound(client, shoal, round)).parts)
+  for (let part = 0; part < Math.max(count, 1); part++) {
+    const nullifier = spendNullifier(identity, chainId, shoal, round, part)
+    const paidTo = payouts
+      ? (payouts.get(nullifier) ?? zeroAddress)
+      : await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [round, nullifier] })
+    if (paidTo === zeroAddress)
+      throw new Error(
+        count > 1
+          ? 'This ticket is not claimed in all its parts yet. Disclosing it would hand what is left to the reader.'
+          : 'This ticket is not claimed yet. Disclosing it would hand its share to the reader.',
+      )
+  }
   return { kind: 'shoal-disclosure', version: 1, chainId, shoal, round: round.toString(), ticketSecret: seed, note: note.slice(0, 200) }
 }
 
@@ -94,11 +112,13 @@ export async function checkDisclosure(client: PublicClient, chainId: number, sho
   const index = tickets.indexOf(identity.commitment)
   if (index < 0) throw new Error(`Round ${id} has no such ticket.`)
   if (round.state === 'Failed') throw new Error(`Round ${id} failed. Its tickets are paid back to the wallets that bought them, which is public already.`)
-  const nullifier = spendNullifier(identity, chainId, shoal, id)
-  const [payer, paidTo] = await Promise.all([
+  const [payer, ...parts] = await Promise.all([
     client.readContract({ address: shoal, abi: shoalAbi, functionName: 'payerOf', args: [id, BigInt(index)] }),
-    client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [id, nullifier] }),
+    ...Array.from({ length: Math.max(round.parts, 1) }, (_, part) =>
+      client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [id, spendNullifier(identity, chainId, shoal, id, part)] }),
+    ),
   ])
-  if (paidTo === zeroAddress) throw new Error('This ticket is in the round but has not been claimed.')
-  return { round: id, state: round.state, index, payer, paidTo }
+  if (parts.some((to) => to === zeroAddress))
+    throw new Error(round.parts > 1 ? 'This ticket is in the round but has not been claimed in all its parts.' : 'This ticket is in the round but has not been claimed.')
+  return { round: id, state: round.state, index, payer, paidTo: parts[0]!, parts }
 }

@@ -186,28 +186,48 @@ const sealedAbi = [
   { type: 'function', name: 'shoal', stateMutability: 'view', inputs: [], outputs: [{ type: 'address' }] },
   { type: 'function', name: 'opener', stateMutability: 'view', inputs: [], outputs: [{ type: 'address' }] },
   { type: 'function', name: 'sealedUntil', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint64' }] },
+  { type: 'function', name: 'openingRound', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint256' }] },
+  { type: 'function', name: 'opened', stateMutability: 'view', inputs: [], outputs: [{ type: 'bool' }] },
+  { type: 'function', name: 'nameOpeningRound', stateMutability: 'nonpayable', inputs: [{ name: 'id', type: 'uint256' }], outputs: [] },
+  { type: 'error', name: 'NotTheOpener', inputs: [] },
+  { type: 'error', name: 'OpeningRoundAlreadyNamed', inputs: [{ name: 'id', type: 'uint256' }] },
+  { type: 'error', name: 'NotTheOpenersRoundForThisToken', inputs: [] },
+  { type: 'error', name: 'RoundIsNotSelling', inputs: [] },
 ] as const
+export const sealedOpeningAbi = sealedAbi
 
 export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v2'
 
-export type SealedLaunch = { module: Address; opener: Address; sealedUntil: bigint }
+export type SealedLaunch = {
+  module: Address
+  /// Who names the opening round.
+  opener: Address
+  sealedUntil: bigint
+  /// The one round that may make the first buy; zero while the opener has named none.
+  openingRound: bigint
+  /// Whether that round has made its buy.
+  opened: boolean
+}
 
 /// If the token was launched with the SealedOpening trade module bound to this
-/// Shoal, who may open it and until when it stays sealed; null for any other token.
+/// Shoal: who names its opening round, which round that is, whether it has
+/// bought, and until when the token stays sealed; null for any other token.
 export async function readSealedLaunch(client: PublicClient, registry: Address, token: Address, shoal: Address): Promise<SealedLaunch | null> {
   try {
     const core = await client.readContract({ address: registry, abi: registryAbi, functionName: 'openFourCore' })
     const t = await client.readContract({ address: core, abi: coreAbi, functionName: 'tokens', args: [token] })
     const module = t[12]
     if (!t[17] || /^0x0+$/.test(module)) return null
-    const [d, bound, opener, sealedUntil] = await Promise.all([
+    const [d, bound, opener, sealedUntil, openingRound, opened] = await Promise.all([
       client.readContract({ address: module, abi: sealedAbi, functionName: 'descriptor' }),
       client.readContract({ address: module, abi: sealedAbi, functionName: 'shoal' }),
       client.readContract({ address: module, abi: sealedAbi, functionName: 'opener' }),
       client.readContract({ address: module, abi: sealedAbi, functionName: 'sealedUntil' }),
+      client.readContract({ address: module, abi: sealedAbi, functionName: 'openingRound' }),
+      client.readContract({ address: module, abi: sealedAbi, functionName: 'opened' }),
     ])
     if (d[1] !== SEALED_OPENING_TAG || bound.toLowerCase() !== shoal.toLowerCase()) return null
-    return { module, opener, sealedUntil }
+    return { module, opener, sealedUntil, openingRound, opened }
   } catch {
     return null
   }

@@ -19,13 +19,14 @@ const ARTIFACTS = { base: new URL('../web/public/artifacts', import.meta.url).pa
 const client = createPublicClient({ transport: http(RPC) })
 const mainnet = createPublicClient({ transport: http(MAINNET) })
 
-const created = parseAbiItem(
-  'event RoundCreated(uint256 indexed id, address indexed token, address indexed creator, uint256 ticketSize, uint256 minTokensPerTicket, uint32 minTickets, uint32 maxTickets, uint64 commitEnd, uint64 executeEnd, address quote, uint32 maxPerWallet, uint32 minWallets, address runner, uint32 claimDelay)',
-)
+const created = parseAbiItem([
+  'event RoundCreated(uint256 indexed id, address indexed token, address indexed creator, address quote, Terms terms)',
+  'struct Terms { address token; uint256 ticketSize; uint256 minTokensPerTicket; uint32 minTickets; uint32 maxTickets; uint64 commitEnd; uint64 executeEnd; uint32 maxPerWallet; uint32 minWallets; address runner; uint32 claimDelay; uint8 parts; uint32 partInterval; }',
+])
 const ticket = parseAbiItem('event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer)')
 const bought = parseAbiItem('event Bought(uint256 indexed id, uint256 tickets, uint256 spent, uint256 tokensBought, uint256 tokensPerTicket, uint256 backPerTicket)')
 const claimed = parseAbiItem(
-  'event Claimed(uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 tokens, uint256 feeTokens, uint256 back, uint256 gift)',
+  'event Claimed(uint256 indexed id, uint8 part, uint256 nullifier, address indexed to, address indexed relayer, uint256 tokens, uint256 feeTokens, uint256 back, uint256 gift)',
 )
 type Found = { transactionHash: Hash; blockNumber: bigint }
 

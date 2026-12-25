@@ -34,7 +34,8 @@ export function DisclosePage() {
   )
 }
 
-type Mine = OwnedTicket & { paidTo: Address | null }
+/// `paidTo` is where the ticket's share went, part by part; null for a part that is not claimed yet.
+type Mine = OwnedTicket & { paidTo: (Address | null)[] }
 
 function Make() {
   const { session } = useWallet()
@@ -44,6 +45,7 @@ function Make() {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [mine, setMine] = useState<Mine[] | null>(null)
+  const [parts, setParts] = useState(1)
   const [payouts, setPayouts] = useState<Map<bigint, Address> | null>(null)
   const [made, setMade] = useState<Disclosure | null>(null)
   const round = /^\d{1,12}$/.test(roundText) && BigInt(roundText) > 0n ? BigInt(roundText) : null
@@ -69,7 +71,13 @@ function Make() {
       // From the round's public events, the same request anyone would make: not one question per ticket.
       const paid = await readPayouts(publicClient, network.shoal, r)
       setPayouts(paid)
-      setMine(owned.map((t) => ({ ...t, paidTo: paid.get(spendNullifier(t.identity, network.chainId, network.shoal, round)) ?? null })))
+      setParts(r.parts)
+      setMine(
+        owned.map((t) => ({
+          ...t,
+          paidTo: Array.from({ length: r.parts }, (_, part) => paid.get(spendNullifier(t.identity, network.chainId, network.shoal, round, part)) ?? null),
+        })),
+      )
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
     } finally {
@@ -82,7 +90,7 @@ function Make() {
     try {
       setBusy('Opening the ticket…')
       const vault = await obtainVault(session)
-      setMade(await disclose(publicClient, network.chainId, network.shoal, vault, round, t.n, note.trim(), payouts ?? undefined))
+      setMade(await disclose(publicClient, network.chainId, network.shoal, vault, round, t.n, note.trim(), payouts ?? undefined, parts))
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
     } finally {
@@ -121,16 +129,25 @@ function Make() {
               <span className="grow">
                 Ticket {t.index + 1}
                 <span className="muted small" style={{ display: 'block' }}>
-                  {t.paidTo ? (
-                    <>
-                      claimed to <Addr address={t.paidTo} />
-                    </>
-                  ) : (
-                    'not claimed yet, so it cannot be opened: its secret would give the share away'
-                  )}
+                  {t.paidTo.every((to) => to !== null)
+                    ? t.paidTo.map((to, part) => (
+                        <span key={part} style={{ display: 'block' }}>
+                          {t.paidTo.length > 1 ? `part ${part + 1} claimed to ` : 'claimed to '}
+                          <Addr address={to!} />
+                        </span>
+                      ))
+                    : t.paidTo.length > 1
+                      ? `${t.paidTo.filter((to) => to !== null).length} of ${t.paidTo.length} parts claimed, so it cannot be opened yet: its secret would give the rest away`
+                      : 'not claimed yet, so it cannot be opened: its secret would give the share away'}
                 </span>
               </span>
-              <button type="button" className="btn small" onClick={() => void open(t)} disabled={!t.paidTo || busy !== null} data-testid={`disclose-open-${t.index}`}>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => void open(t)}
+                disabled={t.paidTo.some((to) => to === null) || busy !== null}
+                data-testid={`disclose-open-${t.index}`}
+              >
                 Open
               </button>
             </li>
@@ -203,9 +220,20 @@ function Check() {
           <div>
             Ticket {result.r.index + 1} of round {result.r.round.toString()} was paid for by <Addr address={result.r.payer} />.
           </div>
-          <div>
-            Its share of the tokens went to <Addr address={result.r.paidTo} />.
-          </div>
+          {result.r.parts.length > 1 ? (
+            <div data-testid="disclosure-parts">
+              Its share of the tokens was paid in {result.r.parts.length} parts, which went to:
+              {result.r.parts.map((to, part) => (
+                <span key={part} style={{ display: 'block' }}>
+                  part {part + 1}: <Addr address={to} />
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div>
+              Its share of the tokens went to <Addr address={result.r.paidTo} />.
+            </div>
+          )}
           {result.note && <div className="muted small">Note from the holder, not verified: {result.note}</div>}
           <div className="muted small">This says nothing about any other ticket.</div>
         </div>

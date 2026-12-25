@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Checks that the contract tests notice faults put into Shoal.sol.
+# Checks that the contract tests notice faults put into the contracts.
 #
 # The repository's contracts are copied to a temporary directory outside the
 # repository. For each fault in scripts/faults.txt, one small change is made to
-# contracts/src/Shoal.sol IN THAT COPY, and two things are run there:
+# one file under contracts/src IN THAT COPY (Shoal.sol unless the fault names
+# another), and two things are run there:
 #   1. the random-sequence test alone (forge test --match-contract ShoalInvariantTest)
 #   2. the offline suite, as scripts/check.sh runs it
 #      (forge test --no-match-contract ForkTest)
@@ -12,13 +13,13 @@
 # means a test noticed and not that the code stopped compiling.
 #
 # Nothing under the repository's contracts/src is ever written. The script
-# stops if Shoal.sol in the repository differs after the run.
+# stops if a file there differs after the run.
 #
 # Prints a table and exits 0 only if the whole suite caught every fault.
 # The random-sequence test draws new sequences on every run, so its column can
 # differ between runs for a fault it only sometimes reaches.
 #
-# Takes about an hour on 4 cores (one build and up to two test runs per
+# Takes about three hours on 4 cores (one build and up to two test runs per
 # fault). Needs forge, node (the tests make real proofs) and python3.
 #
 #   scripts/faults.sh                 every fault
@@ -28,7 +29,6 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 LIST="$REPO/scripts/faults.txt"
-SRC=contracts/src/Shoal.sol
 INVARIANT=ShoalInvariantTest
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/shoal-faults.XXXXXX")"
@@ -36,7 +36,8 @@ case "$WORK/" in "$REPO"/*) echo "temporary directory is inside the repository" 
 cleanup() { if [ "${KEEP:-}" = 1 ]; then echo "kept: $WORK"; else rm -rf "$WORK"; fi; }
 trap cleanup EXIT
 
-before="$(sha256sum "$REPO/$SRC" | cut -d' ' -f1)"
+sources() { (cd "$REPO/contracts/src" && find . -type f -name '*.sol' | sort | xargs sha256sum | sha256sum | cut -d' ' -f1); }
+before="$(sources)"
 
 # The copy: sources and tests are copied. The dependency folders and the proof
 # files the tests read (web/public/artifacts) are linked; nothing writes to them.
@@ -48,11 +49,12 @@ ln -s "$REPO/node_modules" "$COPY/node_modules"
 ln -s "$REPO/lib" "$COPY/lib"
 mkdir -p "$COPY/web/public"
 ln -s "$REPO/web/public/artifacts" "$COPY/web/public/artifacts"
-cp "$COPY/$SRC" "$WORK/Shoal.sol.orig"
+cp -R "$COPY/contracts/src" "$WORK/src.orig"
+restore() { rm -rf "$COPY/contracts/src"; cp -R "$WORK/src.orig" "$COPY/contracts/src"; }
 cd "$COPY"
 
-# faults.py list            -> one line per fault: name<TAB>what
-# faults.py apply NAME FILE -> makes that fault's change to FILE, or fails
+# faults.py list           -> one line per fault: name<TAB>what
+# faults.py apply NAME DIR -> makes that fault's change to its file under DIR, or fails
 cat >"$WORK/faults.py" <<'PY'
 import sys
 
@@ -69,7 +71,8 @@ def records(path):
         key, _, value = line.partition(":")
         cur[key.strip()] = value.strip()
     for r in out:
-        if set(r) != {"fault", "what", "old", "new"} or not r["old"]:
+        r.setdefault("file", "Shoal.sol")
+        if set(r) != {"fault", "what", "old", "new", "file"} or not r["old"] or "/" in r["file"]:
             sys.exit(f"bad record in {path}: {r}")
     return out
 
@@ -78,10 +81,11 @@ if sys.argv[2] == "list":
     for r in faults:
         print(r["fault"] + "\t" + r["what"])
 else:
-    name, target = sys.argv[3], sys.argv[4]
+    name, folder = sys.argv[3], sys.argv[4]
     match = [r for r in faults if r["fault"] == name]
     if len(match) != 1:
         sys.exit(f"{name}: {len(match)} records with this name")
+    target = folder + "/" + match[0]["file"]
     text = open(target, encoding="utf-8").read()
     count = text.count(match[0]["old"])
     if count != 1:
@@ -106,8 +110,8 @@ missed=0
 broken=0
 while IFS=$'\t' read -r name what; do
   if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
-  cp "$WORK/Shoal.sol.orig" "$COPY/$SRC"
-  faults apply "$name" "$COPY/$SRC"
+  restore
+  faults apply "$name" "$COPY/contracts/src"
   printf '%-28s ' "$name"
   if ! run "$name-build.log" build; then
     echo "does not build"
@@ -126,10 +130,10 @@ while IFS=$'\t' read -r name what; do
   echo "random-sequence test: $inv   whole suite: $suite (${failed:-?} tests failed)"
   rows+=("$name|$what|$inv|$suite|${failed:-?}")
 done < <(faults list)
-cp "$WORK/Shoal.sol.orig" "$COPY/$SRC"
+restore
 
-after="$(sha256sum "$REPO/$SRC" | cut -d' ' -f1)"
-[ "$before" = "$after" ] || { echo "$REPO/$SRC changed during the run" >&2; exit 2; }
+after="$(sources)"
+[ "$before" = "$after" ] || { echo "$REPO/contracts/src changed during the run" >&2; exit 2; }
 [ ${#rows[@]} -gt 0 ] || { echo "no fault matched" >&2; exit 2; }
 
 echo

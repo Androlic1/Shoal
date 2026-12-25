@@ -21,7 +21,14 @@ contract Crowd is Test {
 
     address[5] public actors;
     uint256 public rounds;
-    mapping(uint256 => uint256) public spends; // round => tickets spent through this crowd
+    mapping(uint256 => uint256) public spends; // round => claims and tickets paid back through this crowd
+    mapping(uint256 => mapping(uint256 => uint256)) public partSpends; // round => part => claims of that part
+    mapping(uint256 => mapping(address => bool)) public cameInvited; // round => wallet => it used a private invitation
+    mapping(uint256 => uint256) public given; // round => private invitations given out
+    mapping(uint256 => mapping(uint256 => address)) public usedBy; // round => invitation => the wallet that used it
+    uint256 public invitedBuys; // purchases made with a private invitation
+    uint256 public secondHand; // invitations refused because another wallet had used them
+    uint256 public lateParts; // claims of a part refused before its time
     uint256 private _commitment = 1_000;
     uint256 private _nullifier = 1;
     uint256 private _recipient = 0x100000;
@@ -47,6 +54,7 @@ contract Crowd is Test {
     uint256 public strayUsd;
     uint256 private _lastRound; // a round with a claimed ticket, and that ticket's nullifier
     uint256 private _lastNullifier;
+    uint8 private _lastPart;
     uint256 private _lastRefunded; // a round that paid a wallet back, and that wallet
     address private _lastPayer;
 
@@ -72,7 +80,7 @@ contract Crowd is Test {
             uint256 id = 1 + ((seed % rounds + i) % rounds);
             if (
                 shoal.stateOf(id) == want
-                    && (want == Shoal.State.Open || want == Shoal.State.Ready || spends[id] < shoal.roundOf(id).tickets)
+                    && (want == Shoal.State.Open || want == Shoal.State.Ready || spends[id] < _toSpend(id, want))
             ) {
                 return id;
             }
@@ -80,13 +88,33 @@ contract Crowd is Test {
         return 0;
     }
 
-    function _proof(uint256 id, uint256 message) private returns (Shoal.Proof memory p) {
+    /// How many claims or paid-back tickets empty a round: every part of every ticket once it has bought.
+    function _toSpend(uint256 id, Shoal.State s) private view returns (uint256) {
+        Shoal.Round memory r = shoal.roundOf(id);
+        return s == Shoal.State.Bought ? uint256(r.tickets) * r.parts : r.tickets;
+    }
+
+    function _proof(uint256 id, uint8 part, uint256 message) private returns (Shoal.Proof memory p) {
         (uint256 root, uint256 depth,) = shoal.treeOf(id);
         p.merkleTreeDepth = depth;
         p.merkleTreeRoot = root;
         p.nullifier = _nullifier++;
         p.message = message;
-        p.scope = shoal.spendScope(id);
+        p.scope = shoal.spendScope(id, part);
+    }
+
+    /// The proof of the round's private invitation number `which`, for a purchase by `who`.
+    function _invitation(uint256 id, uint256 which, address who, uint256[] memory c)
+        private
+        view
+        returns (Shoal.Proof memory p)
+    {
+        (uint256 root, uint256 depth,) = shoal.invitationTreeOf(id);
+        p.merkleTreeDepth = depth;
+        p.merkleTreeRoot = root;
+        p.nullifier = 7_000_000 + id * 1_000 + which;
+        p.message = shoal.invitationMessage(who, c);
+        p.scope = shoal.invitationScope(id);
     }
 
     function open(uint256 seed, bool quoted) external {
@@ -111,18 +139,48 @@ contract Crowd is Test {
                 list[i] = actors[((seed >> 90) % actors.length + i) % actors.length];
             }
         }
+        // One round in three has private invitations, with or without a list of wallets beside them.
+        uint256[] memory codes = new uint256[](0);
+        if ((seed >> 110) % 3 == 0) {
+            uint256 n = 1 + ((seed >> 112) % 6);
+            if (n + list.length < minWallets) n = minWallets;
+            codes = new uint256[](n);
+            for (uint256 i; i < n; ++i) {
+                codes[i] = _commitment++;
+            }
+        }
         // One round in two keeps its shares back for a while after the buy.
         uint32 delay = [uint32(0), 0, 3 minutes, 20 minutes, 2 days, 30 days][(seed >> 100) % 6];
+        // One round in two releases a share in parts.
+        uint8 parts = (seed >> 120) % 2 == 0 ? 1 : uint8(2 + ((seed >> 121) % 7));
+        uint32 interval = parts == 1 ? 0 : [uint32(1), 4 minutes, 1 hours, 9 days][(seed >> 126) % 4];
         vm.prank(actors[seed % actors.length]);
         // Mostly a price limit the market meets; now and then one it may not.
         uint256 minOut = (seed >> 60) % 4 == 0 ? (size * 1e18) / 1e12 : 1;
         shoal.createRound(
-            address(token), size, minOut, minT, maxT, end, end + 1 hours, perWallet, minWallets, runner, delay, list
+            Shoal.Terms(
+                address(token),
+                size,
+                minOut,
+                minT,
+                maxT,
+                end,
+                end + 1 hours,
+                perWallet,
+                minWallets,
+                runner,
+                delay,
+                parts,
+                interval
+            ),
+            list,
+            codes
         );
+        given[rounds + 1] = codes.length;
         for (uint256 i; i < list.length; ++i) {
             listed[rounds + 1][list[i]] = true;
         }
-        hasList[rounds + 1] = list.length != 0;
+        hasList[rounds + 1] = list.length != 0 || codes.length != 0;
         rounds += 1;
     }
 
@@ -155,6 +213,57 @@ contract Crowd is Test {
                 }
             }
         }
+    }
+
+    /// A wallet takes tickets with one of the round's private invitations. The
+    /// first wallet to use an invitation is the only one that may use it again.
+    function buyInvited(uint256 roundSeed, uint256 actorSeed, uint256 which, uint256 n) external {
+        uint256 id = _pick(roundSeed, Shoal.State.Open);
+        if (id == 0) return;
+        Shoal.Round memory r = shoal.roundOf(id);
+        n = 1 + (n % 4);
+        uint256[] memory c = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            c[i] = _commitment++;
+        }
+        address who = actors[actorSeed % actors.length];
+        which = given[id] == 0 ? 0 : which % given[id];
+        Shoal.Proof memory p = _invitation(id, which, who, c);
+        vm.prank(who);
+        try shoal.buyTicketsInvited{value: r.quote == address(0) ? n * r.ticketSize : 0}(id, c, p) {
+            require(given[id] != 0, "a round without private invitations took one");
+            require(usedBy[id][which] == address(0) || usedBy[id][which] == who, "an invitation served two wallets");
+            usedBy[id][which] = who;
+            cameInvited[id][who] = true;
+            invitedBuys += 1;
+            buys += 1;
+            paidFor[id][who] += n;
+            if (!_took[id][who]) {
+                _took[id][who] = true;
+                distinct[id] += 1;
+            }
+        } catch (bytes memory why) {
+            if (bytes4(why) == Shoal.InvitationAlreadyUsed.selector) {
+                require(
+                    usedBy[id][which] != address(0) && usedBy[id][which] != who,
+                    "an invitation was refused to its own wallet"
+                );
+                secondHand += 1;
+            } else if (bytes4(why) == Shoal.NotInvited.selector) {
+                require(given[id] == 0, "a private invitation was turned away");
+            }
+        }
+    }
+
+    /// The opener of a round with a list gives out one more private invitation while tickets are sold.
+    function invitePrivately(uint256 roundSeed) external {
+        uint256 id = _pick(roundSeed, Shoal.State.Open);
+        if (id == 0 || !hasList[id]) return;
+        uint256[] memory more = new uint256[](1);
+        more[0] = _commitment++;
+        vm.prank(shoal.roundOf(id).creator);
+        shoal.invitePrivately(id, more);
+        given[id] += 1;
     }
 
     /// The opener of a round with a list adds a wallet to it while tickets are sold.
@@ -202,23 +311,37 @@ contract Crowd is Test {
         Shoal.Round memory r = shoal.roundOf(id);
         address to = address(uint160(_recipient++));
         address rel = relayed ? actors[feeSeed % actors.length] : address(0);
-        uint256 fee = relayed ? feeSeed % (r.tokensPerTicket / 10 + 1) : 0;
+        // A part that tickets have yet to claim, starting the search at a random one.
+        uint8 part = uint8((feeSeed >> 16) % r.parts);
+        while (partSpends[id][part] >= r.tickets) {
+            part = (part + 1) % r.parts;
+        }
+        (uint256 share, uint256 back) = shoal.partShare(id, part);
+        uint256 fee = relayed ? feeSeed % (share / 10 + 1) : 0;
         gift = gift % 3 == 0 ? gift % 0.001 ether : 0;
-        Shoal.Proof memory p = _proof(id, shoal.messageFor(1, to, rel, fee, gift));
-        if (block.timestamp < uint256(r.boughtAt) + r.claimDelay) {
-            // The round's delay has not passed: nothing is paid, to anyone.
-            try shoal.claim{value: gift}(id, p, to, rel, fee, gift) {
-                revert("a share was claimed before the round's delay had passed");
+        Shoal.Proof memory p = _proof(id, part, shoal.messageFor(1, to, rel, fee, gift));
+        if (block.timestamp < uint256(r.boughtAt) + r.claimDelay + uint256(part) * r.partInterval) {
+            // The part's time has not come: nothing is paid, to anyone.
+            try shoal.claim{value: gift}(id, part, p, to, rel, fee, gift) {
+                revert("a part was claimed before its time");
             } catch {}
-            earlyClaims += 1;
+            if (block.timestamp < uint256(r.boughtAt) + r.claimDelay) earlyClaims += 1;
+            else lateParts += 1;
             return;
         }
         spends[id] += 1;
+        partSpends[id][part] += 1;
         claims += 1;
         _lastRound = id;
+        _lastPart = part;
         _lastNullifier = p.nullifier;
-        // A ticket of a bought round can always be claimed: a failure here fails the run.
-        shoal.claim{value: gift}(id, p, to, rel, fee, gift);
+        // A part that is due can always be claimed: a failure here fails the run.
+        shoal.claim{value: gift}(id, part, p, to, rel, fee, gift);
+        require(token.balanceOf(to) == share - fee, "a part paid other than its share");
+        require(
+            _held(r, to) == back + (r.quote == address(0) ? gift : 0),
+            "a part paid back other than its share of what was left"
+        );
     }
 
     /// What `who` holds of what a round's tickets are paid in.
@@ -283,48 +406,85 @@ contract Crowd is Test {
     /// another round, a relayer fee over the cap, a wallet paid back twice, a
     /// refund for a wallet that paid nothing, a refund from a round that has
     /// not failed, an invitation from anyone but the opener, a list put on a
-    /// round opened to all. Any of them going through fails the run.
+    /// round opened to all, a part the round does not have, a proof made for
+    /// one part used for another, an invitation proof made for another wallet.
+    /// Any of them going through fails the run.
     function cheat(uint256 roundSeed, uint256 kind) external {
         cheats += 1;
         address to = address(uint160(_recipient++));
-        if (kind % 7 == 0) {
+        if (kind % 10 == 7) {
+            uint256 id = _pick(roundSeed, Shoal.State.Bought);
+            if (id == 0) return;
+            uint8 parts = shoal.roundOf(id).parts;
+            Shoal.Proof memory p = _proof(id, parts, shoal.messageFor(1, to, address(0), 0, 0));
+            try shoal.claim(id, parts, p, to, address(0), 0, 0) {
+                revert("a part the round does not have was paid");
+            } catch {}
+        } else if (kind % 10 == 8) {
+            uint256 id = _pick(roundSeed, Shoal.State.Bought);
+            if (id == 0) return;
+            uint8 parts = shoal.roundOf(id).parts;
+            if (parts == 1) return;
+            uint8 part = uint8(kind % parts);
+            Shoal.Proof memory p = _proof(id, part, shoal.messageFor(1, to, address(0), 0, 0));
+            try shoal.claim(id, (part + 1) % parts, p, to, address(0), 0, 0) {
+                revert("a proof for one part was taken for another");
+            } catch {}
+        } else if (kind % 10 == 9) {
+            uint256 id = _pick(roundSeed, Shoal.State.Open);
+            if (id == 0 || given[id] == 0) return;
+            uint256[] memory c = new uint256[](1);
+            c[0] = _commitment++;
+            Shoal.Round memory r = shoal.roundOf(id);
+            // A proof that names one wallet, sent by another.
+            Shoal.Proof memory p = _invitation(id, kind % given[id], actors[0], c);
+            vm.deal(to, 1 ether);
+            vm.prank(to);
+            try shoal.buyTicketsInvited{value: r.quote == address(0) ? r.ticketSize : 0}(id, c, p) {
+                revert("an invitation proof made for one wallet was used by another");
+            } catch {}
+        } else if (kind % 10 == 0) {
             if (_lastRound == 0) return;
             uint256 id = _lastRound;
-            Shoal.Proof memory p = _proof(id, shoal.messageFor(1, to, address(0), 0, 0));
+            Shoal.Proof memory p = _proof(id, _lastPart, shoal.messageFor(1, to, address(0), 0, 0));
             p.nullifier = _lastNullifier;
-            try shoal.claim(id, p, to, address(0), 0, 0) {
+            try shoal.claim(id, _lastPart, p, to, address(0), 0, 0) {
                 revert("a ticket was claimed twice");
             } catch {}
-        } else if (kind % 7 == 1) {
+        } else if (kind % 10 == 1) {
             uint256 id = _pick(roundSeed, Shoal.State.Bought);
             if (id == 0 || rounds < 2) return;
-            Shoal.Proof memory p = _proof(id, shoal.messageFor(1, to, address(0), 0, 0));
-            p.scope = shoal.spendScope(id == 1 ? 2 : id - 1);
-            try shoal.claim(id, p, to, address(0), 0, 0) {
+            Shoal.Proof memory p = _proof(id, 0, shoal.messageFor(1, to, address(0), 0, 0));
+            p.scope = shoal.spendScope(id == 1 ? 2 : id - 1, 0);
+            try shoal.claim(id, 0, p, to, address(0), 0, 0) {
                 revert("a proof for another round was taken");
             } catch {}
-        } else if (kind % 7 == 2) {
+        } else if (kind % 10 == 2) {
             uint256 id = _pick(roundSeed, Shoal.State.Bought);
             if (id == 0) return;
             address rel = actors[roundSeed % actors.length];
-            uint256 fee = shoal.roundOf(id).tokensPerTicket / 10 + 1;
-            Shoal.Proof memory p = _proof(id, shoal.messageFor(1, to, rel, fee, 0));
-            try shoal.claim(id, p, to, rel, fee, 0) {
+            Shoal.Round memory r = shoal.roundOf(id);
+            uint8 part = uint8(kind % r.parts);
+            (uint256 share,) = shoal.partShare(id, part);
+            uint256 fee = share / 10 + 1;
+            if (block.timestamp < uint256(r.boughtAt) + r.claimDelay + uint256(part) * r.partInterval) return;
+            Shoal.Proof memory p = _proof(id, part, shoal.messageFor(1, to, rel, fee, 0));
+            try shoal.claim(id, part, p, to, rel, fee, 0) {
                 revert("a relayer took more than the cap");
             } catch {}
-        } else if (kind % 7 == 3) {
+        } else if (kind % 10 == 3) {
             if (_lastRefunded == 0) return;
             vm.prank(kind % 2 == 0 ? _lastPayer : to);
             try shoal.refund(_lastRefunded, _lastPayer) {
                 revert("a wallet was paid back twice");
             } catch {}
-        } else if (kind % 7 == 4) {
+        } else if (kind % 10 == 4) {
             if (rounds == 0) return;
             // A wallet that never paid, in any round and in any state.
             try shoal.refund(1 + (roundSeed % rounds), to) {
                 revert("a wallet that paid nothing was paid back");
             } catch {}
-        } else if (kind % 7 == 5) {
+        } else if (kind % 10 == 5) {
             if (rounds == 0) return;
             uint256 id = 1 + (roundSeed % rounds);
             if (shoal.stateOf(id) == Shoal.State.Failed) return;
@@ -347,16 +507,21 @@ contract Crowd is Test {
 
     /// Everything still owed is taken out, to show nothing is stuck.
     function drain() external {
-        vm.warp(block.timestamp + 40 days);
+        vm.warp(block.timestamp + 40 days + 366 days);
         for (uint256 id = 1; id <= rounds; ++id) {
             Shoal.Round memory r = shoal.roundOf(id);
             Shoal.State s = shoal.stateOf(id);
             if (s == Shoal.State.Failed) failedRounds += 1;
             if (s == Shoal.State.Bought) {
-                while (spends[id] < r.tickets) {
-                    address to = address(uint160(_recipient++));
-                    spends[id] += 1;
-                    shoal.claim(id, _proof(id, shoal.messageFor(1, to, address(0), 0, 0)), to, address(0), 0, 0);
+                for (uint8 part; part < r.parts; ++part) {
+                    while (partSpends[id][part] < r.tickets) {
+                        address to = address(uint160(_recipient++));
+                        spends[id] += 1;
+                        partSpends[id][part] += 1;
+                        shoal.claim(
+                            id, part, _proof(id, part, shoal.messageFor(1, to, address(0), 0, 0)), to, address(0), 0, 0
+                        );
+                    }
                 }
             } else {
                 for (uint256 i; i < actors.length; ++i) {
@@ -385,7 +550,9 @@ contract ShoalInvariantTest is Test {
         crowd = new Crowd(shoal, core);
         usd = crowd.usd();
         targetContract(address(crowd));
-        bytes4[] memory calls = new bytes4[](10);
+        bytes4[] memory calls = new bytes4[](12);
+        calls[10] = Crowd.buyInvited.selector;
+        calls[11] = Crowd.invitePrivately.selector;
         calls[0] = Crowd.open.selector;
         calls[1] = Crowd.buy.selector;
         calls[2] = Crowd.pass.selector;
@@ -404,11 +571,20 @@ contract ShoalInvariantTest is Test {
         uint256 n = shoal.roundCount();
         for (uint256 id = 1; id <= n; ++id) {
             Shoal.Round memory r = shoal.roundOf(id);
-            uint256 left = r.tickets - r.spent;
-            uint256 each = r.bought ? r.backPerTicket : r.ticketSize;
-            if (r.quote == address(0)) coin += left * each;
-            else quote += left * each;
-            if (r.bought) tokens += left * r.tokensPerTicket;
+            uint256 back;
+            if (r.bought) {
+                // Part by part: the tickets that have yet to claim it, times what it pays.
+                for (uint8 part; part < r.parts; ++part) {
+                    uint256 left = r.tickets - shoal.partSpent(id, part);
+                    (uint256 t, uint256 b) = shoal.partShare(id, part);
+                    tokens += left * t;
+                    back += left * b;
+                }
+            } else {
+                back = uint256(r.tickets - r.spent) * r.ticketSize;
+            }
+            if (r.quote == address(0)) coin += back;
+            else quote += back;
         }
     }
 
@@ -423,17 +599,12 @@ contract ShoalInvariantTest is Test {
     function invariant_counts_stay_within_their_rules() public view {
         uint256 n = shoal.roundCount();
         assertEq(shoal.buying(), 0);
-        // A launch is marked open for exactly those whose own rounds have bought, whoever made the buy.
-        for (uint256 i; i < 5; ++i) {
-            address a = crowd.actors(i);
-            assertEq(shoal.opened(address(token), a), crowd.openerBought(a), "opened for the opener only");
-        }
         for (uint256 id = 1; id <= n; ++id) {
             Shoal.Round memory r = shoal.roundOf(id);
             (,, uint256 size) = shoal.treeOf(id);
             assertEq(size, uint256(r.tickets) + 1, "one leaf per ticket and the empty first leaf");
             assertLe(r.tickets, r.maxTickets);
-            assertLe(r.spent, r.tickets);
+            assertLe(r.spent, r.bought ? uint256(r.tickets) * r.parts : r.tickets);
             assertEq(r.wallets, crowd.distinct(id), "wallets counted against wallets seen");
             assertEq(r.spent, crowd.spends(id));
             if (r.bought) {
@@ -441,6 +612,21 @@ contract ShoalInvariantTest is Test {
                 assertGe(r.wallets, r.minWallets, "bought with too few wallets");
                 assertGe(r.tokensPerTicket, r.minTokensPerTicket, "bought under the price limit");
                 assertLe(r.backPerTicket, r.ticketSize + 1 ether, "leftover");
+                // No part is claimed by more tickets than there are, and the parts of a ticket are its whole share.
+                uint256 claimed;
+                uint256 tokens;
+                uint256 back;
+                for (uint8 part; part < r.parts; ++part) {
+                    assertLe(shoal.partSpent(id, part), r.tickets, "a part claimed more often than there are tickets");
+                    assertEq(shoal.partSpent(id, part), crowd.partSpends(id, part), "claims of a part");
+                    claimed += shoal.partSpent(id, part);
+                    (uint256 t, uint256 b) = shoal.partShare(id, part);
+                    tokens += t;
+                    back += b;
+                }
+                assertEq(claimed, r.spent, "claims counted part by part");
+                assertEq(tokens, r.tokensPerTicket, "the parts are the whole share");
+                assertEq(back, r.backPerTicket, "the parts are all of what was left");
             }
             if (!r.bought) {
                 // Until the buy is made, the tickets not yet paid back are the wallets' own counts.
@@ -453,14 +639,20 @@ contract ShoalInvariantTest is Test {
                 assertEq(held, uint256(r.tickets) - r.spent, "tickets paid for and not paid back");
             }
             // A round's list is what this crowd saw invited, and nobody outside it holds a ticket.
-            assertEq(r.invited != 0, crowd.hasList(id), "a round with a list");
-            if (r.invited != 0) {
+            assertEq(r.invited != 0 || r.invitations != 0, crowd.hasList(id), "a round with a list");
+            assertEq(r.invitations, crowd.given(id), "private invitations counted");
+            (,, uint256 codes) = shoal.invitationTreeOf(id);
+            assertEq(codes, r.invitations == 0 ? 0 : uint256(r.invitations) + 1, "one leaf per invitation");
+            if (crowd.hasList(id)) {
                 uint256 onList;
                 for (uint256 i; i < 5; ++i) {
                     address a = crowd.actors(i);
                     assertEq(shoal.isInvited(id, a), crowd.listed(id, a), "the list");
-                    if (crowd.listed(id, a)) onList += 1;
-                    else if (!r.bought) assertEq(shoal.boughtBy(id, a), 0, "a ticket outside the list");
+                    if (crowd.listed(id, a)) {
+                        onList += 1;
+                    } else if (!r.bought && !crowd.cameInvited(id, a)) {
+                        assertEq(shoal.boughtBy(id, a), 0, "a ticket without an invitation");
+                    }
                 }
                 assertEq(r.invited, onList, "invited wallets counted");
             }
@@ -480,7 +672,7 @@ contract ShoalInvariantTest is Test {
         uint256 n = shoal.roundCount();
         for (uint256 id = 1; id <= n; ++id) {
             Shoal.Round memory r = shoal.roundOf(id);
-            assertEq(r.spent, r.tickets, "a ticket could not be spent");
+            assertEq(r.spent, r.bought ? uint256(r.tickets) * r.parts : r.tickets, "a ticket could not be spent");
         }
         if (vm.envOr("SHOW_CROWD", false)) {
             emit log_named_uint("rounds", n);
@@ -491,6 +683,9 @@ contract ShoalInvariantTest is Test {
             emit log_named_uint("failed rounds", crowd.failedRounds());
             emit log_named_uint("purchases refused for want of an invitation", crowd.turnedAway());
             emit log_named_uint("claims refused before a round's delay had passed", crowd.earlyClaims());
+            emit log_named_uint("claims of a later part refused before its time", crowd.lateParts());
+            emit log_named_uint("purchases with a private invitation", crowd.invitedBuys());
+            emit log_named_uint("invitations refused to a second wallet", crowd.secondHand());
         }
     }
 }

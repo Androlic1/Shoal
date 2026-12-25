@@ -1,3 +1,4 @@
+import { claimsInAll } from '../../../sdk/src/round'
 import { useState } from 'react'
 import { privateKeyToAccount } from 'viem/accounts'
 import { ShoalCanvas } from '../components/Shoal'
@@ -45,8 +46,9 @@ export function Home() {
       <section className="card stack" style={{ marginTop: 26 }} data-testid="launch-card">
         <h3>The sealed launch</h3>
         <p className="muted">
-          A token launched with Shoal's OpenFour module cannot be bought by anyone until its opening round has made the first buy. Only invited wallets take tickets, every ticket
-          gets the same price, claims open some time after the buy, and the holders end at addresses nobody can tie to the wallets that paid.
+          A token launched with Shoal's OpenFour module cannot be bought by anyone until its opening round has made the first buy. The creator names that round once, before anyone
+          pays in, and no other round can take its place. Only invited wallets take tickets, by address or by an invitation that names no wallet; every ticket gets the same price;
+          claims open some time after the buy and can come in parts; and the holders end at addresses nobody can tie to the wallets that paid.
         </p>
         {network.launchRound !== undefined && (
           <p className="small muted">
@@ -123,9 +125,14 @@ function RoundCard({ r, now }: { r: RoundView; now: number }) {
       : state === 'Ready'
         ? `Buy within ${duration(Number(r.executeEnd) - now)}`
         : state === 'Bought'
-          ? `${r.spent} of ${r.tickets} claimed`
+          ? `${r.spent} of ${claimsInAll(r)} claimed`
           : `${r.spent} of ${r.tickets} paid back`
-  const fill = state === 'Open' || state === 'Ready' ? Math.min(100, (r.tickets / Math.max(r.minTickets, 1)) * 100) : r.tickets === 0 ? 0 : (r.spent / r.tickets) * 100
+  const fill =
+    state === 'Open' || state === 'Ready'
+      ? Math.min(100, (r.tickets / Math.max(r.minTickets, 1)) * 100)
+      : r.tickets === 0
+        ? 0
+        : (r.spent / (state === 'Bought' ? claimsInAll(r) : r.tickets)) * 100
   return (
     <a className="card round-card stack" href={`#/round/${r.id}`} data-testid={`round-card-${r.id}`}>
       <div className="row between">
@@ -150,7 +157,12 @@ function RoundCard({ r, now }: { r: RoundView; now: number }) {
       <div className="row between small muted">
         <span>
           Round {r.id.toString()}
-          {r.invited > 0 && <span data-testid={`invited-mark-${r.id}`}> · invited wallets only</span>}
+          {r.invitations > 0 ? (
+            <span data-testid={`invitation-mark-${r.id}`}> · by private invitation</span>
+          ) : (
+            r.invited > 0 && <span data-testid={`invited-mark-${r.id}`}> · invited wallets only</span>
+          )}
+          {r.parts > 1 && <span data-testid={`parts-mark-${r.id}`}> · paid in {r.parts} parts</span>}
           {r.claimDelay > 0 && <span data-testid={`delay-mark-${r.id}`}> · claims {span(r.claimDelay)} after the buy</span>}
         </span>
         <span>{left}</span>

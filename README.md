@@ -10,7 +10,7 @@ Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Chain P
 
 - Live site: https://androlic1.github.io/Shoal/ (BNB Chain testnet; no wallet needed)
 - Demo video: _added at submission_
-- Contract: [`0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f`](https://testnet.bscscan.com/address/0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f) on BNB Chain testnet; every address and transaction is in [docs/TESTNET.md](docs/TESTNET.md)
+- Contract: [`0x031ea4f5fd069a66dc1439d3485a751e25b117f7`](https://testnet.bscscan.com/address/0x031ea4f5fd069a66dc1439d3485a751e25b117f7) on BNB Chain testnet; every address and transaction is in [docs/TESTNET.md](docs/TESTNET.md)
 
 ![The live demo after a run: the wallets that paid on one side, the addresses that hold the token on the other](docs/demo.jpg)
 
@@ -18,10 +18,10 @@ Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Chain P
 
 The main use is a token launch. A creator launches on OpenFour with Shoal's trade module, `SealedOpening`, and the launch then runs like this:
 
-1. **Nobody buys before the round.** OpenFour's Core refuses every buy of the token, from a wallet, a bot or the creator, until the creator's round on Shoal has made its one buy.
-2. **Only invited wallets take tickets.** The round names its wallets, caps the tickets of each, and does not buy unless a least number of different wallets came.
+1. **Nobody buys before the round.** The creator names one round on Shoal as the opening round, once; the module records it and it cannot be changed. Until that round has made its one buy, OpenFour's Core refuses every other buy of the token: from a wallet, a bot, the creator, and any other round, the creator's own included.
+2. **Only invited wallets take tickets.** The round names its wallets, caps the tickets of each, and does not buy unless a least number of different wallets came. The invited can also be listed privately: each sends the creator a code that names no wallet, and takes tickets from any wallet with a proof that it holds one of the listed codes.
 3. **One price for all.** The whole pot goes into OpenFour in one buy, inside a price limit. Every ticket gets the same number of tokens. There is no first buyer.
-4. **Claims open later.** The round keeps the shares back for a set time, so no claim follows the buy by minutes. A relayer holds each claim and sends it at a moment of its own choosing.
+4. **Claims open later, and can come in parts.** The round keeps the shares back for a set time, so no claim follows the buy by minutes, and can release each share in up to eight equal parts over a set schedule, so nobody sells everything on the first day. Each part is claimed with a proof of its own and can go to an address of its own. A relayer holds each claim and sends it at a moment of its own choosing.
 5. **Holders end at addresses nobody can tie to them.** A claim names any address. The proof does not say which ticket it spends, and the relayer adds a little coin for fees, so the new address is never funded by its owner.
 
 **Round 5 on the test network is this, run in full** ([the round](https://androlic1.github.io/Shoal/#/round/5), [its transactions](docs/TESTNET.md#round-5-the-sealed-launch)). Nobody could buy the token directly, and a stranger's round for it was refused by OpenFour. A wallet that was not invited was refused a ticket. 24 invited wallets took all 48 tickets, one to three each. [The buy](https://testnet.bscscan.com/tx/0x071ddebc874b28b2d7beac3ec917f22818e9a0145d193c58b5faeeebe1fb325e) was the token's first, inside a limit of nine tenths of the opening price for a full round. Claims opened 30 minutes later; each wallet had handed the hosted relayer one claim to a new address, and the relayer sent the 24 over the following hour. Eight of the new addresses then moved tokens on, paying the fee from the gift.
@@ -38,13 +38,13 @@ All wallets in this round are the author's own test wallets, funded through four
 
 ## Where to look, by judging criterion
 
-| Criterion (weight)             | What there is                                                                                                                                                                                                                                          | Where                                                                                                                                                                                               |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Privacy and threat model (30%) | Who sees what; a threat model by attacker; an observer program that tries to join payers to holders from public data and reports owner groups, receivers that never acted and choices that set a claim apart; every threat with its test; four reviews | [What is hidden](#what-is-hidden-and-from-whom), [THREAT_MODEL.md](THREAT_MODEL.md), [docs/THREAT_TESTS.md](docs/THREAT_TESTS.md), [LIMITS.md](LIMITS.md), [SECURITY_REVIEW.md](SECURITY_REVIEW.md) |
-| Ecosystem fit (25%)            | Every buy goes through OpenFour's Core; an OpenFour trade module of our own, registered on a developer-owned Registry and used in a launch; whole rounds with a live token of 9 of OpenFour's 15 presets; a page written for OpenFour's reviewer       | [docs/OPENFOUR.md](docs/OPENFOUR.md), [docs/OPENFOUR_REVIEW.md](docs/OPENFOUR_REVIEW.md), `contracts/test/Fork.t.sol`, `contracts/test/SealedFork.t.sol`                                            |
-| Innovation (20%)               | Paying into a launch separated from holding its token; a launch whose first buy is a pooled round for invited wallets; proofs that bind relayer, fee and a gift of fee coin; a count of who really buys first on Four.meme over 72 hours               | [What is new](#prior-work-and-what-is-new), [docs/WHY.md](docs/WHY.md)                                                                                                                              |
-| Execution (15%)                | Deployed on BNB Chain testnet with source verified on Sourcify; 146 contract tests, 9 against live OpenFour, 46 library tests, end-to-end, relayer, observer and browser runs; 16 planted faults all caught                                            | [Checks](#checks), [docs/TESTS.md](docs/TESTS.md), [docs/TESTNET.md](docs/TESTNET.md)                                                                                                               |
-| UX (10%)                       | A live site that needs no wallet: demo wallets, one button that runs a whole round on chain, an observer button and a check button on every finished round                                                                                             | [The live site](https://androlic1.github.io/Shoal/)                                                                                                                                                 |
+| Criterion (weight)             | What there is                                                                                                                                                                                                                                                                                                           | Where                                                                                                                                                                                               |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Privacy and threat model (30%) | Who sees what; a threat model by attacker; an observer program that tries to join payers to holders from public data and reports owner groups, receivers that never acted and choices that set a claim apart; every threat with its test; five reviews                                                                  | [What is hidden](#what-is-hidden-and-from-whom), [THREAT_MODEL.md](THREAT_MODEL.md), [docs/THREAT_TESTS.md](docs/THREAT_TESTS.md), [LIMITS.md](LIMITS.md), [SECURITY_REVIEW.md](SECURITY_REVIEW.md) |
+| Ecosystem fit (25%)            | Every buy goes through OpenFour's Core; an OpenFour trade module of our own, registered on a developer-owned Registry and used in a launch; whole rounds with a live token of 9 of OpenFour's 15 presets; a page written for OpenFour's reviewer                                                                        | [docs/OPENFOUR.md](docs/OPENFOUR.md), [docs/OPENFOUR_REVIEW.md](docs/OPENFOUR_REVIEW.md), `contracts/test/Fork.t.sol`, `contracts/test/SealedFork.t.sol`                                            |
+| Innovation (20%)               | Paying into a launch separated from holding its token; a launch whose first buy is a pooled round for invited wallets; invitations that name no wallet; vesting whose parts go to unlinked addresses; proofs that bind relayer, fee and a gift of fee coin; a count of who really buys first on Four.meme over 72 hours | [What is new](#prior-work-and-what-is-new), [docs/WHY.md](docs/WHY.md)                                                                                                                              |
+| Execution (15%)                | Deployed on BNB Chain testnet with source verified on Sourcify; 204 contract tests, 11 against live OpenFour, 61 library tests, end-to-end, relayer, observer and browser runs; 33 planted faults all caught                                                                                                            | [Checks](#checks), [docs/TESTS.md](docs/TESTS.md), [docs/TESTNET.md](docs/TESTNET.md)                                                                                                               |
+| UX (10%)                       | A live site that needs no wallet: demo wallets, one button that runs a whole round on chain, an observer button and a check button on every finished round                                                                                                                                                              | [The live site](https://androlic1.github.io/Shoal/)                                                                                                                                                 |
 
 ## How a round works
 
@@ -54,7 +54,7 @@ A **round** is opened for one OpenFour token, with a fixed ticket size, a closin
 2. **One buy.** After the close the contract sends the whole pot to OpenFour's `buyByBudget` once. Every ticket gets the same number of tokens. If OpenFour cannot give at least the price limit per ticket, the buy is not made and every ticket is paid back in full to the wallet that paid.
 3. **Claims.** A ticket's share is taken with a zero-knowledge proof of "I hold the key of one of this round's tickets, and it has not been used". The contract pays the address the proof names. A relayer sends the transaction, so the wallet that paid never appears next to the address that receives.
 
-A round can also name invited wallets, cap the tickets per wallet, require a least number of wallets, name a runner for the buy, keep claims back for a time, and take its tickets in another asset where OpenFour prices the token in one. A holder can prove backing without showing a wallet (a backer pass), and can open exactly one ticket to an auditor (a disclosure). Each of these is described in [docs/FEATURES.md](docs/FEATURES.md).
+A round can also name invited wallets by address or invite privately by code, pay each share in parts over a schedule, cap the tickets per wallet, require a least number of wallets, name a runner for the buy, keep claims back for a time, and take its tickets in another asset where OpenFour prices the token in one. A holder can prove backing without showing a wallet (a backer pass), and can open exactly one ticket to an auditor (a disclosure). Each of these is described in [docs/FEATURES.md](docs/FEATURES.md).
 
 The contract has no owner, no upgrade path and no pause. The opener of a round sets its terms and nothing more; it holds no key, gets no fee and cannot touch the money. The proofs are Semaphore v4, with its circuit, trusted setup and verifier unchanged. Shoal adds no cryptography of its own.
 
@@ -84,7 +84,7 @@ What can still give a holder away, in short: a small or lopsided round; paying w
 ## Shoal and OpenFour
 
 - Shoal reads OpenFour's **Registry** for the Core, asks the **Core** whether a token is its own and still trading, buys with the Core's `buyByBudget`, and prices with OpenFour's **Tools**. Nothing is wrapped; the tokens are the token's own.
-- `SealedOpening` is an ordinary OpenFour trade module. It holds no state and no key, works with one Shoal contract fixed in its code, and opens by itself after at most 14 days if the round never buys.
+- `SealedOpening` is an ordinary OpenFour trade module. It has no key, works with one Shoal contract fixed in its code, lets exactly one round, named once and readable by anyone (`openingRound`), make the first buy, and opens by itself after at most 14 days if that round never buys.
 - A whole round was run with a live token of every preset on the official Registry that had one trading: 9 of 15 work, tax tokens and other quote assets among them, none fail, and 6 could not be tried.
 - On BNB Chain itself modules are registered by OpenFour after its review. What a reviewer would check, claim by claim with the test for each, is in [docs/OPENFOUR_REVIEW.md](docs/OPENFOUR_REVIEW.md).
 
@@ -94,11 +94,11 @@ Details, the preset table and the module's rules are in [docs/OPENFOUR.md](docs/
 
 | What                                  | Address                                                                                                                        |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Shoal                                 | [`0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f`](https://testnet.bscscan.com/address/0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f) |
-| Semaphore verifier                    | [`0xbca76b892b60713633cfa6d747fddf13c1a096c2`](https://testnet.bscscan.com/address/0xbca76b892b60713633cfa6d747fddf13c1a096c2) |
+| Shoal                                 | [`0x031ea4f5fd069a66dc1439d3485a751e25b117f7`](https://testnet.bscscan.com/address/0x031ea4f5fd069a66dc1439d3485a751e25b117f7) |
+| Semaphore verifier                    | [`0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e`](https://testnet.bscscan.com/address/0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e) |
 | OpenFour Registry (developer-owned)   | [`0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335`](https://testnet.bscscan.com/address/0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335) |
-| SealedOpening module (implementation) | [`0xd5bbcf76b45573073f0d2501cc020bc99644dbe3`](https://testnet.bscscan.com/address/0xd5bbcf76b45573073f0d2501cc020bc99644dbe3) |
-| TIDE, the sealed launch's token       | [`0x3Caaf9Fc3d7e0d86a0d36c3B854ac704dB69eb84`](https://testnet.bscscan.com/address/0x3Caaf9Fc3d7e0d86a0d36c3B854ac704dB69eb84) |
+| SealedOpening module (implementation) | [`0x4e5c0fb156edbfb485a9840bf823ddd8ae7d13a6`](https://testnet.bscscan.com/address/0x4e5c0fb156edbfb485a9840bf823ddd8ae7d13a6) |
+| TIDE, the sealed launch's token       | [`0x632E38D3DBaAf54Cb887D8652858476DfF734d60`](https://testnet.bscscan.com/address/0x632E38D3DBaAf54Cb887D8652858476DfF734d60) |
 | Hosted relayer                        | `https://shoal-relayer.shoal.workers.dev`                                                                                      |
 
 The OpenFour contracts on the test network are OpenFour's own code on a developer-owned set, because OpenFour's public testnet set had no token to trade and takes tokens and modules only from OpenFour. Against the official Registry and Core, Shoal and the module are tested on a copy of BNB Chain.
@@ -119,21 +119,21 @@ BSC_RPC_URL=https://bsc-rpc.publicnode.com TOKEN=0xbaa810e59a711160cdfe55656efd0
 
 1. formatting (`prettier --check`);
 2. types of the library, the site and the relayer;
-3. the 146 contract tests that need no network;
-4. the 46 library tests;
+3. the 204 contract tests that need no network;
+4. the 61 library tests;
 5. the site build;
-6. the 9 contract tests against the live OpenFour, on a copy of BNB Chain;
-7. a whole round end to end against the live OpenFour (95 checks);
-8. the relayer service over HTTP (49 checks);
+6. the 11 contract tests against the live OpenFour, on a copy of BNB Chain;
+7. a whole round end to end against the live OpenFour (147 checks);
+8. the relayer service over HTTP (58 checks);
 9. the observer against a local round of 30 wallets (38 checks);
-10. every flow of the site in a real browser (112 checks).
+10. every flow of the site in a real browser (156 checks).
 
 Steps 6 to 10 need `BSC_RPC_URL` and `TOKEN` and are skipped without them. Each of them talks to a public node and is tried a second time before it counts as failed. A step that fails prints the end of its output, the steps after it still run, and the command ends with a list of what failed and a non-zero status.
 
 Two things are separate commands and are not part of `npm run check`:
 
 - `npm run presets` runs a whole round with a live token of every OpenFour preset. It depends on which tokens are trading that day.
-- `scripts/faults.sh` plants 16 faults in a copy of the contract, one at a time, and runs the tests against each. All 16 are caught; it takes about an hour.
+- `scripts/faults.sh` plants 33 faults in a copy of the contracts, one at a time, and runs the tests against each. All 33 are caught; it takes about three hours.
 
 What each part covers is in [docs/TESTS.md](docs/TESTS.md). To run the site against a local copy of BNB Chain, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#run-it), which also describes the layout of the repository, the relayer and what is simulated.
 
@@ -142,12 +142,12 @@ What each part covers is in [docs/TESTS.md](docs/TESTS.md). To run the site agai
 The full lists are in [LIMITS.md](LIMITS.md) and [THREAT_MODEL.md](THREAT_MODEL.md#misuse). The ones that matter most:
 
 - **Not audited.** The proof system is; the round contract has tests and reviews, and no external audit.
-- **A claim hides among its round's tickets and no better.** Small or lopsided rounds hide little. The cap, the floor and the invitations all count addresses, not people.
+- **A claim hides among its round's tickets and no better.** Small or lopsided rounds hide little. The cap, the floor and the invitations all count addresses or invitation keys, not people.
 - **An address that never acts proves nothing.** "Not tied" means something only for a receiver that has since done something an observer could test.
 - **The round's buy can be traded around, within the price limit**, unless the round is the opening round of a sealed launch or names a runner that sends privately.
 - **Tokens that cannot be transferred wallet to wallet** before they graduate cannot be paid out.
 - **Hiding the source of funds.** A round is not a way to pass coin through: one that fails pays each ticket back to the wallet that paid for it and to no other address, and one that buys sends out the token, never the coin paid in, apart from a ticket's small unspent remainder and a gift of coin for fees.
-- **Hiding insiders.** A team could buy its own launch through a round. That the round bought, how much and at what price stays public, and the list of invited wallets is public.
+- **Hiding insiders.** A team could buy its own launch through a round. That the round bought, how much and at what price stays public, and the list of invited wallets is public; with private invitations the list of codes is public and the wallets that used them are seen paying, like any wallet.
 - **Privacy that can be opened.** A holder can open one ticket to an auditor or an exchange, and nobody else can.
 
 ## Prior work, and what is new

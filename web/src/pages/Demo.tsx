@@ -35,6 +35,11 @@ const WINDOW = 50
 const GAS_ROOM = parseEther('0.0004')
 const TOTAL = COUNTS.reduce((a, b) => a + b, 0)
 
+/// A part of a whole in percent, to one decimal: "6.2%".
+function percent(part: bigint, whole: bigint): string {
+  return whole === 0n ? '0%' : `${(Number((part * 1_000n + whole / 2n) / whole) / 10).toFixed(1).replace(/\.0$/, '')}%`
+}
+
 /// A wallet whose next transaction number is ahead of what the chain has taken has one waiting. If it still waits a few
 /// seconds later it is stuck, and an empty transaction with the same number and a higher fee takes its place.
 async function clearTheWay(wallet: WalletClient): Promise<void> {
@@ -88,12 +93,29 @@ export function DemoPage() {
   const set = (i: number, patch: Partial<Step>) => setSteps((all) => all.map((s, j) => (j === i ? { ...s, ...patch } : s)))
   const add = (i: number, hash: string) => setSteps((all) => all.map((s, j) => (j === i ? { ...s, hashes: [...s.hashes, hash] } : s)))
 
+  /// What the relayer says it charges, known before the run; and the exact fee of this run once its round has bought.
+  const [terms, setTerms] = useState<{ feeBps: number; gift: bigint } | null>(null)
+  const [fee, setFee] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    getRelayer()
+      ?.info()
+      .then(
+        (i) => live && setTerms({ feeBps: i.feeBps, gift: BigInt(i.gift) }),
+        () => undefined,
+      )
+    return () => {
+      live = false
+    }
+  }, [])
+
   const run = async () => {
     if (!token) return
     alive.current = true
     setRunning(true)
     setResult(null)
     setError(null)
+    setFee(null)
     setSteps(titles.map((title) => ({ title, state: 'wait', hashes: [] })))
     let at = 0
     try {
@@ -183,6 +205,13 @@ export function DemoPage() {
       if (!relayer) throw new Error('No relayer is set up.')
       const rinfo = await relayer.info()
       const quote = await relayer.quote(round, 'claim', true)
+      const plain = await relayer.quote(round, 'claim', false)
+      // What the relayer keeps, said before the first claim is made.
+      const feeLine =
+        `The relayer keeps ${amount(quote.fee, info.decimals)} ${info.symbol} of each claim, ${percent(quote.fee, round.tokensPerTicket)} of it: ` +
+        `${percent(plain.fee, round.tokensPerTicket)} as its fee` +
+        (quote.gift > 0n ? ` and ${percent(quote.fee - plain.fee, round.tokensPerTicket)} for the ${amount(quote.gift)} ${network.currency} it adds to each new address.` : '.')
+      setFee(feeLine)
       const tickets = await readTickets(publicClient, network.shoal, id)
       const receivers: Address[] = []
       let n = 0
@@ -212,7 +241,7 @@ export function DemoPage() {
         detail:
           `${total} new addresses hold ${amount(round.tokensPerTicket - quote.fee, info.decimals)} ${info.symbol} each` +
           (quote.gift > 0n ? ` and ${amount(quote.gift)} ${network.currency} for network fees, which the relayer added and was paid for in ${info.symbol}.` : '.') +
-          ' None of them was ever funded by a wallet that paid.',
+          ` None of them was ever funded by a wallet that paid. ${feeLine}`,
       })
 
       // 6. The audit.
@@ -253,6 +282,16 @@ export function DemoPage() {
             <Busy busy={running}>{running ? 'Running…' : result || error ? 'Run it again' : 'Run the round'}</Busy>
           </button>
           {!token && <div className="note warn">No OpenFour token is set for this network.</div>}
+          {terms && (
+            <p className="hint" data-testid="demo-fee">
+              {fee ??
+                `Before you run it: each claim goes through the relayer, which keeps part of it. Its own fee is ${terms.feeBps / 100}% of the claim${
+                  terms.gift > 0n
+                    ? `. It also adds ${amount(terms.gift)} ${network.currency} to each new address so that the address can pay network fees, and is paid for that in tokens at their price plus a quarter. At this demo's ticket size of ${amount(SIZE)} ${network.currency} that is about ${percent((terms.gift * 125n) / 100n, SIZE)} more, so about ${percent((terms.gift * 125n) / 100n + (SIZE * BigInt(terms.feeBps)) / 10_000n, SIZE)} of each claim in all; on larger tickets the same coin weighs less.`
+                    : '.'
+                } The exact figure is shown at the claim step, before the first claim is sent. The contract never lets a relayer take more than 10%.`}
+            </p>
+          )}
           <ol className="timeline" data-testid="demo-steps">
             {steps.map((s, i) => (
               <li key={s.title} className={s.state === 'wait' ? '' : s.state} data-testid={`demo-step-${i}`} data-state={s.state}>

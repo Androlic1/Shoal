@@ -68,18 +68,23 @@ contract TermsTest is Test {
     {
         vm.prank(opener);
         id = shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            2,
-            100,
-            uint64(vm.getBlockTimestamp() + 1 hours),
-            uint64(vm.getBlockTimestamp() + 2 hours),
-            perWallet,
-            minWallets,
-            address(0),
-            claimDelay,
-            invited
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                2,
+                100,
+                uint64(vm.getBlockTimestamp() + 1 hours),
+                uint64(vm.getBlockTimestamp() + 2 hours),
+                perWallet,
+                minWallets,
+                address(0),
+                claimDelay,
+                1,
+                0
+            ),
+            invited,
+            new uint256[](0)
         );
     }
 
@@ -102,11 +107,11 @@ contract TermsTest is Test {
         p.merkleTreeRoot = root;
         p.nullifier = nullifier;
         p.message = message;
-        p.scope = shoal.spendScope(id);
+        p.scope = shoal.spendScope(id, 0);
     }
 
     function _claim(uint256 id, uint256 nullifier, address to) internal {
-        shoal.claim(id, _proof(id, nullifier, shoal.messageFor(1, to, address(0), 0, 0)), to, address(0), 0, 0);
+        shoal.claim(id, 0, _proof(id, nullifier, shoal.messageFor(1, to, address(0), 0, 0)), to, address(0), 0, 0);
     }
 
     // ------------------------------------------------------------ invitations
@@ -386,15 +391,15 @@ contract TermsTest is Test {
 
         Shoal.Proof memory p = _proof(id, 1, shoal.messageFor(1, fresh, address(0), 0, 0));
         vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, openAt));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         vm.warp(openAt - 1);
         vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, openAt));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertFalse(shoal.nullifierUsed(id, 1));
         assertEq(token.balanceOf(fresh), 0);
 
         vm.warp(openAt);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertEq(token.balanceOf(fresh), 10_000e18);
         vm.warp(openAt + 30 days);
         _claim(id, 2, fresh);
@@ -408,11 +413,11 @@ contract TermsTest is Test {
         Shoal.Proof memory p = _proof(id, 1, shoal.messageFor(1, fresh, relayer, fee, gift));
         vm.prank(relayer);
         vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, boughtAt + 1 days));
-        shoal.claim{value: gift}(id, p, fresh, relayer, fee, gift);
+        shoal.claim{value: gift}(id, 0, p, fresh, relayer, fee, gift);
         assertEq(relayer.balance, 1 ether);
         vm.warp(boughtAt + 1 days);
         vm.prank(relayer);
-        shoal.claim{value: gift}(id, p, fresh, relayer, fee, gift);
+        shoal.claim{value: gift}(id, 0, p, fresh, relayer, fee, gift);
         assertEq(token.balanceOf(fresh), 10_000e18 - fee);
         assertEq(token.balanceOf(relayer), fee);
         assertEq(fresh.balance, gift);
@@ -439,10 +444,10 @@ contract TermsTest is Test {
         Shoal.Proof memory p = _proof(id, 1, shoal.messageFor(1, fresh, address(0), 0, 0));
         vm.warp(openAt - 1);
         vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, openAt));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertEq(usd.balanceOf(fresh), 0);
         vm.warp(openAt);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertEq(token.balanceOf(fresh), 5_000e18);
         assertEq(usd.balanceOf(fresh), SIZE / 2);
         for (uint256 n = 2; n <= 4; ++n) {
@@ -472,24 +477,29 @@ contract TermsTest is Test {
         Shoal.Proof memory p = _proof(id, 1, shoal.messageFor(1, fresh, address(0), 0, 0));
         vm.warp(executeEnd + 30 minutes);
         vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, executeEnd - 1 + 1 hours));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
     }
 
     function test_a_failed_round_pays_back_without_waiting_for_the_delay() public {
         vm.prank(opener);
         uint256 id = shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            5,
-            100,
-            uint64(vm.getBlockTimestamp() + 1 hours),
-            uint64(vm.getBlockTimestamp() + 2 hours),
-            0,
-            0,
-            address(0),
-            30 days,
-            new address[](0)
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                5,
+                100,
+                uint64(vm.getBlockTimestamp() + 1 hours),
+                uint64(vm.getBlockTimestamp() + 2 hours),
+                0,
+                0,
+                address(0),
+                30 days,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         _buy(alice, id, 2);
         vm.warp(vm.getBlockTimestamp() + 1 hours);
@@ -516,7 +526,7 @@ contract TermsTest is Test {
         _claim(quick, 1, fresh);
         Shoal.Proof memory p = _proof(slow, 1, shoal.messageFor(1, fresh, address(0), 0, 0));
         vm.expectRevert(); // an hour into a day's delay
-        shoal.claim(slow, p, fresh, address(0), 0, 0);
+        shoal.claim(slow, 0, p, fresh, address(0), 0, 0);
         assertEq(shoal.roundOf(slow).spent, 0);
         assertEq(token.balanceOf(fresh), 10_000e18);
     }
@@ -529,10 +539,10 @@ contract TermsTest is Test {
         Shoal.Proof memory p = _proof(id, 1, shoal.messageFor(1, fresh, address(0), 0, 0));
         if (wait < delay) {
             vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, boughtAt + delay));
-            shoal.claim(id, p, fresh, address(0), 0, 0);
+            shoal.claim(id, 0, p, fresh, address(0), 0, 0);
             assertEq(token.balanceOf(fresh), 0);
         } else {
-            shoal.claim(id, p, fresh, address(0), 0, 0);
+            shoal.claim(id, 0, p, fresh, address(0), 0, 0);
             assertEq(token.balanceOf(fresh), 10_000e18);
         }
     }

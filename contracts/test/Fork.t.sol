@@ -44,18 +44,23 @@ contract ForkTest is ProofMaker {
         uint256 size = 0.002 ether;
         uint256 n = 5;
         uint256 id = shoal.createRound(
-            token,
-            size,
-            1,
-            2,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                token,
+                size,
+                1,
+                2,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
 
         uint256[] memory c = _commitments(_seeds(n));
@@ -83,11 +88,11 @@ contract ForkTest is ProofMaker {
             Shoal.Proof memory p = _prove(
                 string.concat("ticket-", vm.toString(i)),
                 shoal.messageFor(1, to, relayer, fee, 0),
-                shoal.spendScope(id),
+                shoal.spendScope(id, 0),
                 c
             );
             vm.prank(relayer);
-            shoal.claim(id, p, to, relayer, fee, 0);
+            shoal.claim(id, 0, p, to, relayer, fee, 0);
             assertEq(IERC20Like(token).balanceOf(to), r.tokensPerTicket - fee);
             assertEq(to.balance, r.backPerTicket);
         }
@@ -103,18 +108,23 @@ contract ForkTest is ProofMaker {
         uint256 size = 0.002 ether;
         // a limit no market will meet
         uint256 id = shoal.createRound(
-            token,
-            size,
-            type(uint128).max,
-            2,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                token,
+                size,
+                type(uint128).max,
+                2,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         uint256[] memory c = _commitments(_seeds(2));
         address payer = makeAddr("payer");
@@ -149,7 +159,11 @@ contract ForkTest is ProofMaker {
         list[0] = a;
         uint256 start = vm.getBlockTimestamp();
         uint256 id = shoal.createRound(
-            token, size, 1, 2, 100, uint64(start + 1 hours), uint64(start + 2 hours), 0, 0, address(0), 1 days, list
+            Shoal.Terms(
+                token, size, 1, 2, 100, uint64(start + 1 hours), uint64(start + 2 hours), 0, 0, address(0), 1 days, 1, 0
+            ),
+            list,
+            new uint256[](0)
         );
         assertEq(shoal.invitedCount(id), 1);
 
@@ -181,14 +195,14 @@ contract ForkTest is ProofMaker {
         assertEq(openAt, start + 1 hours + 1 days);
 
         address to = makeAddr("fresh");
-        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, to, address(0), 0, 0), shoal.spendScope(id), c);
+        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, to, address(0), 0, 0), shoal.spendScope(id, 0), c);
         vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, openAt));
-        shoal.claim(id, p, to, address(0), 0, 0);
+        shoal.claim(id, 0, p, to, address(0), 0, 0);
         vm.warp(openAt - 1);
         vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, openAt));
-        shoal.claim(id, p, to, address(0), 0, 0);
+        shoal.claim(id, 0, p, to, address(0), 0, 0);
         vm.warp(openAt);
-        shoal.claim(id, p, to, address(0), 0, 0);
+        shoal.claim(id, 0, p, to, address(0), 0, 0);
         assertEq(IERC20Like(token).balanceOf(to), r.tokensPerTicket);
         assertEq(to.balance, r.backPerTicket);
     }
@@ -201,18 +215,23 @@ contract ForkTest is ProofMaker {
         address wbnb = IOpenFourCore(IOpenFourRegistry(REGISTRY).openFourCore()).wrappedNative();
         vm.expectRevert(Shoal.NotAnOpenFourToken.selector);
         shoal.createRound(
-            wbnb,
-            1,
-            1,
-            2,
-            10,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                wbnb,
+                1,
+                1,
+                2,
+                10,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
     }
 }

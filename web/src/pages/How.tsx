@@ -19,11 +19,12 @@ export function How() {
         </p>
         <ul className="stack muted" style={{ margin: 0, paddingLeft: 20 }}>
           <li>
-            <b style={{ color: 'var(--text)' }}>Nobody buys before the round.</b> OpenFour refuses every buy of the token, by a bot or by its own creator, until the creator's round
-            here has made its one buy.
+            <b style={{ color: 'var(--text)' }}>Nobody buys before the round.</b> The creator names one round here as the opening round, once, and it cannot be changed. Until that
+            round has made its one buy, OpenFour refuses every other buy of the token: by a bot, by its creator, and by any other round, the creator's own included.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>Only invited wallets take tickets.</b> The round names its wallets, caps the tickets of each and needs a least number of them.
+            <b style={{ color: 'var(--text)' }}>Only invited wallets take tickets.</b> The round names its wallets, caps the tickets of each and needs a least number of them. It
+            can invite privately as well: by a code that names no wallet.
           </li>
           <li>
             <b style={{ color: 'var(--text)' }}>One price for all.</b> The pot buys once. Every ticket gets the same number of tokens.
@@ -216,8 +217,9 @@ export function How() {
         <h3>A launch that opens with a round</h3>
         <p>
           OpenFour launches are built from modules, and one of them decides who may buy. Shoal comes with such a module, <code>SealedOpening</code>. A token launched with it cannot
-          be bought by anyone, not by a bot and not by its own creator, until the creator's round here has made its one buy at one price for every ticket. Then it trades like any
-          other. If the round never buys, the token opens by itself when the sealed time runs out. There is no first buyer to race to be.
+          be bought by anyone, not by a bot and not by its own creator, until the one round its creator named as the opening round has made its buy at one price for every ticket.
+          The round's page says whether it is that round; no other round can buy first, and the choice cannot be changed. Then the token trades like any other. If the round never
+          buys, the token opens by itself when the sealed time runs out. There is no first buyer to race to be.
         </p>
         <h3>Tokens priced in something else, and a limit per wallet</h3>
         <p>
@@ -225,11 +227,26 @@ export function How() {
           pays back in it; your wallet first allows Shoal to take exactly the price of your tickets. A round can also cap how many tickets one wallet may take, so that a launch is
           not mostly one buyer. The cap counts paying wallets, not people: it makes taking a round cost more, and each further wallet is seen buying.
         </p>
-        <h3>Invited wallets</h3>
+        <h3>Invited wallets, by address</h3>
         <p>
           A round can be opened for a list of wallets. Only they can take tickets, and anyone else is refused. The opener can add wallets while tickets are sold and cannot remove
           one. The list is public and names addresses, not people. With the cap per wallet it decides who is in a launch's first buy, where otherwise it would be whoever pays
           first.
+        </p>
+        <h3>Private invitations</h3>
+        <p>
+          A list of addresses tells everyone, for good, who was let into a round. A round can list invitations that name no wallet instead, or beside such a list. Whoever is
+          invited makes a code on the <a href="#/invite">Invitations</a> page and sends it to the opener, who puts it on the round's list. Taking tickets then needs a proof, made
+          in the browser, of holding the key of one of the listed codes; it does not say which, and it is bound to the paying wallet and the tickets it buys, so nobody can copy it
+          from a pending transaction. The chain shows that an invited person paid from that wallet. The opener still knows whom each code came from, an invitation serves one wallet
+          in a round, and whoever holds its key can use it: the round counts invitations, not people.
+        </p>
+        <h3>Shares in parts</h3>
+        <p>
+          A round can pay each ticket's share in up to eight equal parts: the first when claims open, the others a fixed time apart, over at most a year. Every part is claimed on
+          its own, with its own proof, and can go to an address of its own; nothing on the chain says that two claims are parts of one ticket. Those who backed the round cannot
+          sell everything on the first day, and each part still ends at an address nobody can tie to the wallet that paid. Each claim pays its own fee, and the page states a
+          relayer's fee in tokens and in percent before the claim is made.
         </p>
         <h3>Claims that open later</h3>
         <p>

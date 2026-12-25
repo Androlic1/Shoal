@@ -1,7 +1,7 @@
 import { erc20Abi, formatUnits, type Address, type PublicClient } from 'viem'
 import { shoalAbi } from './abi.js'
 import { groupOf } from './proof.js'
-import { readRound, readRounds, readTickets, readTree, readToken, type Round } from './round.js'
+import { claimsInAll, partShare, readInvitations, readRound, readRounds, readTickets, readTree, readToken, type Round } from './round.js'
 
 export type Check = { name: string; ok: boolean; detail: string }
 
@@ -56,11 +56,46 @@ export async function auditRound(client: PublicClient, shoal: Address, id: bigin
     })
   }
 
-  checks.push({
-    name: 'No more tickets were paid out than sold',
-    ok: round.spent <= round.tickets,
-    detail: `${round.spent} of ${round.tickets} paid out.`,
-  })
+  // How many tickets have claimed each part, for every bought round: one part where shares are paid at once.
+  const partsSpent = async (r: Round): Promise<number[]> =>
+    r.parts <= 1
+      ? [r.spent]
+      : Promise.all(Array.from({ length: r.parts }, (_, part) => client.readContract({ address: shoal, abi: shoalAbi, functionName: 'partSpent', args: [r.id, part] })))
+
+  if (round.bought && round.parts > 1) {
+    const claimed = await partsSpent(round)
+    const sum = claimed.reduce((a, b) => a + b, 0)
+    checks.push({
+      name: 'No part was paid to more tickets than were sold',
+      ok: claimed.every((n) => n <= round.tickets) && sum === round.spent && round.spent <= claimsInAll(round),
+      detail: `${round.parts} parts, ${round.tickets} tickets: ${claimed.join(', ')} claimed by part; ${round.spent} of ${claimsInAll(round)} claims in all.`,
+    })
+    const whole = Array.from({ length: round.parts }, (_, part) => partShare(round, part)).reduce((a, b) => ({ tokens: a.tokens + b.tokens, back: a.back + b.back }))
+    checks.push({
+      name: "The parts add up to a ticket's whole share",
+      ok: whole.tokens === round.tokensPerTicket && whole.back === round.backPerTicket,
+      detail: `${round.parts} parts of ${inToken(partShare(round, 0).tokens)}, the last ${inToken(partShare(round, round.parts - 1).tokens)}: ${inToken(whole.tokens)} per ticket.`,
+    })
+  } else {
+    checks.push({
+      name: 'No more tickets were paid out than sold',
+      ok: round.spent <= round.tickets,
+      detail: `${round.spent} of ${round.tickets} paid out.`,
+    })
+  }
+
+  if (round.invitations > 0) {
+    const [codes, inviteTree] = await Promise.all([
+      readInvitations(client, shoal, id),
+      client.readContract({ address: shoal, abi: shoalAbi, functionName: 'invitationTreeOf', args: [id] }),
+    ])
+    const rebuilt = groupOf(codes)
+    checks.push({
+      name: 'The private invitations are the published list',
+      ok: codes.length === round.invitations && new Set(codes).size === codes.length && rebuilt.root === inviteTree[0] && Number(inviteTree[2]) === codes.length + 1,
+      detail: `${codes.length} invitations listed, ${round.invitations} counted; tree rebuilt here: root ${short(rebuilt.root)}, on chain ${short(inviteTree[0])}.`,
+    })
+  }
 
   // The contract holds every round's money together, so what it owes is added
   // up over all rounds and set against what it holds.
@@ -70,12 +105,17 @@ export async function auditRound(client: PublicClient, shoal: Address, id: bigin
   const add = (asset: string, amount: bigint) => owed.set(asset, (owed.get(asset) ?? 0n) + amount)
   const key = (a: Address | null) => (a ? a.toLowerCase() : 'native')
   for (const r of all) {
-    const left = BigInt(r.tickets - r.spent)
     if (r.bought) {
-      add(key(r.quote), left * r.backPerTicket)
-      add(key(r.token), left * r.tokensPerTicket)
+      // Part by part: the tickets that have yet to claim it, times what it pays.
+      const claimed = await partsSpent(r)
+      claimed.forEach((n, part) => {
+        const left = BigInt(r.tickets - n)
+        const each = partShare(r, part)
+        add(key(r.quote), left * each.back)
+        add(key(r.token), left * each.tokens)
+      })
     } else {
-      add(key(r.quote), left * r.ticketSize)
+      add(key(r.quote), BigInt(r.tickets - r.spent) * r.ticketSize)
     }
   }
   const held = (asset: Address) => client.readContract({ address: asset, abi: erc20Abi, functionName: 'balanceOf', args: [shoal] })

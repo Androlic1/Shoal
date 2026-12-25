@@ -8,6 +8,7 @@ import { Addr, Busy, Modal, useToast } from './ui'
 const links: [string, string][] = [
   ['#/', 'Rounds'],
   ['#/new', 'Open a round'],
+  ['#/invite', 'Invitations'],
   ['#/pass', 'Backer pass'],
   ['#/disclose', 'Disclose'],
   ['#/how', 'How it works'],

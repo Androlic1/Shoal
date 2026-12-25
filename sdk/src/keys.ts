@@ -65,6 +65,75 @@ export function ticketSeed(vault: Pick<Vault, 'master'>, round: bigint, n: numbe
   return keccak256(encodeAbiParameters([{ type: 'bytes32' }, { type: 'string' }, { type: 'uint256' }, { type: 'uint256' }], [vault.master, 'shoal.ticket', round, BigInt(n)]))
 }
 
+/// The 32-byte secret of the vault's private invitation number `n`. Its
+/// public half is the invitation code a person sends to a round's opener.
+/// Whoever holds the secret can use the invitation, and nothing else.
+export function invitationSeed(vault: Pick<Vault, 'master'>, n = 0): Hex {
+  return keccak256(encodeAbiParameters([{ type: 'bytes32' }, { type: 'string' }, { type: 'uint256' }], [vault.master, 'shoal.invitation', BigInt(n)]))
+}
+
+/// The key of the vault's private invitation number `n`.
+export function invitationIdentity(vault: Pick<Vault, 'master'>, n = 0): Identity {
+  return identityFromSeed(invitationSeed(vault, n))
+}
+
+const CODE_PREFIX = 'shoal-invite-'
+
+/// An invitation code as a person sends it to an opener: the commitment of
+/// their invitation key, with a prefix so that it cannot be mistaken for an
+/// address or a key, and four check characters so that a mistyped code is
+/// seen as one. It names no wallet.
+export function invitationCode(commitment: bigint): string {
+  const body = commitment.toString(36)
+  return `${CODE_PREFIX}${body}-${codeCheck(body)}`
+}
+
+function codeCheck(body: string): string {
+  return (BigInt(keccak256(toHex(`shoal.invitation-code:${body}`))) % 36n ** 4n).toString(36).padStart(4, '0')
+}
+
+function fromBase36(text: string): bigint {
+  let n = 0n
+  for (const ch of text) n = n * 36n + BigInt(parseInt(ch, 36))
+  return n
+}
+
+/// The commitment an invitation code stands for; throws if the text is not a code.
+export function parseInvitationCode(text: string): bigint {
+  const m = /^shoal-invite-([0-9a-z]{1,60})-([0-9a-z]{4})$/.exec(text.trim().toLowerCase())
+  if (!m || codeCheck(m[1]!) !== m[2]) throw new Error('This is not an invitation code.')
+  const n = fromBase36(m[1]!)
+  // A commitment is a number in the proofs' field, and never zero.
+  if (n === 0n || n >= 21888242871839275222246405745257275088548364400416034343698204186575808495617n) throw new Error('This is not an invitation code.')
+  return n
+}
+
+/// Reads invitation codes as people paste them: one to a line, or separated by
+/// commas, semicolons or spaces. Each is given back once, as its commitment;
+/// whatever is not a code is given back as it was written, with its line.
+export function parseInvitationCodes(text: string): { commitments: bigint[]; bad: { line: number; text: string }[]; repeats: number } {
+  const commitments: bigint[] = []
+  const seen = new Set<bigint>()
+  const bad: { line: number; text: string }[] = []
+  let repeats = 0
+  text.split('\n').forEach((row, i) => {
+    for (const part of row.split(/[\s,;]+/)) {
+      if (part === '') continue
+      try {
+        const c = parseInvitationCode(part)
+        if (seen.has(c)) repeats++
+        else {
+          seen.add(c)
+          commitments.push(c)
+        }
+      } catch {
+        bad.push({ line: i + 1, text: part.length > 60 ? `${part.slice(0, 60)}…` : part })
+      }
+    }
+  })
+  return { commitments, bad, repeats }
+}
+
 /// The key that a ticket secret stands for.
 export function identityFromSeed(seed: Hex): Identity {
   return new Identity(hexToBytes(seed))

@@ -3,7 +3,7 @@ import { shoalAbi } from './abi.js'
 import { ACTION_CLAIM, MAX_FEE_BPS } from './constants.js'
 import { estimateSell } from './openfour.js'
 import { messageFor, proofFromJson, proofToJson, spendScope, type Pass, type Proof } from './proof.js'
-import { readRound, type Round } from './round.js'
+import { partOpensAt, partShare, readRound, type Round } from './round.js'
 
 /// What a ticket holder hands to a relayer. It holds nothing secret: the proof
 /// is about to be public anyway, and it names where the money goes.
@@ -15,6 +15,8 @@ export type RelayRequest = {
   shoal: Address
   round: string
   action: 'claim'
+  /// Which part of the share is claimed, counted from 0; the first if absent.
+  part?: number
   to: Address
   relayer: Address
   fee: string
@@ -43,6 +45,22 @@ export type RelayInfo = {
 /// A request a relayer holds, to send at a moment of its own choosing.
 export type Held = { state: 'waiting' | 'sent' | 'dropped'; by: number; hash?: Hash; error?: string }
 
+/// A relayer holds a claim only if it can be sent within this many seconds.
+/// The fee is fixed when the proof is made, and a price months old says little
+/// about what sending will cost; a later part is handed over nearer its time.
+export const MAX_HOLD_AHEAD = 35 * 86_400
+
+export const TOO_FAR_AHEAD = `This part opens too far ahead for a relayer to hold its claim. Hand it over within ${MAX_HOLD_AHEAD / 86_400} days of its time.`
+
+/// Runs `fn` after `ms` milliseconds, however many. A single timer cannot wait
+/// longer than about 24 days; this one waits in steps. In node the timer does
+/// not keep the process alive.
+export function after(ms: number, fn: () => void): void {
+  const step = Math.min(Math.max(ms, 0), 2_000_000_000)
+  const timer = setTimeout(() => (ms > step ? after(ms - step, fn) : fn()), step) as unknown as { unref?: () => void }
+  timer.unref?.()
+}
+
 /// A moment chosen at random between a few seconds from now and `within` seconds from now, as a delay in milliseconds.
 export function randomDelay(within: number): number {
   const least = Math.min(15, within)
@@ -50,8 +68,8 @@ export function randomDelay(within: number): number {
   return Math.round((least + r * (within - least)) * 1000)
 }
 
-/// What a relayer asks for one spend, and the gift it will add. `opensAt` is
-/// there for a round that keeps its shares back after the buy: the time, in
+/// What a relayer asks for one claim, and the gift it will add. `opensAt` is
+/// there for a part that is not paid right after the buy: the time, in
 /// seconds, from which its claims can be sent.
 export type RelayQuote = { fee: bigint; gift: bigint; opensAt?: number }
 
@@ -91,12 +109,40 @@ async function gasCost(ctx: Pick<RelayContext, 'publicClient' | 'coverGas' | 'ga
 
 const OTHER_ASSET = 'This round is paid in another asset, which this relayer cannot weigh against its costs in the native coin. Send the transaction from a wallet instead.'
 const ONLY_CLAIMS = 'This relayer sends claims only. A failed round pays each wallet back to itself: anyone may send that call from a wallet.'
+const NO_SUCH_PART = 'This round has no such part.'
 const TOO_SMALL = 'The tickets of this round are too small for this relayer to cover its costs. Send the transaction from a wallet instead.'
 /// A gift smaller than this pays for nothing and is left out.
 const SMALLEST_GIFT = 10n ** 12n
 
-export function relayRequest(chainId: number, shoal: Address, round: bigint, action: 'claim', to: Address, relayer: Address, quote: RelayQuote, proof: Proof): RelayRequest {
-  return { chainId, shoal, round: round.toString(), action, to, relayer, fee: quote.fee.toString(), gift: quote.gift.toString(), proof: proofToJson(proof) }
+export function relayRequest(
+  chainId: number,
+  shoal: Address,
+  round: bigint,
+  action: 'claim',
+  to: Address,
+  relayer: Address,
+  quote: RelayQuote,
+  proof: Proof,
+  part = 0,
+): RelayRequest {
+  return {
+    chainId,
+    shoal,
+    round: round.toString(),
+    action,
+    ...(part === 0 ? {} : { part }),
+    to,
+    relayer,
+    fee: quote.fee.toString(),
+    gift: quote.gift.toString(),
+    proof: proofToJson(proof),
+  }
+}
+
+/// The part a request names: 0 if it names none; null if what it names is no part of the round.
+function partOf(req: Pick<RelayRequest, 'part'>, round: Pick<Round, 'parts'>): number | null {
+  const part = req.part ?? 0
+  return typeof part === 'number' && Number.isInteger(part) && part >= 0 && part < Math.max(round.parts, 1) ? part : null
 }
 
 /// The relayer's own fee for one spend: `feeBps` of what the ticket pays out.
@@ -104,8 +150,10 @@ export function relayFee(feeBps: number, base: bigint): bigint {
   return (base * BigInt(feeBps)) / 10_000n
 }
 
-/// What this relayer asks for one spend of a round: its own part of the
-/// payout, plus what the transaction's gas costs it. With `wantGift`, a claim
+/// What this relayer asks for the claim of one part of a round's shares: its
+/// own part of what that claim pays out, plus what the transaction's gas
+/// costs it. Gas costs the same for a part as for a whole share, so in a
+/// round with many parts it weighs more against each claim. With `wantGift`, a claim
 /// also carries native coin for the new address; the relayer is paid for it in
 /// tokens, at what OpenFour would pay for them now plus a margin. The whole
 /// fee never exceeds the contract's limit; if costs do not fit under it, the
@@ -115,16 +163,18 @@ export async function quoteSpend(
   round: Round,
   action: 'claim',
   wantGift: boolean,
+  part = 0,
 ): Promise<RelayQuote> {
   if (action !== 'claim') throw new RelayRefused(ONLY_CLAIMS)
+  if (partOf({ part }, round) === null) throw new RelayRefused(NO_SUCH_PART)
   const gas = await gasCost(ctx)
   // A sale on OpenFour pays in the round's own asset. For another asset than
   // the native coin that says nothing about gas or a gift, so such a round is
   // served only by a relayer that does not charge for gas, and without a gift.
   if (round.quote && gas > 0n) throw new RelayRefused(OTHER_ASSET)
-  const opens = round.claimDelay > 0 && round.claimsOpenAt > 0n ? { opensAt: Number(round.claimsOpenAt) } : {}
-  if (round.quote) return { fee: relayFee(ctx.feeBps, round.tokensPerTicket), gift: 0n, ...opens }
-  const share = round.tokensPerTicket
+  const opens = (round.claimDelay > 0 || part > 0) && round.claimsOpenAt > 0n ? { opensAt: Number(partOpensAt(round, part)) } : {}
+  const share = partShare(round, part).tokens
+  if (round.quote) return { fee: relayFee(ctx.feeBps, share), gift: 0n, ...opens }
   const base = relayFee(ctx.feeBps, share)
   const limit = (share * MAX_FEE_BPS) / 10_000n
   const needsPrice = gas > 0n || (wantGift && ctx.gift > 0n)
@@ -155,22 +205,25 @@ export class ClaimsNotOpen extends RelayRefused {
     readonly opensIn: number,
     opensAt: bigint,
   ) {
-    super(`Claims of this round open at ${new Date(Number(opensAt) * 1000).toISOString().replace('.000Z', 'Z')}. Ask for the claim to be sent later, or send it then.`)
+    super(`These claims open at ${new Date(Number(opensAt) * 1000).toISOString().replace('.000Z', 'Z')}. Ask for the claim to be sent later, or send it then.`)
   }
 }
 
-/// Seconds until a round's claims open, by the chain's own clock: zero for a
-/// round with no delay, and once the time has come.
-export async function claimsOpenIn(client: PublicClient, round: Pick<Round, 'claimDelay' | 'claimsOpenAt'>): Promise<number> {
-  if (round.claimDelay === 0 || round.claimsOpenAt === 0n) return 0
+/// Seconds until a part of a round's shares can be claimed, by the chain's own
+/// clock: zero for a part that is paid right after the buy, and once the time
+/// has come.
+export async function claimsOpenIn(client: PublicClient, round: Pick<Round, 'claimDelay' | 'claimsOpenAt'> & { partInterval?: number }, part = 0): Promise<number> {
+  if ((round.claimDelay === 0 && part === 0) || round.claimsOpenAt === 0n) return 0
+  const at = round.claimsOpenAt + BigInt(part) * BigInt(round.partInterval ?? 0)
   const now = (await client.getBlock()).timestamp
-  return now >= round.claimsOpenAt ? 0 : Number(round.claimsOpenAt - now)
+  return now >= at ? 0 : Number(at - now)
 }
 
 /// The same for the round a request names; zero for a request that names no round that can be read.
 export async function requestOpensIn(ctx: Pick<RelayContext, 'publicClient' | 'shoal'>, req: RelayRequest): Promise<number> {
   if (req === null || typeof req !== 'object' || typeof req.round !== 'string' || !/^\d{1,30}$/.test(req.round)) return 0
-  return claimsOpenIn(ctx.publicClient, await readRound(ctx.publicClient, ctx.shoal, BigInt(req.round)))
+  const round = await readRound(ctx.publicClient, ctx.shoal, BigInt(req.round))
+  return claimsOpenIn(ctx.publicClient, round, partOf(req, round) ?? 0)
 }
 
 /// Checks a request and sends it. Used by the relayer service and by the
@@ -208,9 +261,12 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   const gift = BigInt(req.gift)
   const round = await readRound(ctx.publicClient, ctx.shoal, id)
   if (round.state !== 'Bought') throw new RelayRefused(`The round is ${round.state}; a claim needs Bought.`)
-  const opensIn = await claimsOpenIn(ctx.publicClient, round)
-  if (opensIn > 0 && !checkOnly) throw new ClaimsNotOpen(opensIn, round.claimsOpenAt)
-  const base = relayFee(ctx.feeBps, round.tokensPerTicket)
+  const part = partOf(req, round)
+  if (part === null) throw new RelayRefused(NO_SUCH_PART)
+  const opensIn = await claimsOpenIn(ctx.publicClient, round, part)
+  if (opensIn > 0 && !checkOnly) throw new ClaimsNotOpen(opensIn, partOpensAt(round, part))
+  const share = partShare(round, part).tokens
+  const base = relayFee(ctx.feeBps, share)
   if (fee < base) throw new RelayRefused('The fee is below what this relayer asks.')
   if (gift > ctx.gift) throw new RelayRefused('The gift is more than this relayer adds.')
   if (gift !== 0n && gift < SMALLEST_GIFT) throw new RelayRefused('The gift is too small to be worth sending.')
@@ -220,13 +276,12 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   const costs = (((gift * BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))) / 10_000n + gas) * (10_000n - DRIFT_BPS)) / 10_000n
   if (costs > 0n) {
     if (round.quote) throw new RelayRefused(OTHER_ASSET)
-    const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, round.tokensPerTicket, me)
+    const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, share, me)
     if (worth === null) throw new RelayRefused('This token cannot be priced now, so the relayer cannot tell whether the fee covers its costs.')
-    if ((fee - base) * worth < costs * round.tokensPerTicket)
-      throw new RelayRefused(gift !== 0n ? 'The fee does not cover the gift.' : 'The fee does not cover the cost of sending this.')
+    if ((fee - base) * worth < costs * share) throw new RelayRefused(gift !== 0n ? 'The fee does not cover the gift.' : 'The fee does not cover the cost of sending this.')
   }
   if (proof.message !== messageFor(ACTION_CLAIM, req.to, me, fee, gift)) throw new RelayRefused('The proof does not sign this request.')
-  if (proof.scope !== spendScope(ctx.chainId, ctx.shoal, id)) throw new RelayRefused('The proof is for another round.')
+  if (proof.scope !== spendScope(ctx.chainId, ctx.shoal, id, part)) throw new RelayRefused('The proof is for another round or another part.')
   if (opensIn > 0) {
     // Before the time the contract refuses every claim, so the rest is read from it piece by piece.
     const [tree, paidTo] = await Promise.all([
@@ -244,7 +299,7 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
       address: ctx.shoal,
       abi: shoalAbi,
       functionName: 'claim',
-      args: [id, proof, req.to, me, fee, gift],
+      args: [id, part, proof, req.to, me, fee, gift],
       value: gift,
       account,
     }))
@@ -264,7 +319,7 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
       address: ctx.shoal,
       abi: shoalAbi,
       functionName: 'claim',
-      args: [id, proof, req.to, me, fee, gift],
+      args: [id, part, proof, req.to, me, fee, gift],
       value: gift,
       account,
     })
@@ -293,8 +348,8 @@ export class RelayerClient {
     return (await r.json()) as RelayInfo
   }
 
-  async quote(round: bigint, action: 'claim', wantGift: boolean): Promise<RelayQuote> {
-    const r = await fetch(`${this.base}/quote?round=${round}&action=${action}&gift=${wantGift ? 1 : 0}`)
+  async quote(round: bigint, action: 'claim', wantGift: boolean, part = 0): Promise<RelayQuote> {
+    const r = await fetch(`${this.base}/quote?round=${round}&action=${action}&gift=${wantGift ? 1 : 0}${part === 0 ? '' : `&part=${part}`}`)
     const body = (await r.json().catch(() => ({}))) as { fee?: string; gift?: string; claimsOpenAt?: number; error?: string }
     if (!r.ok || typeof body.fee !== 'string' || typeof body.gift !== 'string') throw new Error(body.error ?? `The relayer answered ${r.status}.`)
     return { fee: BigInt(body.fee), gift: BigInt(body.gift), ...(typeof body.claimsOpenAt === 'number' ? { opensAt: body.claimsOpenAt } : {}) }

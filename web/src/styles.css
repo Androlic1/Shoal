@@ -135,14 +135,14 @@ p {
 }
 .nav {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   margin-left: 8px;
   flex: 1;
   min-width: 0;
 }
 .nav a {
   color: var(--muted);
-  padding: 7px 11px;
+  padding: 7px 8px;
   border-radius: 8px;
   font-weight: 560;
   white-space: nowrap;
@@ -160,6 +160,8 @@ p {
   display: flex;
   align-items: center;
   gap: 10px;
+  /* At the right edge also when the menu is not in the bar. */
+  margin-left: auto;
 }
 .net {
   display: inline-flex;
@@ -443,6 +445,9 @@ input.bad {
   .grid-form {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+/* The menu moves under the top bar before the bar is too narrow to hold every link beside the wallet button. */
+@media (max-width: 1180px) {
   .nav {
     display: none;
   }
@@ -457,7 +462,7 @@ input.bad {
     background: rgba(5, 12, 20, 0.9);
   }
 }
-@media (min-width: 861px) {
+@media (min-width: 1181px) {
   .nav.mobile {
     display: none;
   }

@@ -63,8 +63,30 @@ describe('ticket keys', () => {
 
 describe('what a proof signs', () => {
   it('matches the contract for the spend scope', () => {
-    const want = BigInt(keccak256(encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }], ['shoal.spend', 56n, SHOAL, 3n])))
-    expect(sdk.spendScope(56, SHOAL, 3n)).toBe(want)
+    const want = (part: number) =>
+      BigInt(
+        keccak256(
+          encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }, { type: 'uint8' }], ['shoal.spend', 56n, SHOAL, 3n, part]),
+        ),
+      )
+    expect(sdk.spendScope(56, SHOAL, 3n)).toBe(want(0))
+    expect(sdk.spendScope(56, SHOAL, 3n, 5)).toBe(want(5))
+  })
+
+  it('gives every part of a share a scope of its own', () => {
+    const scopes = Array.from({ length: 8 }, (_, part) => sdk.spendScope(56, SHOAL, 3n, part))
+    expect(new Set(scopes).size).toBe(8)
+    expect(scopes).not.toContain(sdk.spendScope(56, SHOAL, 4n, 0))
+  })
+
+  it('matches the contract for an invitation, and names the wallet and the tickets', () => {
+    const scope = BigInt(keccak256(encodeAbiParameters([{ type: 'string' }, { type: 'uint256' }, { type: 'address' }, { type: 'uint256' }], ['shoal.invitation', 56n, SHOAL, 3n])))
+    expect(sdk.invitationScope(56, SHOAL, 3n)).toBe(scope)
+    expect(sdk.invitationScope(56, SHOAL, 3n)).not.toBe(sdk.spendScope(56, SHOAL, 3n))
+    const message = BigInt(keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'uint256[]' }], [TO, [7n, 8n]])))
+    expect(sdk.invitationMessage(TO, [7n, 8n])).toBe(message)
+    const others = [sdk.invitationMessage(RELAYER, [7n, 8n]), sdk.invitationMessage(TO, [8n, 7n]), sdk.invitationMessage(TO, [7n]), sdk.invitationMessage(TO, [7n, 8n, 9n])]
+    expect(new Set([message, ...others]).size).toBe(5)
   })
 
   it('changes with the chain, the contract and the round', () => {
@@ -210,6 +232,110 @@ describe('disclosures', () => {
     expect(sdk.ticketSeed(v, 1n, 0)).not.toBe(sdk.ticketSeed(v, 2n, 0))
     expect(sdk.identityFromSeed(sdk.ticketSeed(v, 1n, 0)).commitment).toBe(sdk.ticketIdentity(v, 1n, 0).commitment)
   })
+})
+
+describe('shares in parts', () => {
+  const round = { tokensPerTicket: 1_000_003n, backPerTicket: 10n, parts: 4, bought: true, boughtAt: 1_000n, claimDelay: 60, partInterval: 3_600 }
+  it('pays equal parts and gives the remainder to the last', () => {
+    expect([0, 1, 2, 3].map((p) => sdk.partShare(round, p).tokens)).toEqual([250_000n, 250_000n, 250_000n, 250_003n])
+    expect([0, 1, 2, 3].map((p) => sdk.partShare(round, p).back)).toEqual([2n, 2n, 2n, 4n])
+    expect(sdk.partShare(round, 4)).toEqual({ tokens: 0n, back: 0n })
+    expect(sdk.partShare({ ...round, parts: 1 }, 0)).toEqual({ tokens: 1_000_003n, back: 10n })
+  })
+  it('adds up to the whole share for any number of parts', () => {
+    for (let parts = 1; parts <= 8; parts++) {
+      const r = { tokensPerTicket: 999_999_999_937n, backPerTicket: 12_345n, parts }
+      const all = Array.from({ length: parts }, (_, p) => sdk.partShare(r, p))
+      expect(all.reduce((a, b) => a + b.tokens, 0n)).toBe(r.tokensPerTicket)
+      expect(all.reduce((a, b) => a + b.back, 0n)).toBe(r.backPerTicket)
+    }
+  })
+  it('opens each part one interval after the one before, and none before the buy', () => {
+    expect([0, 1, 3].map((p) => sdk.partOpensAt(round, p))).toEqual([1_060n, 4_660n, 11_860n])
+    expect(sdk.partOpensAt({ ...round, bought: false }, 2)).toBe(0n)
+  })
+  it('counts every part of every ticket as a claim', () => {
+    expect(sdk.claimsInAll({ tickets: 7, parts: 4 })).toBe(28)
+    expect(sdk.claimsInAll({ tickets: 7, parts: 1 })).toBe(7)
+  })
+  it('caps the fee at a tenth of the part', () => {
+    expect(sdk.maxFee(round as never, 0)).toBe(25_000n)
+    expect(sdk.maxFee(round as never, 3)).toBe(25_000n)
+  })
+  it('gives the parts of one ticket marks that have nothing in common', () => {
+    const v = sdk.randomVault(56, SHOAL)
+    const id = sdk.ticketIdentity(v, 1n, 0)
+    const marks = Array.from({ length: 8 }, (_, part) => sdk.spendNullifier(id, 56, SHOAL, 1n, part))
+    expect(new Set(marks).size).toBe(8)
+    expect(marks[0]).toBe(sdk.spendNullifier(id, 56, SHOAL, 1n))
+  })
+  it('waits for a later part by its own time', async () => {
+    const at = (now: bigint) => ({ getBlock: async () => ({ timestamp: now }) }) as never
+    const r = { claimDelay: 0, claimsOpenAt: 1_000n, partInterval: 600 }
+    expect(await sdk.claimsOpenIn(at(1_000n), r, 0)).toBe(0)
+    expect(await sdk.claimsOpenIn(at(1_000n), r, 1)).toBe(600)
+    expect(await sdk.claimsOpenIn(at(1_700n), r, 2)).toBe(500)
+    expect(await sdk.claimsOpenIn(at(2_200n), r, 2)).toBe(0)
+  })
+  it('names the part in a relay request only when it is not the first', () => {
+    const p = { merkleTreeDepth: 1n, merkleTreeRoot: 2n, nullifier: 3n, message: 4n, scope: 5n, points: [1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n] as const }
+    expect('part' in sdk.relayRequest(56, SHOAL, 9n, 'claim', TO, RELAYER, { fee: 1n, gift: 0n }, p as unknown as sdk.Proof)).toBe(false)
+    expect(sdk.relayRequest(56, SHOAL, 9n, 'claim', TO, RELAYER, { fee: 1n, gift: 0n }, p as unknown as sdk.Proof, 3).part).toBe(3)
+  })
+  it('waits any length of time in steps a timer can take', async () => {
+    let ran = 0
+    sdk.after(20, () => ran++)
+    await new Promise((ok) => setTimeout(ok, 60))
+    expect(ran).toBe(1)
+  })
+})
+
+describe('private invitations', () => {
+  const vault = sdk.randomVault(56, SHOAL)
+  const other = sdk.randomVault(56, SHOAL)
+  it('gives a vault an invitation key apart from its ticket keys', () => {
+    const c = sdk.invitationIdentity(vault).commitment
+    expect(c).toBe(sdk.invitationIdentity(vault, 0).commitment)
+    expect(c).not.toBe(sdk.invitationIdentity(vault, 1).commitment)
+    expect(c).not.toBe(sdk.invitationIdentity(other).commitment)
+    for (let n = 0; n < 4; n++) expect(c).not.toBe(sdk.ticketIdentity(vault, 0n, n).commitment)
+  })
+  it('writes a code that reads back, and refuses a mistyped one', () => {
+    const c = sdk.invitationIdentity(vault).commitment
+    const code = sdk.invitationCode(c)
+    expect(code).toMatch(/^shoal-invite-[0-9a-z]+-[0-9a-z]{4}$/)
+    expect(sdk.parseInvitationCode(code)).toBe(c)
+    expect(sdk.parseInvitationCode(`  ${code.toUpperCase()} `)).toBe(c)
+    const i = 'shoal-invite-'.length + 3
+    const typo = code.slice(0, i) + (code[i] === 'a' ? 'b' : 'a') + code.slice(i + 1)
+    for (const bad of ['', 'x', TO, typo, code.slice(0, -1), `${code}0`, sdk.invitationCode(0n)]) expect(() => sdk.parseInvitationCode(bad)).toThrow()
+  })
+  it('reads a pasted list, once each, and names what is not a code', () => {
+    const a = sdk.invitationCode(sdk.invitationIdentity(vault).commitment)
+    const b = sdk.invitationCode(sdk.invitationIdentity(other).commitment)
+    const r = sdk.parseInvitationCodes(`${a}, ${b}\nnot-a-code\n${a}\n\n${TO}`)
+    expect(r.commitments).toEqual([sdk.invitationIdentity(vault).commitment, sdk.invitationIdentity(other).commitment])
+    expect(r.repeats).toBe(1)
+    expect(r.bad).toEqual([
+      { line: 2, text: 'not-a-code' },
+      { line: 5, text: TO },
+    ])
+  })
+  it('makes a proof for one wallet and its tickets, with the mark foretold, and none for a stranger', async () => {
+    const invitations = [sdk.invitationIdentity(other).commitment, sdk.invitationIdentity(vault).commitment, 12345n]
+    const commitments = sdk.nextCommitments(vault, 4n, [], 2)
+    const where = { chainId: 56, shoal: SHOAL, round: 4n, wallet: TO, commitments }
+    const p = await sdk.proveInvitation(sdk.invitationIdentity(vault), invitations, where, ARTIFACTS)
+    expect(await sdk.verifyOffchain(p)).toBe(true)
+    expect(p.scope).toBe(sdk.invitationScope(56, SHOAL, 4n))
+    expect(p.message).toBe(sdk.invitationMessage(TO, commitments))
+    expect(p.nullifier).toBe(sdk.invitationNullifier(sdk.invitationIdentity(vault), 56, SHOAL, 4n))
+    expect(p.nullifier).not.toBe(sdk.invitationNullifier(sdk.invitationIdentity(vault), 56, SHOAL, 5n))
+    expect(p.merkleTreeRoot).toBe(sdk.groupOf(invitations).root)
+    // Relabelled for another wallet, it no longer verifies.
+    expect(await sdk.verifyOffchain({ ...p, message: sdk.invitationMessage(RELAYER, commitments) })).toBe(false)
+    await expect(sdk.proveInvitation(sdk.invitationIdentity(sdk.randomVault(56, SHOAL)), invitations, where, ARTIFACTS)).rejects.toThrow(/not among/)
+  }, 60_000)
 })
 
 describe('relayer fees', () => {

@@ -1,6 +1,6 @@
 import type { Hash } from 'viem'
 import { execute } from '../../../sdk/src/actions'
-import { quoteSpend, randomDelay, relay, RelayerClient, requestOpensIn, type Held, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
+import { after, MAX_HOLD_AHEAD, quoteSpend, randomDelay, relay, RelayerClient, requestOpensIn, TOO_FAR_AHEAD, type Held, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
 import type { Round } from '../../../sdk/src/round'
 import { network } from '../config'
 import { publicClient } from './chain'
@@ -11,8 +11,8 @@ export type Relayer = {
   /// relayer whose key is published in this page.
   kind: 'service' | 'built-in'
   info: () => Promise<RelayInfo>
-  /// What one claim of this round costs, with or without coin for the new address.
-  quote: (round: Round, action: 'claim', wantGift: boolean) => Promise<RelayQuote>
+  /// What the claim of one part of this round's shares costs, with or without coin for the new address.
+  quote: (round: Round, action: 'claim', wantGift: boolean, part?: number) => Promise<RelayQuote>
   send: (req: RelayRequest) => Promise<Hash>
   /// Asks the relayer to make a round's buy; only a relayer that says it does, for rounds that named it as runner.
   run?: (round: bigint) => Promise<Hash>
@@ -29,7 +29,7 @@ let queue: Promise<unknown> = Promise.resolve()
 export function getRelayer(): Relayer | null {
   if (network.relayerUrl) {
     const client = new RelayerClient(network.relayerUrl)
-    return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift) => client.quote(round.id, action, wantGift), send: (req) => client.send(req), run: (round) => client.run(round), sendLater: (req, within) => client.sendLater(req, within), held: (id) => client.held(id) }
+    return { kind: 'service', info: () => client.info(), quote: (round, action, wantGift, part) => client.quote(round.id, action, wantGift, part ?? 0), send: (req) => client.send(req), run: (round) => client.run(round), sendLater: (req, within) => client.sendLater(req, within), held: (id) => client.held(id) }
   }
   if (network.test && network.demo) {
     // The demo relayer's coin is free test coin, so its fee does not have to pay for gas.
@@ -41,7 +41,7 @@ export function getRelayer(): Relayer | null {
     return {
       kind: 'built-in',
       info: async () => info,
-      quote: (round, action, wantGift) => quoteSpend({ ...ctx, relayer }, round, action, wantGift),
+      quote: (round, action, wantGift, part) => quoteSpend({ ...ctx, relayer }, round, action, wantGift, part ?? 0),
       // One at a time: the key is shared, and two sends at once would collide.
       send: (req) => {
         const next = queue.then(
@@ -56,10 +56,11 @@ export function getRelayer(): Relayer | null {
         await relay(ctx, req, true)
         // Where the round keeps its shares back, the moment is picked after claims open.
         const opensIn = await requestOpensIn(ctx, req)
+        if (opensIn > MAX_HOLD_AHEAD) throw new Error(TOO_FAR_AHEAD)
         const id = crypto.randomUUID()
         const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + opensIn + Math.ceil(within) }
         heldHere.set(id, entry)
-        setTimeout(() => {
+        after(opensIn * 1000 + randomDelay(within), () => {
           const job = () => relay(ctx, req)
           const next = queue.then(job, job)
           queue = next.catch(() => undefined)
@@ -67,7 +68,7 @@ export function getRelayer(): Relayer | null {
             (hash) => Object.assign(entry, { state: 'sent', hash }),
             (e: unknown) => Object.assign(entry, { state: 'dropped', error: (e as Error).message }),
           )
-        }, opensIn * 1000 + randomDelay(within))
+        })
         return { id, by: entry.by }
       },
       held: async (id) => {

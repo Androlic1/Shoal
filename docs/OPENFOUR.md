@@ -35,11 +35,13 @@ A round is not written for one kind of token. `npm run presets` takes every pres
 
 ## A launch that opens with a round: the SealedOpening module
 
-OpenFour presets are built from modules, and the trade module decides who may buy and when. `contracts/src/SealedOpening.sol` is such a module, written to OpenFour's trade-module interface. A token created with it cannot be bought by anyone until the round its opener runs on Shoal has made its one buy, at one price for every ticket. After that buy it trades like any other OpenFour token.
+OpenFour presets are built from modules, and the trade module decides who may buy and when. `contracts/src/SealedOpening.sol` is such a module, written to OpenFour's trade-module interface. A token created with it cannot be bought by anyone until one round on Shoal, the opening round, has made its one buy, at one price for every ticket. After that buy it trades like any other OpenFour token.
 
-- Before the round buys, the Core refuses every other buyer: a wallet, a bot, the opener's own wallet, and a round on Shoal opened by anyone else.
-- The module holds no state and has no key. While Shoal makes a buy it says which round is buying (`buying()`); the module asks Shoal who opened that round and for which token.
-- If the round never buys, the token opens by itself when the sealed time runs out (at most 14 days), so a launch cannot stay shut.
+- The opening round is one round. The launch's opener names it on the token's module with `nameOpeningRound(id)`: once, only a round the opener created on Shoal for this token, and only while its tickets are still sold. It cannot be changed afterwards, and `openingRound()` gives it to anyone. Until a round is named, nothing buys.
+- Before that round buys, the Core refuses every other buyer: a wallet, a bot, the opener's own wallet, a round on Shoal opened by anyone else, and any other round of the opener's own. An opener cannot buy ahead of the announced round through a second, smaller one.
+- The module has no key and keeps one thing, the number of the opening round. While Shoal makes a buy it says which round is buying (`buying()`); the module lets the buy through if that is the named round, and `opened()` says whether that round has bought.
+- If the named round fails, no other round takes its place: the token opens when the sealed time runs out.
+- If the round never buys, or none is named, the token opens by itself when the sealed time runs out (at most 14 days), so a launch cannot stay shut.
 - While sealed, sells are refused too. Nothing has been sold yet, so a sell could only come from tokens that reached a wallet some other way, ahead of the round.
 - The module works with one Shoal contract, fixed in its code and the same for every token that uses it. A creator cannot point a launch at a look-alike contract that lets a chosen wallet in first, and anyone can tell a sealed launch by its module alone.
 - If Shoal cannot be read, the trade fails: an unreadable answer never opens a launch. The seal still ends by time, because Shoal is not asked once it has.

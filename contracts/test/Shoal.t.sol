@@ -39,18 +39,23 @@ contract ShoalTest is Test {
 
     function _create(uint32 minT, uint32 maxT) internal returns (uint256) {
         return shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            minT,
-            maxT,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                minT,
+                maxT,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
     }
 
@@ -69,7 +74,7 @@ contract ShoalTest is Test {
         p.merkleTreeRoot = root;
         p.nullifier = nullifier;
         p.message = message;
-        p.scope = shoal.spendScope(id);
+        p.scope = shoal.spendScope(id, 0);
     }
 
     function _claimMsg(address to, address rel, uint256 fee) internal view returns (uint256) {
@@ -166,7 +171,13 @@ contract ShoalTest is Test {
         vm.deal(relayer, 1 ether);
         vm.prank(relayer);
         shoal.claim{value: 0.001 ether}(
-            id, _proof(id, 1, shoal.messageFor(1, fresh, relayer, fee, 0.001 ether)), fresh, relayer, fee, 0.001 ether
+            id,
+            0,
+            _proof(id, 1, shoal.messageFor(1, fresh, relayer, fee, 0.001 ether)),
+            fresh,
+            relayer,
+            fee,
+            0.001 ether
         );
         assertEq(token.balanceOf(fresh), r.tokensPerTicket - fee);
         assertEq(token.balanceOf(relayer), fee);
@@ -174,7 +185,7 @@ contract ShoalTest is Test {
         assertEq(fresh.balance, 0.001 ether);
 
         for (uint256 n = 2; n <= 5; ++n) {
-            shoal.claim(id, _proof(id, n, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
+            shoal.claim(id, 0, _proof(id, n, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
         }
         assertEq(usd.balanceOf(address(shoal)), 0);
         assertEq(token.balanceOf(address(shoal)), 0);
@@ -198,23 +209,28 @@ contract ShoalTest is Test {
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(id);
         assertEq(shoal.roundOf(id).backPerTicket, 0);
-        shoal.claim(id, _proof(id, 1, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
+        shoal.claim(id, 0, _proof(id, 1, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
         assertEq(token.balanceOf(fresh), 10_000e18);
         assertEq(usd.balanceOf(fresh), 0);
 
         uint256 failing = shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            5,
-            100,
-            uint64(vm.getBlockTimestamp() + 1 hours),
-            uint64(vm.getBlockTimestamp() + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                5,
+                100,
+                uint64(vm.getBlockTimestamp() + 1 hours),
+                uint64(vm.getBlockTimestamp() + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         _buyQuoted(alice, failing, 1);
         vm.warp(vm.getBlockTimestamp() + 1 hours);
@@ -260,7 +276,7 @@ contract ShoalTest is Test {
         Shoal.Round memory r = shoal.roundOf(id);
         assertTrue(r.bought);
         assertEq(r.backPerTicket, 0.5 ether);
-        shoal.claim(id, _proof(id, 1, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
+        shoal.claim(id, 0, _proof(id, 1, _claimMsg(fresh, address(0), 0)), fresh, address(0), 0, 0);
         assertEq(fresh.balance, 0.5 ether);
     }
 
@@ -268,18 +284,23 @@ contract ShoalTest is Test {
 
     function test_wallet_limit_caps_what_one_wallet_buys() public {
         uint256 id = shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            2,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            3,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                2,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                3,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         assertEq(shoal.roundOf(id).maxPerWallet, 3);
         _buy(alice, id, 2);
@@ -297,18 +318,23 @@ contract ShoalTest is Test {
 
     function _createWithWallets(uint32 minT, uint32 perWallet, uint32 minWallets) internal returns (uint256) {
         return shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            minT,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            perWallet,
-            minWallets,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                minT,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                perWallet,
+                minWallets,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
     }
 
@@ -360,21 +386,29 @@ contract ShoalTest is Test {
         // No cap at all.
         vm.expectRevert(Shoal.BadTicketCount.selector);
         shoal.createRound(
-            address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 0, 5, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 0, 5, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         // A cap of 5 lets four wallets take all 20 tickets.
         vm.expectRevert(Shoal.BadTicketCount.selector);
         shoal.createRound(
-            address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 5, 5, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 5, 5, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         // More wallets than tickets.
         vm.expectRevert(Shoal.BadTicketCount.selector);
         shoal.createRound(
-            address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 1, 11, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 1, 11, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         // A cap of 4 leaves room: four wallets take 16 at most.
         uint256 id = shoal.createRound(
-            address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 4, 5, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 4, 5, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         // So filling the round takes five wallets, and then the buy is made.
         for (uint256 i; i < 5; ++i) {
@@ -391,18 +425,23 @@ contract ShoalTest is Test {
 
     function _createWithRunner(address runner) internal returns (uint256) {
         return shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            2,
-            100,
-            uint64(block.timestamp + 1 hours),
-            uint64(block.timestamp + 2 hours),
-            0,
-            0,
-            runner,
-            0,
-            new address[](0)
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                2,
+                100,
+                uint64(block.timestamp + 1 hours),
+                uint64(block.timestamp + 2 hours),
+                0,
+                0,
+                runner,
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
     }
 
@@ -445,41 +484,28 @@ contract ShoalTest is Test {
         // Without a runner the same call goes through, which is why a round can name one.
         uint256 start = vm.getBlockTimestamp();
         uint256 open = shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            2,
-            100,
-            uint64(start + 1 hours),
-            uint64(start + 2 hours),
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(
+                address(token),
+                SIZE,
+                MIN_OUT,
+                2,
+                100,
+                uint64(start + 1 hours),
+                uint64(start + 2 hours),
+                0,
+                0,
+                address(0),
+                0,
+                1,
+                0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
         _buy(alice, open, 3);
         vm.warp(start + 1 hours);
         w.wrap(shoal, open);
         assertTrue(shoal.roundOf(open).bought);
-    }
-
-    function test_the_launch_is_marked_for_the_opener_whoever_makes_the_buy() public {
-        uint256 id = _create(2, 100);
-        _buy(alice, id, 3);
-        vm.warp(vm.getBlockTimestamp() + 1 hours);
-        vm.prank(bob);
-        shoal.execute(id);
-        assertTrue(shoal.opened(address(token), address(this)));
-        assertFalse(shoal.opened(address(token), bob));
-    }
-
-    function test_a_bought_round_marks_the_launch_opened() public {
-        assertFalse(shoal.opened(address(token), address(this)));
-        uint256 id = _bought(3);
-        id;
-        assertTrue(shoal.opened(address(token), address(this)));
-        assertFalse(shoal.opened(address(token), alice));
     }
 
     function test_no_wallet_limit_when_it_is_zero() public {
@@ -505,59 +531,61 @@ contract ShoalTest is Test {
         uint64 t = uint64(block.timestamp);
         vm.expectRevert(Shoal.BadTicketSize.selector);
         shoal.createRound(
-            address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         vm.expectRevert(Shoal.BadTicketSize.selector);
         shoal.createRound(
-            address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         vm.expectRevert(Shoal.BadTicketCount.selector);
         shoal.createRound(
-            address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         vm.expectRevert(Shoal.BadTicketCount.selector);
         shoal.createRound(
-            address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         vm.expectRevert(Shoal.BadTicketCount.selector);
         shoal.createRound(
-            address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
-        );
-        vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0, 0, address(0), 0, new address[](0));
-        vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(
-            address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0, 0, address(0), 0, new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         vm.expectRevert(Shoal.BadTimes.selector);
         shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            2,
-            10,
-            t + 1 hours,
-            t + 1 hours + 9 minutes,
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0, 0, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
         );
         vm.expectRevert(Shoal.BadTimes.selector);
         shoal.createRound(
-            address(token),
-            SIZE,
-            MIN_OUT,
-            2,
-            10,
-            t + 1 hours,
-            t + 1 hours + 8 days,
-            0,
-            0,
-            address(0),
-            0,
-            new address[](0)
+            Shoal.Terms(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0, 0, address(0), 0, 1, 0),
+            new address[](0),
+            new uint256[](0)
+        );
+        vm.expectRevert(Shoal.BadTimes.selector);
+        shoal.createRound(
+            Shoal.Terms(
+                address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes, 0, 0, address(0), 0, 1, 0
+            ),
+            new address[](0),
+            new uint256[](0)
+        );
+        vm.expectRevert(Shoal.BadTimes.selector);
+        shoal.createRound(
+            Shoal.Terms(
+                address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days, 0, 0, address(0), 0, 1, 0
+            ),
+            new address[](0),
+            new uint256[](0)
         );
     }
 
@@ -728,7 +756,7 @@ contract ShoalTest is Test {
         // The mock mints, so nothing is cut on the way in; the cut shows on the way out.
         token.setTax(1_000);
         Shoal.Proof memory p = _proof(id, 1, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertEq(token.balanceOf(fresh), 9_000e18);
     }
 
@@ -761,7 +789,7 @@ contract ShoalTest is Test {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         vm.prank(relayer);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertEq(token.balanceOf(fresh), 10_000e18);
         assertTrue(shoal.nullifierUsed(id, 111));
         assertEq(shoal.roundOf(id).spent, 1);
@@ -771,7 +799,7 @@ contract ShoalTest is Test {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 100e18));
         vm.prank(relayer);
-        shoal.claim(id, p, fresh, relayer, 100e18, 0);
+        shoal.claim(id, 0, p, fresh, relayer, 100e18, 0);
         assertEq(token.balanceOf(fresh), 9_900e18);
         assertEq(token.balanceOf(relayer), 100e18);
     }
@@ -783,7 +811,7 @@ contract ShoalTest is Test {
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(id);
         Shoal.Proof memory p = _proof(id, 5, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertEq(fresh.balance, SIZE / 4);
         assertEq(token.balanceOf(fresh), 7_500e18);
     }
@@ -796,12 +824,12 @@ contract ShoalTest is Test {
         // the sender must add exactly the gift the proof names
         vm.startPrank(relayer);
         vm.expectRevert(Shoal.WrongValue.selector);
-        shoal.claim(id, p, fresh, relayer, 500e18, gift);
+        shoal.claim(id, 0, p, fresh, relayer, 500e18, gift);
         vm.expectRevert(Shoal.WrongValue.selector);
-        shoal.claim{value: gift - 1}(id, p, fresh, relayer, 500e18, gift);
+        shoal.claim{value: gift - 1}(id, 0, p, fresh, relayer, 500e18, gift);
         vm.expectRevert(Shoal.WrongValue.selector);
-        shoal.claim{value: gift + 1}(id, p, fresh, relayer, 500e18, gift);
-        shoal.claim{value: gift}(id, p, fresh, relayer, 500e18, gift);
+        shoal.claim{value: gift + 1}(id, 0, p, fresh, relayer, 500e18, gift);
+        shoal.claim{value: gift}(id, 0, p, fresh, relayer, 500e18, gift);
         vm.stopPrank();
         assertEq(fresh.balance, gift);
         assertEq(token.balanceOf(fresh), 9_500e18);
@@ -816,10 +844,10 @@ contract ShoalTest is Test {
         vm.startPrank(relayer);
         // keeps the fee but sends no gift
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, fresh, relayer, 500e18, 0);
+        shoal.claim(id, 0, p, fresh, relayer, 500e18, 0);
         // sends a smaller gift
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim{value: 1}(id, p, fresh, relayer, 500e18, 1);
+        shoal.claim{value: 1}(id, 0, p, fresh, relayer, 500e18, 1);
         vm.stopPrank();
     }
 
@@ -828,7 +856,7 @@ contract ShoalTest is Test {
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         vm.deal(address(this), 1 ether);
         vm.expectRevert(Shoal.WrongValue.selector);
-        shoal.claim{value: 1}(id, p, fresh, address(0), 0, 0);
+        shoal.claim{value: 1}(id, 0, p, fresh, address(0), 0, 0);
     }
 
     function test_payers_and_payouts_are_readable() public {
@@ -841,7 +869,7 @@ contract ShoalTest is Test {
         assertEq(shoal.paidTo(id, 111), address(0));
         assertFalse(shoal.nullifierUsed(id, 111));
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         assertEq(shoal.paidTo(id, 111), fresh);
         assertTrue(shoal.nullifierUsed(id, 111));
         // another round knows nothing of it
@@ -851,41 +879,41 @@ contract ShoalTest is Test {
     function test_claim_refuses_a_spent_ticket() public {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         vm.expectRevert(Shoal.TicketAlreadySpent.selector);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
     }
 
     function test_claim_refuses_a_changed_recipient_relayer_or_fee() public {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 100e18));
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, bob, relayer, 100e18, 0);
+        shoal.claim(id, 0, p, bob, relayer, 100e18, 0);
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, fresh, bob, 100e18, 0);
+        shoal.claim(id, 0, p, fresh, bob, 100e18, 0);
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, fresh, relayer, 101e18, 0);
+        shoal.claim(id, 0, p, fresh, relayer, 101e18, 0);
         // and a message made for any other action is not a claim message
         p.message = shoal.messageFor(2, fresh, relayer, 100e18, 0);
         vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.claim(id, p, fresh, relayer, 100e18, 0);
+        shoal.claim(id, 0, p, fresh, relayer, 100e18, 0);
     }
 
     function test_claim_refuses_a_wrong_scope_root_or_depth() public {
         uint256 id = _bought(3);
         uint256 other = _create(2, 100);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
-        p.scope = shoal.spendScope(other);
+        p.scope = shoal.spendScope(other, 0);
         vm.expectRevert(Shoal.WrongScope.selector);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         p.merkleTreeRoot += 1;
         vm.expectRevert(Shoal.WrongRoot.selector);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         p.merkleTreeDepth += 1;
         vm.expectRevert(Shoal.WrongDepth.selector);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
     }
 
     function test_claim_refuses_a_proof_the_verifier_rejects() public {
@@ -893,19 +921,19 @@ contract ShoalTest is Test {
         verifier.setAnswer(false);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         vm.expectRevert(Shoal.InvalidProof.selector);
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
     }
 
     function test_claim_refuses_a_fee_over_the_cap_or_with_no_relayer() public {
         uint256 id = _bought(3);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, relayer, 1_000e18 + 1));
         vm.expectRevert(Shoal.FeeTooHigh.selector);
-        shoal.claim(id, p, fresh, relayer, 1_000e18 + 1, 0);
+        shoal.claim(id, 0, p, fresh, relayer, 1_000e18 + 1, 0);
         p = _proof(id, 111, _claimMsg(fresh, address(0), 1));
         vm.expectRevert(Shoal.FeeTooHigh.selector);
-        shoal.claim(id, p, fresh, address(0), 1, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 1, 0);
         p = _proof(id, 111, _claimMsg(fresh, relayer, 1_000e18));
-        shoal.claim(id, p, fresh, relayer, 1_000e18, 0); // exactly the cap passes
+        shoal.claim(id, 0, p, fresh, relayer, 1_000e18, 0); // exactly the cap passes
     }
 
     function test_claim_refuses_the_zero_address_and_the_wrong_state() public {
@@ -913,12 +941,12 @@ contract ShoalTest is Test {
         _buy(alice, id, 2);
         Shoal.Proof memory p = _proof(id, 111, _claimMsg(fresh, address(0), 0));
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(id);
         p = _proof(id, 111, _claimMsg(address(0), address(0), 0));
         vm.expectRevert(Shoal.NoRecipient.selector);
-        shoal.claim(id, p, address(0), address(0), 0, 0);
+        shoal.claim(id, 0, p, address(0), address(0), 0, 0);
     }
 
     function test_a_recipient_that_refuses_native_only_blocks_itself() public {
@@ -930,11 +958,11 @@ contract ShoalTest is Test {
         address refuser = address(new Refuser());
         Shoal.Proof memory p = _proof(id, 5, _claimMsg(refuser, address(0), 0));
         vm.expectRevert(Shoal.TransferFailed.selector);
-        shoal.claim(id, p, refuser, address(0), 0, 0);
+        shoal.claim(id, 0, p, refuser, address(0), 0, 0);
         // the ticket is not spent, and can be claimed to an address that accepts
         assertFalse(shoal.nullifierUsed(id, 5));
         p = _proof(id, 5, _claimMsg(fresh, address(0), 0));
-        shoal.claim(id, p, fresh, address(0), 0, 0);
+        shoal.claim(id, 0, p, fresh, address(0), 0, 0);
     }
 
     // ------------------------------------------------------------------ refund
@@ -1089,12 +1117,12 @@ contract ShoalTest is Test {
     // ---------------------------------------------------------------- scopes
 
     function test_spend_scopes_differ_by_round_contract_and_chain() public {
-        uint256 a = shoal.spendScope(1);
-        assertTrue(a != shoal.spendScope(2));
+        uint256 a = shoal.spendScope(1, 0);
+        assertTrue(a != shoal.spendScope(2, 0));
         Shoal other = new Shoal(shoal.registry(), shoal.verifier());
-        assertTrue(a != other.spendScope(1));
+        assertTrue(a != other.spendScope(1, 0));
         vm.chainId(56);
-        assertTrue(a != shoal.spendScope(1));
+        assertTrue(a != shoal.spendScope(1, 0));
     }
 
     // ------------------------------------------------------------------- fuzz
@@ -1119,7 +1147,7 @@ contract ShoalTest is Test {
         for (uint256 i; i < n; ++i) {
             address to = address(uint160(0x10000 + i));
             Shoal.Proof memory p = _proof(id, 7000 + i, _claimMsg(to, address(0), 0));
-            shoal.claim(id, p, to, address(0), 0, 0);
+            shoal.claim(id, 0, p, to, address(0), 0, 0);
             assertEq(token.balanceOf(to), r.tokensPerTicket);
             assertEq(to.balance, r.backPerTicket);
         }

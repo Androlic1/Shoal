@@ -87,7 +87,46 @@ export const shoalAbi = [
   },
   {
     "type": "function",
+    "name": "MAX_INVITATIONS_PER_CALL",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MAX_INVITES_PER_CALL",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "MAX_PARTS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "MAX_RELEASE_TIME",
     "inputs": [],
     "outputs": [
       {
@@ -194,6 +233,61 @@ export const shoalAbi = [
   },
   {
     "type": "function",
+    "name": "buyTicketsInvited",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "commitments",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      },
+      {
+        "name": "invitation",
+        "type": "tuple",
+        "internalType": "struct Shoal.Proof",
+        "components": [
+          {
+            "name": "merkleTreeDepth",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "merkleTreeRoot",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "nullifier",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "message",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "scope",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "points",
+            "type": "uint256[8]",
+            "internalType": "uint256[8]"
+          }
+        ]
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "payable"
+  },
+  {
+    "type": "function",
     "name": "buying",
     "inputs": [],
     "outputs": [
@@ -213,6 +307,11 @@ export const shoalAbi = [
         "name": "id",
         "type": "uint256",
         "internalType": "uint256"
+      },
+      {
+        "name": "part",
+        "type": "uint8",
+        "internalType": "uint8"
       },
       {
         "name": "proof",
@@ -299,64 +398,86 @@ export const shoalAbi = [
     "name": "createRound",
     "inputs": [
       {
-        "name": "token",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "ticketSize",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "minTokensPerTicket",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "minTickets",
-        "type": "uint32",
-        "internalType": "uint32"
-      },
-      {
-        "name": "maxTickets",
-        "type": "uint32",
-        "internalType": "uint32"
-      },
-      {
-        "name": "commitEnd",
-        "type": "uint64",
-        "internalType": "uint64"
-      },
-      {
-        "name": "executeEnd",
-        "type": "uint64",
-        "internalType": "uint64"
-      },
-      {
-        "name": "maxPerWallet",
-        "type": "uint32",
-        "internalType": "uint32"
-      },
-      {
-        "name": "minWallets",
-        "type": "uint32",
-        "internalType": "uint32"
-      },
-      {
-        "name": "runner",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "claimDelay",
-        "type": "uint32",
-        "internalType": "uint32"
+        "name": "t",
+        "type": "tuple",
+        "internalType": "struct Shoal.Terms",
+        "components": [
+          {
+            "name": "token",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "ticketSize",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minTokensPerTicket",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minTickets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "maxTickets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "commitEnd",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "executeEnd",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "maxPerWallet",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "minWallets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "runner",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "claimDelay",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "parts",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "partInterval",
+            "type": "uint32",
+            "internalType": "uint32"
+          }
+        ]
       },
       {
         "name": "invited",
         "type": "address[]",
         "internalType": "address[]"
+      },
+      {
+        "name": "invitations",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
       }
     ],
     "outputs": [
@@ -383,6 +504,131 @@ export const shoalAbi = [
   },
   {
     "type": "function",
+    "name": "invitationMessage",
+    "inputs": [
+      {
+        "name": "wallet",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "commitments",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "invitationScope",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "invitationTreeOf",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "root",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "depth",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "size",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "invitationUsedBy",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "nullifier",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "invitationsOf",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "start",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "count",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "invite",
     "inputs": [
       {
@@ -394,6 +640,24 @@ export const shoalAbi = [
         "name": "wallets",
         "type": "address[]",
         "internalType": "address[]"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "invitePrivately",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "commitments",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
       }
     ],
     "outputs": [],
@@ -563,30 +827,6 @@ export const shoalAbi = [
   },
   {
     "type": "function",
-    "name": "opened",
-    "inputs": [
-      {
-        "name": "",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bool",
-        "internalType": "bool"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "openerOf",
     "inputs": [
       {
@@ -629,6 +869,83 @@ export const shoalAbi = [
         "name": "",
         "type": "address",
         "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "partOpensAt",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "part",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "partShare",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "part",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "tokens",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "back",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "partSpent",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "part",
+        "type": "uint8",
+        "internalType": "uint8"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
       }
     ],
     "stateMutability": "view"
@@ -798,7 +1115,22 @@ export const shoalAbi = [
             "internalType": "uint32"
           },
           {
+            "name": "invitations",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
             "name": "claimDelay",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "parts",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "partInterval",
             "type": "uint32",
             "internalType": "uint32"
           },
@@ -840,6 +1172,11 @@ export const shoalAbi = [
         "name": "id",
         "type": "uint256",
         "internalType": "uint256"
+      },
+      {
+        "name": "part",
+        "type": "uint8",
+        "internalType": "uint8"
       }
     ],
     "outputs": [
@@ -995,6 +1332,12 @@ export const shoalAbi = [
         "internalType": "uint256"
       },
       {
+        "name": "part",
+        "type": "uint8",
+        "indexed": false,
+        "internalType": "uint8"
+      },
+      {
         "name": "nullifier",
         "type": "uint256",
         "indexed": false,
@@ -1041,6 +1384,31 @@ export const shoalAbi = [
   },
   {
     "type": "event",
+    "name": "InvitationUsed",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "nullifier",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "wallet",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "Invited",
     "inputs": [
       {
@@ -1054,6 +1422,25 @@ export const shoalAbi = [
         "type": "address[]",
         "indexed": false,
         "internalType": "address[]"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "InvitedPrivately",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "commitments",
+        "type": "uint256[]",
+        "indexed": false,
+        "internalType": "uint256[]"
       }
     ],
     "anonymous": false
@@ -1112,70 +1499,83 @@ export const shoalAbi = [
         "internalType": "address"
       },
       {
-        "name": "ticketSize",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "minTokensPerTicket",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "minTickets",
-        "type": "uint32",
-        "indexed": false,
-        "internalType": "uint32"
-      },
-      {
-        "name": "maxTickets",
-        "type": "uint32",
-        "indexed": false,
-        "internalType": "uint32"
-      },
-      {
-        "name": "commitEnd",
-        "type": "uint64",
-        "indexed": false,
-        "internalType": "uint64"
-      },
-      {
-        "name": "executeEnd",
-        "type": "uint64",
-        "indexed": false,
-        "internalType": "uint64"
-      },
-      {
         "name": "quote",
         "type": "address",
         "indexed": false,
         "internalType": "address"
       },
       {
-        "name": "maxPerWallet",
-        "type": "uint32",
+        "name": "terms",
+        "type": "tuple",
         "indexed": false,
-        "internalType": "uint32"
-      },
-      {
-        "name": "minWallets",
-        "type": "uint32",
-        "indexed": false,
-        "internalType": "uint32"
-      },
-      {
-        "name": "runner",
-        "type": "address",
-        "indexed": false,
-        "internalType": "address"
-      },
-      {
-        "name": "claimDelay",
-        "type": "uint32",
-        "indexed": false,
-        "internalType": "uint32"
+        "internalType": "struct Shoal.Terms",
+        "components": [
+          {
+            "name": "token",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "ticketSize",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minTokensPerTicket",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minTickets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "maxTickets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "commitEnd",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "executeEnd",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "maxPerWallet",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "minWallets",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "runner",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "claimDelay",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "parts",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "partInterval",
+            "type": "uint32",
+            "internalType": "uint32"
+          }
+        ]
       }
     ],
     "anonymous": false
@@ -1218,6 +1618,11 @@ export const shoalAbi = [
   },
   {
     "type": "error",
+    "name": "BadSchedule",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "BadTicketCount",
     "inputs": []
   },
@@ -1254,6 +1659,11 @@ export const shoalAbi = [
   },
   {
     "type": "error",
+    "name": "InvitationAlreadyUsed",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "LeafAlreadyExists",
     "inputs": []
   },
@@ -1270,6 +1680,11 @@ export const shoalAbi = [
   {
     "type": "error",
     "name": "NoRecipient",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NoSuchPart",
     "inputs": []
   },
   {

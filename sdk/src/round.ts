@@ -22,12 +22,21 @@ export type Round = {
   minTickets: number
   maxTickets: number
   tickets: number
+  /// Claims made, or tickets paid back in a failed round. A round that
+  /// releases shares in parts counts every part of every ticket.
   spent: number
   bought: boolean
-  /// How many wallets are invited; zero for a round open to all.
+  /// How many wallets are invited by address.
   invited: number
-  /// Seconds after the buy before a share can be claimed; zero for at once.
+  /// How many private invitations the round has given out. A round with
+  /// neither is open to all.
+  invitations: number
+  /// Seconds after the buy before the first part of a share can be claimed; zero for at once.
   claimDelay: number
+  /// How many equal parts a share is released in; one for all at once.
+  parts: number
+  /// Seconds from one part to the next; zero with a single part.
+  partInterval: number
   /// When the buy was made, in seconds; zero until then.
   boughtAt: bigint
   /// From when shares can be claimed: the buy's time plus the delay; zero until the buy is made.
@@ -68,7 +77,10 @@ export async function readRound(client: PublicClient, shoal: Address, id: bigint
     spent: r.spent,
     bought: r.bought,
     invited: r.invited,
+    invitations: r.invitations,
     claimDelay: r.claimDelay,
+    parts: r.parts,
+    partInterval: r.partInterval,
     boughtAt: r.boughtAt,
     claimsOpenAt: r.bought ? r.boughtAt + BigInt(r.claimDelay) : 0n,
     ticketSize: r.ticketSize,
@@ -174,11 +186,12 @@ export function parseWallets(text: string): { wallets: Address[]; bad: { line: n
 
 const payoutEvents = shoalAbi.filter((x) => x.type === 'event' && x.name === 'Claimed')
 /// `gift` is the coin the relayer added for the receiving address, zero if none.
-export type Payout = { nullifier: bigint; to: Address; relayer: Address; block: bigint; tx: Hash; gift: bigint }
+/// `part` is which part of the share was claimed, counted from 0.
+export type Payout = { nullifier: bigint; to: Address; relayer: Address; block: bigint; tx: Hash; gift: bigint; part: number }
 const payoutCache = new Map<string, Payout[]>()
 
-/// Every ticket of a round that has been claimed, by its mark, with where the
-/// share went: read from the round's public events, so the request is the
+/// Every claim of a round, by its mark, with where the share went. A round
+/// that releases shares in parts has one mark for every part of a ticket: read from the round's public events, so the request is the
 /// same whoever makes it and says nothing about which tickets are the
 /// reader's. `spent` is the round's own count of claimed tickets; the search
 /// goes back from the newest block and stops when it has found that many.
@@ -222,7 +235,11 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
       }
       const pages = await Promise.all(ranges.map(([fromBlock, toBlock]) => client.getContractEvents({ address: shoal, abi: payoutEvents, fromBlock, toBlock })))
       for (const log of pages.flat()) {
-        const l = log as unknown as { blockNumber: bigint; transactionHash: Hash; args: { id?: bigint; nullifier?: bigint; to?: Address; relayer?: Address; gift?: bigint } }
+        const l = log as unknown as {
+          blockNumber: bigint
+          transactionHash: Hash
+          args: { id?: bigint; part?: number; nullifier?: bigint; to?: Address; relayer?: Address; gift?: bigint }
+        }
         const a = l.args
         if (a.id === round.id && a.nullifier !== undefined && a.to)
           found.set(a.nullifier, {
@@ -232,6 +249,7 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
             block: l.blockNumber,
             tx: l.transactionHash,
             gift: a.gift ?? 0n,
+            part: a.part ?? 0,
           })
       }
       if (to < 0n) break
@@ -245,7 +263,44 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
   return all
 }
 
-/// The largest fee a relayer may take from one claim of this round.
-export function maxFee(round: Round): bigint {
-  return (round.tokensPerTicket * 1_000n) / 10_000n
+/// What one ticket gets with a part: tokens, and what the buy left unspent.
+/// The parts are equal and the last takes what the division leaves over, as
+/// in the contract's partShare.
+export function partShare(round: Pick<Round, 'tokensPerTicket' | 'backPerTicket' | 'parts'>, part: number): { tokens: bigint; back: bigint } {
+  const n = BigInt(Math.max(round.parts, 1))
+  const of = (whole: bigint) => (part + 1 === Number(n) ? whole - (whole / n) * (n - 1n) : whole / n)
+  if (part < 0 || part >= Number(n)) return { tokens: 0n, back: 0n }
+  return { tokens: of(round.tokensPerTicket), back: of(round.backPerTicket) }
+}
+
+/// From when a part can be claimed, in seconds; zero until the buy is made.
+export function partOpensAt(round: Pick<Round, 'bought' | 'boughtAt' | 'claimDelay' | 'partInterval'>, part: number): bigint {
+  return round.bought ? round.boughtAt + BigInt(round.claimDelay) + BigInt(part) * BigInt(round.partInterval) : 0n
+}
+
+/// How many claims empty a bought round: every part of every ticket.
+export function claimsInAll(round: Pick<Round, 'tickets' | 'parts'>): number {
+  return round.tickets * Math.max(round.parts, 1)
+}
+
+/// The largest fee a relayer may take from the claim of one part of this round.
+export function maxFee(round: Round, part = 0): bigint {
+  return (partShare(round, part).tokens * 1_000n) / 10_000n
+}
+
+/// A round's private invitations in the order they were given, read from the
+/// contract. They are commitments: none of them names a wallet.
+export async function readInvitations(client: PublicClient, shoal: Address, id: bigint, page = 500): Promise<bigint[]> {
+  const all: bigint[] = []
+  for (;;) {
+    const part = await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'invitationsOf', args: [id, BigInt(all.length), BigInt(page)] })
+    all.push(...part)
+    if (part.length < page) return all
+  }
+}
+
+/// The wallet that used the invitation with this mark in a round; null if none has.
+export async function invitationUsedBy(client: PublicClient, shoal: Address, id: bigint, nullifier: bigint): Promise<Address | null> {
+  const who = await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'invitationUsedBy', args: [id, nullifier] })
+  return who === zeroAddress ? null : who
 }

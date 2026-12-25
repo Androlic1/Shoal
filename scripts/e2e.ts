@@ -498,8 +498,237 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   check('A claim two hours after the opening is not marked by its time', seen.receivers.length === 3 && soon(to3) === undefined)
 }
 
+// A round by private invitation that pays its shares in three parts, ten minutes apart.
+let partsRound = 0n
+{
+  const refusedBy = (p: Promise<unknown>) =>
+    p.then(
+      () => null,
+      (e: Error) => e,
+    )
+  const first = (e: Error | null) => e?.message.split('\n')[0] ?? 'it went through'
+  const zero = '0x0000000000000000000000000000000000000000' as Address
+  const fresh = () => privateKeyToAccount(generatePrivateKey()).address
+  const GAP = 600
+  const t0 = (await publicClient.getBlock()).timestamp
+  const terms = { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 50, commitEnd: t0 + 300n, executeEnd: t0 + 300n + 3600n }
+  const opener = { publicClient, wallet: creator, shoal }
+  const [a, b, c] = buyers.map((w) => w.account.address) as [Address, Address, Address]
+  const ctxOf = (i: number) => ({ publicClient, wallet: buyers[i]!, shoal })
+
+  const nine = await refusedBy(sdk.createRound(opener, { ...terms, parts: 9, partInterval: GAP }))
+  check('More than eight parts are refused', nine !== null && /BadSchedule/.test(nine.message), first(nine))
+  const noGap = await refusedBy(sdk.createRound(opener, { ...terms, parts: 2, partInterval: 0 }))
+  check('Several parts with no time between them are refused', noGap !== null && /BadSchedule/.test(noGap.message), first(noGap))
+  const tooLong = await refusedBy(sdk.createRound(opener, { ...terms, parts: 8, partInterval: 60 * 86_400 }))
+  check('A release longer than a year is refused', tooLong !== null && /BadSchedule/.test(tooLong.message), first(tooLong))
+
+  // The second and third buyers send the opener a code; the first is named by address.
+  const codes = [1, 2].map((i) => sdk.invitationCode(sdk.invitationIdentity(vaults[i]!).commitment))
+  check(
+    'An invitation code is not an address and reads back to its commitment',
+    codes.every((code, k) => !/0x/.test(code) && sdk.parseInvitationCode(code) === sdk.invitationIdentity(vaults[k + 1]!).commitment),
+  )
+  const short = await refusedBy(sdk.createRound(opener, { ...terms, maxPerWallet: 3, minWallets: 3, invitations: [sdk.parseInvitationCode(codes[0]!)] }))
+  check('Fewer invitations than the fewest wallets the round needs are refused', short !== null && /TooFewInvited/.test(short.message), first(short))
+  const r5 = await sdk.createRound(opener, {
+    ...terms,
+    maxPerWallet: 3,
+    minWallets: 2,
+    parts: 3,
+    partInterval: GAP,
+    invited: [a],
+    invitations: [sdk.parseInvitationCode(codes[0]!)],
+  })
+  partsRound = r5.id
+  let r = await sdk.readRound(publicClient, shoal, r5.id)
+  check('A round opens with parts, a wallet by address and a private invitation', r.parts === 3 && r.partInterval === GAP && r.invited === 1 && r.invitations === 1)
+  await sdk.invitePrivately(opener, r5.id, [sdk.parseInvitationCode(codes[1]!)])
+  const meddle = await refusedBy(sdk.invitePrivately(ctxOf(2), r5.id, [12345n]))
+  check('Only the opener gives out private invitations', meddle !== null && /NotTheOpener/.test(meddle.message), first(meddle))
+  const listed = await sdk.readInvitations(publicClient, shoal, r5.id)
+  r = await sdk.readRound(publicClient, shoal, r5.id)
+  check(
+    'The opener gives out one more while tickets are sold, and the round lists both codes and no wallet for them',
+    r.invitations === 2 && listed.length === 2 && listed[0] === sdk.invitationIdentity(vaults[1]!).commitment && listed[1] === sdk.invitationIdentity(vaults[2]!).commitment,
+  )
+  check('A wallet invited privately is not on the list of addresses', !(await sdk.isInvited(publicClient, shoal, r5.id, b)) && (await sdk.isInvited(publicClient, shoal, r5.id, a)))
+
+  const next = async (i: number, n: number) => sdk.nextCommitments(vaults[i]!, r5.id, await sdk.readTickets(publicClient, shoal, r5.id), n)
+  const invitationOf = (i: number, wallet: Address, commitments: bigint[], list = listed) =>
+    sdk.proveInvitation(sdk.invitationIdentity(vaults[i]!), list, { chainId, shoal, round: r5.id, wallet, commitments }, ARTIFACTS)
+  await sdk.buyTickets(ctxOf(0), r5.id, await next(0, 2), SIZE)
+  const plain = await refusedBy(sdk.buyTickets(ctxOf(1), r5.id, await next(1, 1), SIZE))
+  check('Without its proof the privately invited wallet is refused', plain !== null && /NotInvited/.test(plain.message), first(plain))
+  const mineB = await next(1, 1)
+  const proofB = await invitationOf(1, b, mineB)
+  const lifted = await refusedBy(sdk.buyTicketsInvited(ctxOf(2), r5.id, mineB, proofB, SIZE))
+  check('A proof seen before it is mined is of no use to another wallet', lifted !== null && /WrongMessage/.test(lifted.message), first(lifted))
+  const swapped = await refusedBy(sdk.buyTicketsInvited(ctxOf(1), r5.id, await next(1, 2), proofB, SIZE))
+  check('Nor for other tickets than the ones it names', swapped !== null && /WrongMessage/.test(swapped.message), first(swapped))
+  const outsider = await wallet()
+  const noKey = await refusedBy(
+    sdk.proveInvitation(
+      sdk.invitationIdentity(sdk.randomVault(chainId, shoal)),
+      listed,
+      { chainId, shoal, round: r5.id, wallet: outsider.account.address, commitments: mineB },
+      ARTIFACTS,
+    ),
+  )
+  check('Someone who holds no listed invitation cannot make the proof', noKey !== null && /not among/.test(noKey.message), first(noKey))
+  await sdk.buyTicketsInvited(ctxOf(1), r5.id, mineB, proofB, SIZE)
+  const mark = sdk.invitationNullifier(sdk.invitationIdentity(vaults[1]!), chainId, shoal, r5.id)
+  check(
+    'The invitation is used: the round shows a wallet and a mark, and the mark is not on the list',
+    (await sdk.invitationUsedBy(publicClient, shoal, r5.id, mark))?.toLowerCase() === b.toLowerCase() && !listed.includes(mark),
+  )
+  // Handed on: the same invitation key, used from the third buyer's wallet.
+  const handed = await next(2, 1)
+  const second = await refusedBy(sdk.buyTicketsInvited(ctxOf(2), r5.id, handed, await invitationOf(1, c, handed), SIZE))
+  check('An invitation serves one wallet in a round', second !== null && /InvitationAlreadyUsed/.test(second.message), first(second))
+  const more = await next(1, 2)
+  await sdk.buyTicketsInvited(ctxOf(1), r5.id, more, await invitationOf(1, b, more), SIZE)
+  const over = await next(1, 1)
+  const fourth = await refusedBy(sdk.buyTicketsInvited(ctxOf(1), r5.id, over, await invitationOf(1, b, over), SIZE))
+  check('The same wallet uses its invitation again, up to the limit for one wallet and no further', fourth !== null && /WalletLimit/.test(fourth.message), first(fourth))
+  const mineC = await next(2, 1)
+  await sdk.buyTicketsInvited(ctxOf(2), r5.id, mineC, await invitationOf(2, c, mineC), SIZE)
+  r = await sdk.readRound(publicClient, shoal, r5.id)
+  check('Three wallets hold six tickets: one by address, two by invitation', r.tickets === 6 && r.wallets === 3)
+
+  await test.increaseTime({ seconds: 301 })
+  await test.mine({ blocks: 1 })
+  await sdk.execute({ publicClient, wallet: anyone, shoal }, r5.id)
+  r = await sdk.readRound(publicClient, shoal, r5.id)
+  const shares = [0, 1, 2].map((part) => sdk.partShare(r, part))
+  check(
+    'The share comes in three equal parts, the last with the remainder, and they are the whole share',
+    shares[0]!.tokens === r.tokensPerTicket / 3n &&
+      shares[0]!.tokens === shares[1]!.tokens &&
+      shares.reduce((x, y) => x + y.tokens, 0n) === r.tokensPerTicket &&
+      shares.reduce((x, y) => x + y.back, 0n) === r.backPerTicket,
+  )
+  const onChain = await Promise.all([0, 1, 2].map((part) => publicClient.readContract({ address: shoal, abi: sdk.shoalAbi, functionName: 'partShare', args: [r5.id, part] })))
+  check(
+    'The contract says the same',
+    onChain.every(([tokens, back], part) => tokens === shares[part]!.tokens && back === shares[part]!.back),
+  )
+  check(
+    'Each part opens ten minutes after the one before',
+    [0, 1, 2].every((part) => sdk.partOpensAt(r, part) === r.boughtAt + BigInt(part * GAP)),
+  )
+
+  const all = await sdk.readTickets(publicClient, shoal, r5.id)
+  const ticket = sdk.findTickets(vaults[1]!, r5.id, all)[0]!
+  const marks = [0, 1, 2].map((part) => sdk.spendNullifier(ticket.identity, chainId, shoal, r5.id, part))
+  check('The three parts of one ticket carry three different marks', new Set(marks).size === 3)
+  const pass = await sdk.provePass(ticket.identity, all, { chainId, shoal, round: r5.id, label: 'parts', holder: b }, ARTIFACTS)
+  check(
+    'A backer pass works as in any round, whatever has been claimed',
+    (await publicClient.readContract({ address: shoal, abi: sdk.shoalAbi, functionName: 'isBacker', args: [r5.id, sdk.proofFromJson(pass.proof)] })) === true,
+  )
+
+  // Part one, through the relayer with a gift, to a new address.
+  const tos = [fresh(), fresh(), fresh()]
+  const q0 = await sdk.quoteSpend({ ...relayCtx, relayer: me }, r, 'claim', true, 0)
+  check('The relayer prices a part against the part, not the whole share', q0.fee <= sdk.maxFee(r, 0) && sdk.maxFee(r, 0) === shares[0]!.tokens / 10n && q0.opensAt === undefined)
+  const p0 = await sdk.proveSpend(ticket.identity, all, { chainId, shoal, round: r5.id, action: sdk.ACTION_CLAIM, part: 0, to: tos[0]!, relayer: me, ...q0 }, ARTIFACTS)
+  check('The proof carries the mark foretold for that part', p0.nullifier === marks[0])
+  await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, r5.id, 'claim', tos[0]!, me, q0, p0, 0))
+  check(
+    'Part one lands on its address, less the fee, with coin for fees',
+    (await balanceOf(tos[0]!)) === shares[0]!.tokens - q0.fee && (await publicClient.getBalance({ address: tos[0]! })) >= q0.gift,
+  )
+  const wrongPart = await refusedBy(sdk.relay(relayCtx, { ...sdk.relayRequest(chainId, shoal, r5.id, 'claim', tos[0]!, me, q0, p0, 0), part: 1 }, true))
+  check(
+    'The relayer refuses a proof offered for another part',
+    wrongPart instanceof sdk.RelayRefused && /another part/.test(wrongPart.message),
+    wrongPart?.message ?? 'it was taken',
+  )
+  const noPart = await refusedBy(sdk.relay(relayCtx, { ...sdk.relayRequest(chainId, shoal, r5.id, 'claim', tos[0]!, me, q0, p0, 0), part: 3 }, true))
+  check('And a part the round does not have', noPart instanceof sdk.RelayRefused && /no such part/.test(noPart.message), noPart?.message ?? 'it was taken')
+
+  // Part two before its time.
+  const q1 = await sdk.quoteSpend({ ...relayCtx, relayer: me }, r, 'claim', false, 1)
+  check('The quote for a later part names the time it opens', q1.opensAt === Number(sdk.partOpensAt(r, 1)))
+  const p1 = await sdk.proveSpend(ticket.identity, all, { chainId, shoal, round: r5.id, action: sdk.ACTION_CLAIM, part: 1, to: tos[1]!, relayer: me, ...q1 }, ARTIFACTS)
+  const req1 = sdk.relayRequest(chainId, shoal, r5.id, 'claim', tos[1]!, me, q1, p1, 1)
+  const early = await refusedBy(sdk.relay(relayCtx, req1))
+  check('The relayer does not send part two before its time', early instanceof sdk.ClaimsNotOpen && early.opensIn > 0 && early.opensIn <= GAP, early?.message ?? 'it was sent')
+  check('It takes the claim to hold until then', (await sdk.relay(relayCtx, req1, true)) === '0x' && (await sdk.requestOpensIn(relayCtx, req1)) > 0)
+  const direct1 = await sdk.proveSpend(ticket.identity, all, { chainId, shoal, round: r5.id, action: sdk.ACTION_CLAIM, part: 1, to: tos[1]! }, ARTIFACTS)
+  const earlyDirect = await refusedBy(sdk.claim({ publicClient, wallet: anyone, shoal }, { id: r5.id, part: 1, proof: direct1, to: tos[1]!, relayer: zero, fee: 0n }))
+  check('The contract refuses it too, from any wallet', earlyDirect !== null && /ClaimsNotOpen/.test(earlyDirect.message), first(earlyDirect))
+  const asPartOne = await refusedBy(sdk.claim({ publicClient, wallet: anyone, shoal }, { id: r5.id, part: 0, proof: direct1, to: tos[1]!, relayer: zero, fee: 0n }))
+  check('A proof made for part two cannot take part one a second time', asPartOne !== null && /WrongScope/.test(asPartOne.message), first(asPartOne))
+  const notYet = await refusedBy(sdk.disclose(publicClient, chainId, shoal, vaults[1]!, r5.id, ticket.n))
+  check('A ticket with parts still to claim cannot be disclosed: its secret would give them away', notYet !== null && /all its parts/.test(notYet.message), first(notYet))
+
+  await test.setNextBlockTimestamp({ timestamp: sdk.partOpensAt(r, 1) })
+  await test.mine({ blocks: 1 })
+  await sdk.relay(relayCtx, req1)
+  const again = await refusedBy(sdk.relay(relayCtx, req1))
+  check(
+    'Part two is paid at its time, once',
+    (await balanceOf(tos[1]!)) === shares[1]!.tokens - q1.fee && again instanceof sdk.RelayRefused && /TicketAlreadySpent/.test(again.message),
+  )
+  const direct2 = await sdk.proveSpend(ticket.identity, all, { chainId, shoal, round: r5.id, action: sdk.ACTION_CLAIM, part: 2, to: tos[2]! }, ARTIFACTS)
+  const early2 = await refusedBy(sdk.claim({ publicClient, wallet: anyone, shoal }, { id: r5.id, part: 2, proof: direct2, to: tos[2]!, relayer: zero, fee: 0n }))
+  check('Part three still waits', early2 !== null && /ClaimsNotOpen/.test(early2.message), first(early2))
+  await test.setNextBlockTimestamp({ timestamp: sdk.partOpensAt(r, 2) })
+  await test.mine({ blocks: 1 })
+  await sdk.claim({ publicClient, wallet: anyone, shoal }, { id: r5.id, part: 2, proof: direct2, to: tos[2]!, relayer: zero, fee: 0n })
+  const got = await Promise.all(tos.map((to) => balanceOf(to)))
+  check(
+    'Three addresses hold the three parts of one ticket: together its whole share, less the fees',
+    got[2] === shares[2]!.tokens && got.reduce((x, y) => x + y, 0n) === r.tokensPerTicket - q0.fee - q1.fee,
+    got.map((g) => formatUnits(g, token.decimals)).join(' + '),
+  )
+  const paid = await sdk.readPayouts(publicClient, shoal, await sdk.readRound(publicClient, shoal, r5.id))
+  check("The round's events give each mark its address, and nothing else joins the three", marks.every((m, part) => paid.get(m) === tos[part]) && paid.size === 3)
+
+  const d = await sdk.disclose(publicClient, chainId, shoal, vaults[1]!, r5.id, ticket.n, 'all parts')
+  const shown = await sdk.checkDisclosure(publicClient, chainId, shoal, sdk.parseDisclosure(JSON.stringify(d)))
+  check(
+    'Once every part is claimed, a disclosure shows who paid and where each part went',
+    shown.payer === b && shown.parts.length === 3 && shown.parts.every((to, part) => to === tos[part]) && shown.paidTo === tos[0],
+  )
+
+  // The first buyer holds two tickets and sends three claims to one address: two of part one, one of part two.
+  const theirs = sdk.findTickets(vaults[0]!, r5.id, all)
+  const one = fresh()
+  for (const [t, part] of [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+  ] as const) {
+    const proof = await sdk.proveSpend(theirs[t]!.identity, all, { chainId, shoal, round: r5.id, action: sdk.ACTION_CLAIM, part, to: one }, ARTIFACTS)
+    await sdk.claim({ publicClient, wallet: anyone, shoal }, { id: r5.id, part, proof, to: one, relayer: zero, fee: 0n })
+  }
+  r = await sdk.readRound(publicClient, shoal, r5.id)
+  const perPart = await Promise.all([0, 1, 2].map((part) => publicClient.readContract({ address: shoal, abi: sdk.shoalAbi, functionName: 'partSpent', args: [r5.id, part] })))
+  check('The round counts six claims, part by part', r.spent === 6 && perPart.join(',') === '3,2,1' && sdk.claimsInAll(r) === 18)
+  const seen = await sdk.observe(publicClient, shoal, r5.id)
+  const at = (addr: Address) => seen.receivers.find((x) => x.address.toLowerCase() === addr.toLowerCase())
+  check(
+    'The observer treats the parts as separate receivers and says nothing on chain joins them',
+    seen.parts !== null &&
+      /nothing on the chain says which claims are parts of one ticket/.test(seen.parts) &&
+      tos.every((to) => at(to)?.tickets === 1 && at(to)?.claims === 1 && at(to)?.linkedTo === null),
+  )
+  check(
+    'An address that took three claims is counted with the two tickets that explain them',
+    at(one)?.claims === 3 && at(one)?.tickets === 2 && at(one)?.clues.some((cl) => cl.kind === 'several-tickets') === true,
+  )
+  const lateMark = at(tos[1]!)?.clues.find((cl) => cl.kind === 'soon-after-the-buy')
+  check(
+    'A part claimed as it opened is marked by its time, measured from its own opening',
+    lateMark?.kind === 'soon-after-the-buy' && lateMark.held === true && lateMark.seconds < 120,
+  )
+}
+
 // The audit anyone can run.
-for (const rid of [1n, 2n, 4n]) {
+for (const rid of [1n, 2n, 4n, partsRound]) {
   const { checks } = await sdk.auditRound(publicClient, shoal, rid)
   for (const c of checks) check(`Audit of round ${rid}: ${c.name}`, c.ok, c.detail)
 }

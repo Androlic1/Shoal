@@ -1,6 +1,7 @@
 // Drives the site in a real browser against the local copy of BNB Chain that
 // scripts/local.ts sets up (rounds 1 bought, 2 failed, 3 ready, 4 open, 5 open and paid in test dollars,
-// 6 open for invited wallets only, 7 bought with claims that open an hour after the buy).
+// 6 open for invited wallets only, 7 bought with claims that open an hour after the buy, 8 bought and paid in
+// three parts an hour apart, 9 open by private invitation).
 //   URL=http://127.0.0.1:5173 node web/test/ui.mjs
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -58,16 +59,21 @@ try {
   // ---- home
   await go('/')
   await page.getByTestId('rounds').waitFor()
-  check('The home page lists the seven rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 7)
+  check('The home page lists the nine rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 9)
   check(
     'The home page presents the sealed launch',
     (await page.getByTestId('launch-card').innerText()).includes('cannot be bought by anyone until its opening round has made the first buy'),
   )
   check('The card of a round for invited wallets says so', (await page.getByTestId('invited-mark-6').innerText()).includes('invited wallets only'))
   check('The card of a round that keeps its shares back says for how long', (await page.getByTestId('delay-mark-7').innerText()).includes('1 hour after the buy'))
+  check('The card of a round that pays in parts says in how many', (await page.getByTestId('parts-mark-8').innerText()).includes('paid in 3 parts'))
+  check('The card of a round by private invitation says so', (await page.getByTestId('invitation-mark-9').innerText()).includes('by private invitation'))
   check(
     'A round on neither term carries neither mark',
-    (await page.getByTestId('round-card-4').locator('[data-testid^="invited-mark-"], [data-testid^="delay-mark-"]').count()) === 0,
+    (await page
+      .getByTestId('round-card-4')
+      .locator('[data-testid^="invited-mark-"], [data-testid^="delay-mark-"], [data-testid^="parts-mark-"], [data-testid^="invitation-mark-"]')
+      .count()) === 0,
   )
   await shot('home')
 
@@ -111,6 +117,13 @@ try {
   await page.getByRole('button', { name: 'One fewer' }).click()
   await page.getByRole('button', { name: 'One fewer' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="gift-terms"]')?.textContent?.includes('The relayer adds'))
+  await page.waitForFunction(() => /%/.test(document.querySelector('[data-testid="fee-share"]')?.textContent ?? ''))
+  check(
+    "The relayer's fee is stated in tokens and as a share of the claim before the claim is made",
+    /^[\d.,]+ HALO, 1%$/.test(await page.getByTestId('fee-share').innerText()) &&
+      /[\d.]+% of the claim: [\d.]+% with its fee/.test(await page.getByTestId('gift-terms').innerText()),
+    `${await page.getByTestId('fee-share').innerText()}; ${await page.getByTestId('gift-terms').innerText()}`,
+  )
   check('The relayer prices a gift of coin for the new address', await page.getByTestId('gift').isChecked())
   check('The new address holds no coin before the claim', (await coinOf(fresh)) === 0n)
   await shot('round-claim')
@@ -397,7 +410,67 @@ try {
   await toast('You hold 1 more ticket')
   check('And it takes a ticket', true)
 
+  // ---- a round by private invitation: the invited person makes a code, and takes tickets with a proof
+  await useDemo(1)
+  await go('/invite')
+  await page.getByTestId('invitation-card').waitFor()
+  if (await page.getByTestId('invitation-get').count()) await page.getByTestId('invitation-get').click()
+  await page.getByTestId('my-invitation-code').waitFor()
+  const code1 = (await page.getByTestId('my-invitation-code').innerText()).trim()
+  check('The Invitations page gives a code that is not an address', /^shoal-invite-[0-9a-z]+-[0-9a-z]{4}$/.test(code1) && !code1.includes('0x'), code1)
+  await page.getByText('Pay from another wallet than this one').click()
+  await page.getByTestId('invitation-key-show').click()
+  const key1 = (await page.getByTestId('my-invitation-key').innerText()).trim()
+  check('It shows the key of the invitation only when asked', /^0x[0-9a-f]{64}$/.test(key1))
+  await shot('invite')
+  await go('/round/9')
+  await page.getByTestId('buy-panel').waitFor()
+  check(
+    'The round says it is by private invitation, and that an invitation names no wallet',
+    /By invitation only: 2 private invitations\. A private invitation names no wallet/.test(await page.getByTestId('invitations-line').innerText()),
+    await page.getByTestId('invitations-line').innerText(),
+  )
+  await page.getByTestId('invitation-check').click()
+  await page.getByTestId('invitation-result').waitFor()
+  check('A wallet whose code is listed is told so', (await page.getByTestId('invitation-result').innerText()).includes("is on this round's list"))
+  check('Its button says the tickets are taken with the invitation', (await page.getByTestId('buy').innerText()).includes('Take 1 ticket with my invitation'))
+  await page.getByTestId('buy').click()
+  await toast('You hold 1 more ticket')
+  await page.waitForFunction(() => Number(document.querySelector('[data-testid="tickets-sold"]')?.textContent) === 2)
+  check('It takes a ticket with a proof made in the browser', true)
+  await shot('round-invitation')
+  await useDemo(2)
+  await go('/round/9')
+  await page.getByTestId('invitation-check').click()
+  await page.getByTestId('invitation-result').waitFor()
+  check('A wallet that used its invitation before can take more', (await page.getByTestId('invitation-result').innerText()).includes('this wallet has used it before'))
+  await useDemo(0)
+  await go('/invite')
+  if (await page.getByTestId('invitation-get').count()) await page.getByTestId('invitation-get').click()
+  await page.getByTestId('my-invitation-code').waitFor()
+  const code0 = (await page.getByTestId('my-invitation-code').innerText()).trim()
+  check('Another wallet gets another code', /^shoal-invite-/.test(code0) && code0 !== code1)
+  await go('/round/9')
+  await page.getByTestId('invitation-check').click()
+  await page.getByTestId('invitation-result').waitFor()
+  check(
+    'A wallet whose code is not listed is told so, shown its code to send, and cannot press the buy',
+    (await page.getByTestId('invitation-result').innerText()).includes("not on this round's list") &&
+      (await page.getByTestId('invitation-code').innerText()).trim() === code0 &&
+      (await page.getByTestId('buy').isDisabled()),
+  )
+  await page.getByText('Use an invitation made with another wallet').click()
+  await page.getByTestId('invitation-key').fill(key1)
+  await page.getByTestId('invitation-check').click()
+  await page.getByTestId('invitation-result').waitFor()
+  check(
+    'An invitation handed to a second wallet is refused: it serves one wallet in a round',
+    (await page.getByTestId('invitation-result').innerText()).includes('already used by another wallet'),
+    await page.getByTestId('invitation-result').innerText(),
+  )
+
   // ---- opening a round
+  await useDemo(1)
   await go('/new')
   await page.getByTestId('token-status').waitFor()
   check('OpenFour confirms the suggested token', (await page.getByTestId('token-status').innerText()).includes('is trading on OpenFour'))
@@ -440,6 +513,28 @@ try {
   )
   await page.getByTestId('invited').fill(`${demo[1]}\n${demo[2]},${demo[1]}`)
   check('A good list is counted', (await page.getByTestId('invited-count').innerText()).startsWith('2 wallets invited') && !(await page.getByTestId('create').isDisabled()))
+  await page.getByTestId('invitation-codes').fill(`${code0}\nshoal-invite-abc-0000`)
+  check(
+    'A line that is not an invitation code is named, and the round cannot be opened',
+    (await page.getByTestId('create').isDisabled()) && /line 2, "shoal-invite-abc-0000"/.test(await page.getByTestId('invitation-codes-bad').innerText()),
+  )
+  await page.getByTestId('invitation-codes').fill(`${code0}\n${code0}`)
+  check(
+    'A good code is counted, once',
+    /^1 private invitation; 1 repeated entry left out/.test(await page.getByTestId('invitation-codes-count').innerText()) && !(await page.getByTestId('create').isDisabled()),
+    await page.getByTestId('invitation-codes-count').innerText(),
+  )
+  check('A new round pays every share at once unless told otherwise', (await page.getByTestId('parts-hint').innerText()).includes('Every ticket claims its whole share at once'))
+  await page.getByTestId('parts-8').click()
+  await page.getByTestId('part-interval-2592000').click()
+  await page.getByTestId('part-interval-604800').click()
+  check(
+    'The form says when the parts come',
+    /comes in 8 equal parts: the first when claims open, then one every/.test(await page.getByTestId('parts-hint').innerText()),
+    await page.getByTestId('parts-hint').innerText(),
+  )
+  await page.getByTestId('parts-2').click()
+  await page.getByTestId('part-interval-3600').click()
   await page.getByTestId('claim-delay-3600').click()
   check('The form says what the wait is for', /No share can be claimed for 1 hour after the buy/.test(await page.getByTestId('claim-delay').locator('xpath=..').innerText()))
   await page.getByRole('button', { name: '2 min' }).click()
@@ -452,12 +547,45 @@ try {
   check('The new round carries its wallet limit', (await page.getByTestId('wallet-limit').innerText()).includes('at most 1 ticket'))
   check('The new round shows the fewest wallets it needs', (await page.getByTestId('wallet-floor').innerText()).includes('at least 2 wallets (0 so far)'))
   check('The new round names the relayer as its runner', (await page.getByTestId('runner-line').innerText()).includes('runner'))
-  check('The new round is for the two invited wallets', (await page.getByTestId('invited-line').innerText()).includes('Invited wallets only: 2 invited'))
+  check(
+    'The new round is for the two wallets named and the one private invitation',
+    (await page.getByTestId('invitations-line').innerText()).includes('By invitation only: 1 private invitation and 2 wallets named by address'),
+  )
+  check(
+    'The new round pays its shares in two parts an hour apart',
+    (await page.getByTestId('parts-line').innerText()).includes('Shares are paid in 2 equal parts, one every 1 hour'),
+  )
   check('The new round says its claims open an hour after the buy', (await page.getByTestId('claim-delay-line').innerText()).includes('Claims open 1 hour after the buy'))
   check('Its opener, who is on the list, is told so', (await page.getByTestId('invited-status').innerText()).includes('is invited'))
+  // The opener pastes one more code while tickets are sold, and the person whose code was on the form takes a ticket.
+  await page.getByTestId('invite-panel').waitFor()
+  await page.getByTestId('invite-codes').fill('nonsense')
+  check(
+    'The opener cannot add something that is not a code',
+    (await page.getByTestId('invite-codes-send').isDisabled()) && (await page.getByTestId('invite-codes-bad').innerText()).includes('nonsense'),
+  )
+  await page.getByTestId('invite-codes').fill(code1)
+  await page.getByTestId('invite-codes-send').click()
+  await toast('1 private invitation given')
+  await page.waitForFunction(() => document.querySelector('[data-testid="invitations-line"]')?.textContent?.includes('2 private invitations'))
+  check('The opener gives out one more private invitation', true)
+  const opened = page.url().match(/round\/(\d+)$/)[1]
+  await useDemo(0)
+  await go(`/round/${opened}`)
+  await page.getByTestId('invitation-check').click()
+  await page.getByTestId('invitation-result').waitFor()
+  check('The person whose code the opener pasted finds the invitation', (await page.getByTestId('invitation-result').innerText()).includes("is on this round's list"))
+  await page.getByTestId('buy').click()
+  await toast('You hold 1 more ticket')
+  check('And takes a ticket from a wallet that is on no list', true)
 
   // ---- the whole story on one button
   await go('/demo')
+  check(
+    'Before it is run the demo says what the relayer keeps of a claim',
+    /Its own fee is 1% of the claim.*about \d+(\.\d)?% of each claim in all/s.test(await page.getByTestId('demo-fee').innerText()),
+    await page.getByTestId('demo-fee').innerText(),
+  )
   await page.getByTestId('demo-run').click()
   await page.getByTestId('demo-result').waitFor({ timeout: 300_000 })
   const states = await page.locator('[data-testid^="demo-step-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-state')))
@@ -466,8 +594,61 @@ try {
     states.every((s) => s === 'done'),
     states.join(','),
   )
+  check(
+    'It states the fee of its own claims, in tokens and in percent',
+    /The relayer keeps [\d.,]+ \w+ of each claim, \d+(\.\d)?% of it: 1% as its fee/.test(await page.getByTestId('demo-fee').innerText()),
+    await page.getByTestId('demo-fee').innerText(),
+  )
   check('It ends with five receiving addresses', (await page.getByTestId('demo-result').locator('ul').nth(1).locator('li').count()) === 5)
   await shot('demo')
+
+  // ---- a round that pays its shares in parts: what is open is claimed, each part to a wallet of its own
+  await useDemo(0)
+  await go('/round/8')
+  await page.getByTestId('spend-panel').waitFor()
+  await page.getByTestId('ticket-status').waitFor()
+  check(
+    'The round says its shares come in three parts an hour apart',
+    (await page.getByTestId('parts-line').innerText()).includes('Shares are paid in 3 equal parts, one every 1 hour'),
+  )
+  check(
+    'The claim panel lists the parts with their times: the first open, the others to come',
+    (await page.getByTestId('parts-table').locator('tbody tr').count()) === 3 &&
+      /1 of 3\s+since/.test(await page.getByTestId('part-0').innerText()) &&
+      /2 of 3\s+in \d+m/.test(await page.getByTestId('part-1').innerText()) &&
+      /3 of 3\s+in 1h/.test(await page.getByTestId('part-2').innerText()),
+    (await page.getByTestId('parts-table').innerText()).replace(/\s+/g, ' '),
+  )
+  check(
+    'A wallet with two tickets has two parts to claim now and four later',
+    /2 tickets here, 3 parts each; 2 parts can be claimed now, 4 later/.test(await page.getByTestId('ticket-status').innerText()),
+    await page.getByTestId('ticket-status').innerText(),
+  )
+  check('A wallet of its own for each claim is what the page offers first', (await page.getByTestId('dest-separate').getAttribute('class')).includes('on'))
+  await page.getByTestId('make-separate').click()
+  const apart = await page.getByTestId('separate-list').locator('b').allInnerTexts()
+  check('Two new wallets are made, one for each claim', apart.length === 2 && apart.every((a) => /^0x[0-9a-fA-F]{40}$/.test(a.trim())) && apart[0] !== apart[1])
+  check('Claiming waits until their keys are saved', await page.getByTestId('spend').isDisabled())
+  {
+    const [file] = await Promise.all([page.waitForEvent('download'), page.getByTestId('download-separate').click()])
+    check('Their keys can be saved as one file', /shoal-wallets-round-8\.json/.test(file.suggestedFilename()))
+  }
+  await page.getByTestId('saved').check()
+  await page.waitForFunction(() => /%/.test(document.querySelector('[data-testid="fee-share"]')?.textContent ?? ''))
+  check('The fee is stated against the part', /HALO, 1%$/.test(await page.getByTestId('fee-share').innerText()), await page.getByTestId('fee-share').innerText())
+  check('Two claims sent now are said to land together', (await page.getByTestId('burst-hint').count()) === 1)
+  await shot('round-parts')
+  await page.getByTestId('spend').click()
+  await toast('2 parts claimed')
+  await page.waitForFunction(() => /2 of 2 claimed/.test(document.querySelector('[data-testid="part-0-mine"]')?.textContent ?? ''))
+  check('Both open parts are claimed, each to its own new wallet', (await coinOf(apart[0].trim())) > 0n && (await coinOf(apart[1].trim())) > 0n)
+  await page.getByTestId('next-part').waitFor()
+  check(
+    'The page says when the next part opens, and that the rest loses nothing by waiting',
+    /The next part opens in \d+m/.test(await page.getByTestId('next-part').innerText()) && /0 of 2 claimed/.test(await page.getByTestId('part-1-mine').innerText()),
+    await page.getByTestId('next-part').innerText(),
+  )
+  check('Nothing can be claimed until then', (await page.getByTestId('ticket-status').innerText()).includes('0 parts can be claimed now, 4 later'))
 
   // ---- a round that keeps its shares back for an hour after its buy
   await useDemo(0)
@@ -519,6 +700,31 @@ try {
   await toast('1 ticket claimed')
   await page.waitForFunction(() => /0 still/.test(document.querySelector('[data-testid="ticket-status"]')?.textContent ?? ''))
   check('And so does a claim sent by the relayer', true)
+  // The same hour opened the second part of the round that pays in parts.
+  await go('/round/8')
+  await page.getByTestId('ticket-status').waitFor()
+  check(
+    'An hour later the second part can be claimed, and the third still waits',
+    /2 parts can be claimed now, 2 later/.test(await page.getByTestId('ticket-status').innerText()) && /2 of 3\s+since/.test(await page.getByTestId('part-1').innerText()),
+    await page.getByTestId('ticket-status').innerText(),
+  )
+  await page.getByTestId('dest-paste').click()
+  await page.getByTestId('paste-address').fill('0x00000000000000000000000000000000000000cc')
+  await page.getByTestId('via-direct').click()
+  check('Two claims to one address are said to show they belong together', (await page.getByTestId('together-hint').innerText()).includes('can be seen to belong together'))
+  await page.getByTestId('spend').click()
+  await toast('2 parts claimed')
+  await page.waitForFunction(() => /2 of 2 claimed/.test(document.querySelector('[data-testid="part-1-mine"]')?.textContent ?? ''))
+  check('The second part is claimed, to one address this time', true)
+  await go('/round/8')
+  await page.getByTestId('audit').click()
+  await page.getByTestId('audit-result').waitFor({ timeout: 120_000 })
+  check(
+    'The audit of a round in parts passes, with its checks part by part',
+    (await page.getByTestId('audit-result').getAttribute('class')).includes('good') &&
+      (await page.getByTestId('audit-panel').innerText()).includes('No part was paid to more tickets than were sold'),
+    (await page.getByTestId('audit-result').innerText()).slice(0, 120),
+  )
 
   // ---- other pages render
   await go('/how')
@@ -531,9 +737,24 @@ try {
   await page.getByRole('heading', { name: 'There is no page here' }).waitFor()
   check('An unknown page says so', true)
 
+  // ---- the narrowest window that still shows the menu in the top bar
+  await page.setViewportSize({ width: 1181, height: 800 })
+  await go('/')
+  await page.getByTestId('rounds').waitFor()
+  {
+    const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
+    const last = await page.locator('header nav a').last().boundingBox()
+    const right = await page.locator('.top-right').boundingBox()
+    check(
+      'At 1181 px the menu fits beside the wallet button',
+      wide.page <= wide.screen && last !== null && right !== null && last.x + last.width <= right.x + 1,
+      `${wide.page} px on ${wide.screen} px`,
+    )
+  }
+
   // ---- a phone 390 px wide: nothing scrolls sideways, and every link of the menu can be reached
   await page.setViewportSize({ width: 390, height: 844 })
-  for (const route of ['/', '/round/1', '/round/6', '/new', '/pass', '/disclose', '/how', '/demo']) {
+  for (const route of ['/', '/round/1', '/round/6', '/round/8', '/round/9', '/new', '/invite', '/pass', '/disclose', '/how', '/demo']) {
     await go(route)
     await page.locator('main, .wrap').first().waitFor()
     await page.waitForTimeout(400)
@@ -548,7 +769,7 @@ try {
     )
     check(
       'Every link of the menu is on the screen, the live demo among them',
-      boxes.length === 6 && boxes.every((b) => b.shown && b.left >= 0 && b.right <= 390) && boxes.some((b) => b.text === 'Live demo'),
+      boxes.length === 7 && boxes.every((b) => b.shown && b.left >= 0 && b.right <= 390) && boxes.some((b) => b.text === 'Live demo'),
       boxes.map((b) => `${b.text} ${Math.round(b.left)}-${Math.round(b.right)}`).join(', '),
     )
     await links.filter({ hasText: 'Live demo' }).click()

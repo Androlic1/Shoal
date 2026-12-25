@@ -28,7 +28,20 @@ import http from 'node:http'
 import { createPublicClient, createWalletClient, http as transport, isAddress, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { randomBytes } from 'node:crypto'
-import { ClaimsNotOpen, quoteSpend, randomDelay, relay, RelayRefused, requestOpensIn, type Held, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
+import {
+  after,
+  ClaimsNotOpen,
+  MAX_HOLD_AHEAD,
+  quoteSpend,
+  randomDelay,
+  relay,
+  RelayRefused,
+  requestOpensIn,
+  TOO_FAR_AHEAD,
+  type Held,
+  type RelayInfo,
+  type RelayRequest,
+} from '../sdk/src/relay.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute, executePrivately } from '../sdk/src/actions.js'
 import { shoalAbi } from '../sdk/src/abi.js'
@@ -155,11 +168,12 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
       const q = new URLSearchParams(query)
       const round = q.get('round') ?? ''
       const action = q.get('action')
-      if (!/^\d{1,30}$/.test(round) || action !== 'claim') return reply(400, { error: 'Bad request.' })
+      const part = q.get('part') ?? '0'
+      if (!/^\d{1,30}$/.test(round) || action !== 'claim' || !/^[0-7]$/.test(part)) return reply(400, { error: 'Bad request.' })
       readRound(ctx.publicClient, o.shoal, BigInt(round))
         .then((r) => {
           if (r.state !== 'Bought') throw new Error('wrong state')
-          return quoteSpend({ ...ctx, relayer: account.address }, r, action, q.get('gift') === '1')
+          return quoteSpend({ ...ctx, relayer: account.address }, r, action, q.get('gift') === '1', Number(part))
         })
         .then(
           (quote) => reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString(), ...(quote.opensAt ? { claimsOpenAt: quote.opensAt } : {}) }),
@@ -250,6 +264,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
           .then(() => requestOpensIn(ctx, body))
           .then(
             (opensIn) => {
+              if (opensIn > MAX_HOLD_AHEAD) return reply(400, { error: TOO_FAR_AHEAD })
               const handle = randomBytes(16).toString('hex')
               // Where the round keeps its shares back, the moment is picked after claims open.
               const wait = opensIn * 1000 + randomDelay(within)
@@ -260,13 +275,13 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
                   (hash) => void Object.assign(entry, { state: 'sent', hash }),
                   (e: unknown) => {
                     // The chain's clock can run behind this one: wait out what is left, a few times at most.
-                    if (e instanceof ClaimsNotOpen && triesLeft > 0) return void setTimeout(() => void send(triesLeft - 1), (e.opensIn + 2) * 1000).unref()
+                    if (e instanceof ClaimsNotOpen && triesLeft > 0) return after((e.opensIn + 2) * 1000, () => void send(triesLeft - 1))
                     Object.assign(entry, { state: 'dropped', error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' })
                   },
                 )
-              setTimeout(() => void send(5), wait).unref()
+              after(wait, () => void send(5))
               // What became of a request is kept for a day.
-              setTimeout(() => held.delete(handle), wait + 86_400_000).unref()
+              after(wait + 86_400_000, () => void held.delete(handle))
               reply(202, { held: handle, by: entry.by })
             },
             (e: unknown) => {

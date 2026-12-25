@@ -7,15 +7,15 @@
   "rpc": ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
   "explorer": "https://testnet.bscscan.com",
   "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
-  "verifier": "0xbca76b892b60713633cfa6d747fddf13c1a096c2",
-  "shoal": "0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f",
+  "verifier": "0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e",
+  "shoal": "0x031ea4f5fd069a66dc1439d3485a751e25b117f7",
   "tokens": [
     {
       "address": "0x1e6B1692e57516e7CA97333D38677Db52283fA36",
       "note": "REEF, a test token on OpenFour"
     },
     {
-      "address": "0x3Caaf9Fc3d7e0d86a0d36c3B854ac704dB69eb84",
+      "address": "0x632E38D3DBaAf54Cb887D8652858476DfF734d60",
       "note": "TIDE, launched sealed: its first buy was round 5"
     },
     {

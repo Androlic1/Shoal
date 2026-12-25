@@ -20,10 +20,11 @@ contract RoundsStub {
         buying = id;
     }
 
-    mapping(address => mapping(address => bool)) public opened;
+    mapping(uint256 => uint8) public stateOf;
 
-    function setOpened(address token, address creator) external {
-        opened[token][creator] = true;
+    /// 1 open, 2 ready, 3 bought, 4 failed.
+    function setState(uint256 id, uint8 state) external {
+        stateOf[id] = state;
     }
 
     function openerOf(uint256 id) external view returns (address, address) {
@@ -44,16 +45,32 @@ contract BrokenRounds {
         return 1;
     }
 
-    function opened(address, address) external view returns (bool) {
+    function stateOf(uint256) external view returns (uint8) {
         require(!failBuying, "down");
-        return false;
+        return 1;
     }
 
-    function openerOf(uint256) external pure {
-        assembly {
-            mstore(0, 1)
-            return(0, 0x20) // one word where two are expected
+    address public token;
+    address public creator;
+    bool public shortAnswer;
+
+    function setRound(address token_, address creator_) external {
+        token = token_;
+        creator = creator_;
+    }
+
+    function setShortAnswer(bool on) external {
+        shortAnswer = on;
+    }
+
+    function openerOf(uint256) external view returns (address, address) {
+        if (shortAnswer) {
+            assembly {
+                mstore(0, 1)
+                return(0, 0x20) // one word where two are expected
+            }
         }
+        return (token, creator);
     }
 }
 
@@ -77,6 +94,13 @@ contract SealedOpeningTest is Test {
         rounds.set(1, TOKEN, OPENER);
         rounds.set(2, TOKEN, STRANGER);
         rounds.set(3, address(0xBEEF), OPENER);
+        // A second round that the opener made for the same token.
+        rounds.set(4, TOKEN, OPENER);
+        for (uint256 id = 1; id <= 4; id++) {
+            rounds.setState(id, 1);
+        }
+        vm.prank(OPENER);
+        module.nameOpeningRound(1);
     }
 
     /// A minimal proxy, as OpenFour makes one copy of a module per token.
@@ -251,9 +275,17 @@ contract SealedOpeningTest is Test {
         SealedOpening m = _copy();
         m.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1");
 
-        // A malformed answer about the round fails the trade.
+        // A malformed answer about the round names nothing.
+        broken.setShortAnswer(true);
+        vm.prank(OPENER);
         vm.expectRevert();
-        m.evaluate(_ctx(address(broken), true, 0));
+        m.nameOpeningRound(1);
+        assertEq(m.openingRound(), 0);
+        broken.setShortAnswer(false);
+        broken.setRound(TOKEN, OPENER);
+        vm.prank(OPENER);
+        m.nameOpeningRound(1);
+
         // A failing call fails the trade.
         broken.setFailBuying(true);
         vm.expectRevert(bytes("down"));
@@ -264,6 +296,7 @@ contract SealedOpeningTest is Test {
         broken.setFailBuying(false);
         assertFalse(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
         // The launch cannot stay shut: when the time is out, Shoal is not asked at all.
+        broken.setFailBuying(true);
         vm.warp(block.timestamp + SEALED_FOR);
         assertTrue(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
         assertTrue(m.evaluate(_ctx(address(broken), true, 0)).allowed);
@@ -271,15 +304,127 @@ contract SealedOpeningTest is Test {
 
     function test_a_launch_stays_open_once_its_round_has_bought() public {
         // The round has bought, then every buyer sold back: nothing is raised again.
-        rounds.setOpened(TOKEN, OPENER);
+        rounds.setState(1, 3);
+        assertTrue(module.opened());
         assertTrue(module.evaluate(_ctx(STRANGER, true, 0)).allowed);
         assertTrue(module.evaluate(_ctx(STRANGER, false, 0)).allowed);
     }
 
-    function test_a_round_for_another_token_or_by_someone_else_does_not_open_it() public {
-        rounds.setOpened(address(0xBEEF), OPENER);
-        rounds.setOpened(TOKEN, STRANGER);
+    function test_no_other_round_that_has_bought_opens_it() public {
+        // Rounds by someone else, for another token, and the opener's own second round have all bought.
+        rounds.setState(2, 3);
+        rounds.setState(3, 3);
+        rounds.setState(4, 3);
+        assertFalse(module.opened());
         _refused(module.evaluate(_ctx(STRANGER, true, 0)));
+    }
+
+    function test_a_second_round_by_the_opener_cannot_make_the_first_buy() public {
+        rounds.setBuying(4);
+        _refused(module.evaluate(_ctx(address(rounds), true, 0)));
+        // The named round still can.
+        rounds.setBuying(1);
+        assertTrue(module.evaluate(_ctx(address(rounds), true, 0)).allowed);
+    }
+
+    function test_the_opening_round_is_named_once() public {
+        assertEq(module.openingRound(), 1);
+        vm.prank(OPENER);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundAlreadyNamed.selector, uint256(1)));
+        module.nameOpeningRound(4);
+        // Not even the same round again.
+        vm.prank(OPENER);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundAlreadyNamed.selector, uint256(1)));
+        module.nameOpeningRound(1);
+        assertEq(module.openingRound(), 1);
+    }
+
+    function _fresh() internal returns (SealedOpening m) {
+        m = _copy();
+        m.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1.0.0");
+    }
+
+    function test_naming_the_round_is_announced() public {
+        SealedOpening m = _fresh();
+        vm.expectEmit(true, false, false, false, address(m));
+        emit SealedOpening.OpeningRoundNamed(4);
+        vm.prank(OPENER);
+        m.nameOpeningRound(4);
+        assertEq(m.openingRound(), 4);
+    }
+
+    function test_nobody_but_the_opener_names_the_opening_round() public {
+        SealedOpening m = _fresh();
+        vm.prank(STRANGER);
+        vm.expectRevert(SealedOpening.NotTheOpener.selector);
+        m.nameOpeningRound(1);
+        // Not Shoal, not the Core, not the implementation's deployer.
+        vm.prank(address(rounds));
+        vm.expectRevert(SealedOpening.NotTheOpener.selector);
+        m.nameOpeningRound(1);
+        vm.prank(CORE);
+        vm.expectRevert(SealedOpening.NotTheOpener.selector);
+        m.nameOpeningRound(1);
+        assertEq(m.openingRound(), 0);
+    }
+
+    function test_only_the_openers_own_round_for_this_token_can_be_named() public {
+        SealedOpening m = _fresh();
+        vm.startPrank(OPENER);
+        vm.expectRevert(SealedOpening.NotTheOpenersRoundForThisToken.selector);
+        m.nameOpeningRound(2); // someone else's round for this token
+        vm.expectRevert(SealedOpening.NotTheOpenersRoundForThisToken.selector);
+        m.nameOpeningRound(3); // the opener's round for another token
+        vm.expectRevert(SealedOpening.NotTheOpenersRoundForThisToken.selector);
+        m.nameOpeningRound(99); // no such round
+        vm.expectRevert(SealedOpening.NotTheOpenersRoundForThisToken.selector);
+        m.nameOpeningRound(0);
+        vm.stopPrank();
+        assertEq(m.openingRound(), 0);
+    }
+
+    function test_a_round_that_no_longer_sells_cannot_be_named() public {
+        SealedOpening m = _fresh();
+        for (uint8 state = 2; state <= 4; state++) {
+            rounds.setState(1, state);
+            vm.prank(OPENER);
+            vm.expectRevert(SealedOpening.RoundIsNotSelling.selector);
+            m.nameOpeningRound(1);
+        }
+        assertEq(m.openingRound(), 0);
+    }
+
+    function test_until_a_round_is_named_nothing_buys() public {
+        SealedOpening m = _fresh();
+        for (uint256 id = 0; id <= 4; id++) {
+            rounds.setBuying(id);
+            assertFalse(m.evaluate(_ctx(address(rounds), true, 0)).allowed);
+        }
+        // A round of the opener's that bought without being named does not open the launch either.
+        rounds.setState(1, 3);
+        assertFalse(m.opened());
+        assertFalse(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
+        // The time still ends the seal.
+        vm.warp(m.sealedUntil());
+        assertTrue(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
+    }
+
+    function test_after_a_failed_opening_round_only_the_time_opens_the_launch() public {
+        rounds.setState(1, 4);
+        assertFalse(module.opened());
+        // No other round can be named in its place.
+        vm.prank(OPENER);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundAlreadyNamed.selector, uint256(1)));
+        module.nameOpeningRound(4);
+        // The opener's second round cannot buy, and nobody else can.
+        rounds.setBuying(4);
+        _refused(module.evaluate(_ctx(address(rounds), true, 0)));
+        _refused(module.evaluate(_ctx(STRANGER, true, 0)));
+        _refused(module.evaluate(_ctx(OPENER, true, 0)));
+        vm.warp(module.sealedUntil() - 1);
+        _refused(module.evaluate(_ctx(STRANGER, true, 0)));
+        vm.warp(module.sealedUntil());
+        assertTrue(module.evaluate(_ctx(STRANGER, true, 0)).allowed);
     }
 
     function testFuzz_only_the_opening_buy_passes_a_sealed_launch(
@@ -294,6 +439,7 @@ contract SealedOpeningTest is Test {
         rounds.setBuying(buyingId);
         vm.warp(block.timestamp + elapsed);
         bool isSealed = raised == 0 && elapsed < SEALED_FOR;
+        // Round 4 is the opener's own second round for the token: it passes no more than a stranger's.
         bool openingBuy = isBuy && trader == address(rounds) && buyingId == 1;
         assertEq(module.evaluate(_ctx(trader, isBuy, raised)).allowed, !isSealed || openingBuy);
     }
