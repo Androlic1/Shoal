@@ -738,7 +738,7 @@ try {
   check('An unknown page says so', true)
 
   // ---- the narrowest window that still shows the menu in the top bar
-  await page.setViewportSize({ width: 1181, height: 800 })
+  await page.setViewportSize({ width: 1321, height: 800 })
   await go('/')
   await page.getByTestId('rounds').waitFor()
   {
@@ -746,7 +746,7 @@ try {
     const last = await page.locator('header nav a').last().boundingBox()
     const right = await page.locator('.top-right').boundingBox()
     check(
-      'At 1181 px the menu fits beside the wallet button',
+      'At 1321 px the menu fits beside the wallet button',
       wide.page <= wide.screen && last !== null && right !== null && last.x + last.width <= right.x + 1,
       `${wide.page} px on ${wide.screen} px`,
     )

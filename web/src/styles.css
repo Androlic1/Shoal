@@ -447,7 +447,7 @@ input.bad {
   }
 }
 /* The menu moves under the top bar before the bar is too narrow to hold every link beside the wallet button. */
-@media (max-width: 1180px) {
+@media (max-width: 1320px) {
   .nav {
     display: none;
   }
@@ -462,7 +462,7 @@ input.bad {
     background: rgba(5, 12, 20, 0.9);
   }
 }
-@media (min-width: 1181px) {
+@media (min-width: 1321px) {
   .nav.mobile {
     display: none;
   }

@@ -37,7 +37,8 @@ types() { npx tsc -p . && npx tsc -p web && npx tsc -p relayer && echo ok; }
 library() {
   local out
   out=$(npx vitest run 2>&1) || { echo "$out"; return 1; }
-  echo "$out" | grep -E '^ *Tests'
+  # The summary line, without colours; a reporter that prints none still passes.
+  echo "$out" | sed 's/\x1b\[[0-9;]*m//g' | grep -E '^ *Tests' || echo ok
 }
 site() { (cd web && npx vite build >/dev/null) && echo ok; }
 
