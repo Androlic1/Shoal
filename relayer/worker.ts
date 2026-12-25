@@ -14,8 +14,13 @@
 // It makes a round's buy when asked (`/run`), for rounds that named it as runner, from its one key.
 // Buys through a private endpoint, which need a key of their own, stay with relayer/server.ts.
 //
+// With the secret LAUNCH_SIGNER_KEY, on a test network whose OpenFour Core takes that key's signature, it signs
+// the creation of a sealed launch when asked (`/launch-signature`): this deployment's SealedOpening preset and
+// amounts, with the wallet that will send it as opener, and nothing else. See relayer/server.ts.
+//
 //   npx wrangler deploy --config relayer/wrangler.toml
 //   npx wrangler secret put RELAYER_KEY --config relayer/wrangler.toml
+//   npx wrangler secret put LAUNCH_SIGNER_KEY --config relayer/wrangler.toml
 import { DurableObject } from 'cloudflare:workers'
 import { createPublicClient, createWalletClient, http, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
@@ -32,6 +37,7 @@ import {
   type RelayInfo,
   type RelayRequest,
 } from '../sdk/src/relay.js'
+import { LaunchLimit, LaunchRefused, makeLaunchSigner } from '../sdk/src/launch.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute } from '../sdk/src/actions.js'
 import { shoalAbi } from '../sdk/src/abi.js'
@@ -54,6 +60,16 @@ export interface Env {
   /// "1" to make a round's buy when asked, and the most buys in an hour (default 30).
   RUN_BUYS?: string
   BUYS_PER_HOUR?: string
+  /// The key that signs sealed launches. A secret, never in the configuration file; without it none is signed.
+  LAUNCH_SIGNER_KEY?: string
+  /// The deployment's SealedOpening preset and the amounts its validator accepts.
+  LAUNCH_PRESET_ID?: string
+  LAUNCH_MAX_SUPPLY?: string
+  LAUNCH_SALE_AMOUNT?: string
+  LAUNCH_RAISE_AMOUNT?: string
+  /// Signatures an hour for one address (default 3), and in all (default 20).
+  LAUNCHES_PER_ADDRESS?: string
+  LAUNCHES_PER_HOUR?: string
 }
 
 const MAX_BODY = 16_384
@@ -69,7 +85,7 @@ export default {
 }
 
 export class Relayer extends DurableObject<Env> {
-  private made?: Promise<{ info: RelayInfo; ctx: Parameters<typeof relay>[0]; relayer: Address }>
+  private made?: Promise<{ info: RelayInfo; ctx: Parameters<typeof relay>[0]; relayer: Address; launches: ReturnType<typeof makeLaunchSigner> }>
   private queue: Promise<unknown> = Promise.resolve()
   private seen = new Map<string, number[]>()
   private tried = new Map<string, number>()
@@ -106,7 +122,21 @@ export class Relayer extends DurableObject<Env> {
         gift,
         coverGas: env.COVER_GAS !== '0',
       } as Parameters<typeof relay>[0]
-      return { info, ctx, relayer: account.address }
+      const whole = (v: string | undefined): bigint | undefined => (/^\d{1,60}$/.test(v ?? '') ? BigInt(v!) : undefined)
+      const [presetId, maxSupply, saleAmount, raiseAmount] = [
+        whole(env.LAUNCH_PRESET_ID),
+        whole(env.LAUNCH_MAX_SUPPLY),
+        whole(env.LAUNCH_SALE_AMOUNT),
+        whole(env.LAUNCH_RAISE_AMOUNT),
+      ]
+      const launches = makeLaunchSigner(ctx.publicClient, env.REGISTRY as Address, env.SHOAL as Address, {
+        key: /^0x[0-9a-fA-F]{64}$/.test(env.LAUNCH_SIGNER_KEY ?? '') ? (env.LAUNCH_SIGNER_KEY as Hex) : undefined,
+        signing:
+          presetId !== undefined && maxSupply !== undefined && saleAmount !== undefined && raiseAmount !== undefined ? { presetId, maxSupply, saleAmount, raiseAmount } : undefined,
+        perAddress: /^\d{1,6}$/.test(env.LAUNCHES_PER_ADDRESS ?? '') ? Number(env.LAUNCHES_PER_ADDRESS) : undefined,
+        perHour: /^\d{1,6}$/.test(env.LAUNCHES_PER_HOUR ?? '') ? Number(env.LAUNCHES_PER_HOUR) : undefined,
+      })
+      return { info, ctx, relayer: account.address, launches }
     })()
     // A failed start, as when the node did not answer, is tried again by the next request.
     this.made.catch(() => (this.made = undefined))
@@ -155,13 +185,13 @@ export class Relayer extends DurableObject<Env> {
     } catch {
       return reply(503, { error: 'The relayer is not set up, or its node did not answer.' })
     }
-    const { info, ctx, relayer } = made
-    if (request.method === 'GET' && path === '/info') return reply(200, info)
+    const { info, ctx, relayer, launches } = made
+    if (request.method === 'GET' && path === '/info') return reply(200, { ...info, signsLaunches: await launches.open() })
     if (request.method === 'GET' && path === '/')
       return reply(200, {
         service: 'Shoal relayer',
         what: 'Sends claims of Shoal tickets, so that the paying wallet never appears beside the receiving address. It holds no tickets and cannot change where a payout goes.',
-        routes: ['GET /info', 'GET /quote', 'POST /relay', 'GET /held', 'POST /run', 'GET /health'],
+        routes: ['GET /info', 'GET /quote', 'POST /relay', 'GET /held', 'POST /run', 'POST /launch-signature', 'GET /health'],
         source: 'https://github.com/Androlic1/Shoal/blob/main/relayer/worker.ts',
       })
     if (request.method === 'GET' && path === '/health') {
@@ -195,7 +225,8 @@ export class Relayer extends DurableObject<Env> {
       }
     }
     const wantsRun = path === '/run' && info.runsBuys
-    if (request.method !== 'POST' || (path !== '/relay' && !wantsRun)) return reply(404, { error: 'Not found.' })
+    const wantsLaunch = path === '/launch-signature'
+    if (request.method !== 'POST' || (path !== '/relay' && !wantsRun && !wantsLaunch)) return reply(404, { error: 'Not found.' })
     if (!this.allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
 
     const text = await request.text().catch(() => null)
@@ -206,6 +237,16 @@ export class Relayer extends DurableObject<Env> {
       body = JSON.parse(text) as RelayRequest
     } catch {
       return reply(400, { error: 'The request is not JSON.' })
+    }
+    if (wantsLaunch) {
+      try {
+        return reply(200, await launches.sign(who, body))
+      } catch (e) {
+        if (e instanceof LaunchLimit) return reply(429, { error: e.message })
+        if (e instanceof LaunchRefused) return reply(400, { error: e.message })
+        console.error('launch signature failed:', (e as Error).message)
+        return reply(502, { error: 'The relayer could not sign the launch.' })
+      }
     }
     if (wantsRun) {
       const round = body !== null && typeof body === 'object' ? (body as unknown as { round?: unknown }).round : undefined

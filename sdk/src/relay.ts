@@ -2,6 +2,7 @@ import { isAddress, type Address, type Hash, type PublicClient, type WalletClien
 import { shoalAbi } from './abi.js'
 import { ACTION_CLAIM, MAX_FEE_BPS } from './constants.js'
 import { estimateSell } from './openfour.js'
+import type { LaunchRequest, SignedLaunch } from './launch.js'
 import { messageFor, proofFromJson, proofToJson, spendScope, type Pass, type Proof } from './proof.js'
 import { partOpensAt, partShare, readRound, type Round } from './round.js'
 
@@ -40,6 +41,8 @@ export type RelayInfo = {
   runner?: Address
   /// The longest it will hold a request before sending it, in seconds; absent if it does not hold requests.
   maxDelay?: number
+  /// Whether it signs the creation of a sealed launch, where a test network's OpenFour Core takes its signature.
+  signsLaunches?: boolean
 }
 
 /// A request a relayer holds, to send at a moment of its own choosing.
@@ -384,6 +387,15 @@ export class RelayerClient {
     const body = (await r.json().catch(() => ({}))) as { held?: string; by?: number; error?: string }
     if (!r.ok || !body.held || typeof body.by !== 'number') throw new Error(body.error ?? `The relayer answered ${r.status}.`)
     return { id: body.held, by: body.by }
+  }
+
+  /// Asks the relayer to sign the creation of a sealed launch for `creator`. Only a relayer whose info says it signs launches.
+  async launchSignature(req: LaunchRequest): Promise<SignedLaunch> {
+    const r = await fetch(`${this.base}/launch-signature`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) })
+    const body = (await r.json().catch(() => ({}))) as Partial<SignedLaunch> & { error?: string }
+    if (!r.ok || typeof body.createArgs !== 'string' || typeof body.signature !== 'string' || typeof body.signer !== 'string' || typeof body.validUntil !== 'number')
+      throw new Error(body.error ?? `The relayer answered ${r.status}.`)
+    return { createArgs: body.createArgs, signature: body.signature, signer: body.signer, validUntil: body.validUntil } as SignedLaunch
   }
 
   async held(id: string): Promise<Held> {

@@ -7,14 +7,15 @@
 //   RPC=<node> REGISTRY=<OpenFour registry> DEPLOYER_KEY_FILE=<file> npx tsx scripts/dollar-round.ts
 //
 // Optional: SHOAL (else a new one is deployed), DOLLAR (a test dollar already deployed), TOKEN (a token already
-// launched in it), BASE_PRESET, SALE_SECONDS (45), OUT (a file for the addresses).
+// launched in it), BASE_PRESET, SALE_SECONDS (45), OUT (a file for the addresses), SIGNER_KEY_FILE (the key of the
+// Core's signer, if its owner named one other than the deployer).
 import fs from 'node:fs'
 import { createPublicClient, createWalletClient, erc20Abi, formatEther, formatUnits, http, isAddress, parseAbi, parseEther, parseUnits, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
 import { artifact, deployShoal, link } from './lib/deploy.js'
-import { launchToken } from './lib/openfour.js'
+import { creationSigner, launchToken } from './lib/openfour.js'
 
 const need = (name: string): string => {
   const v = process.env[name]
@@ -35,6 +36,8 @@ const publicClient = createPublicClient({ chain, transport: http(RPC) })
 const walletOf = (k: Hex) => createWalletClient({ account: privateKeyToAccount(k), chain, transport: http(RPC) })
 const owner = walletOf(fs.readFileSync(need('DEPLOYER_KEY_FILE'), 'utf8').trim() as Hex)
 const me = owner.account.address
+// Who signs token creations for the Core: the deployer, unless the Core's owner named another signer.
+const signer = creationSigner(owner, walletOf)
 const second = walletOf(generatePrivateKey())
 const start = await publicClient.getBalance({ address: me })
 
@@ -70,7 +73,7 @@ if (!token) {
   const ids = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPresetIds' })
   const presetId = process.env.BASE_PRESET ? BigInt(process.env.BASE_PRESET) : ids[0]
   if (presetId === undefined) throw new Error('The Registry has no preset.')
-  token = await launchToken(publicClient, owner, owner, core, {
+  token = await launchToken(publicClient, owner, signer, core, {
     presetId,
     name: process.env.TOKEN_NAME ?? 'Kelp',
     symbol: process.env.TOKEN_SYMBOL ?? 'KELP',

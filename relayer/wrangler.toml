@@ -1,5 +1,7 @@
 # The relayer on Cloudflare Workers, for BNB Chain testnet.
 # The key is a secret: npx wrangler secret put RELAYER_KEY --config relayer/wrangler.toml
+# So is the key that signs sealed launches; without it none is signed:
+#   npx wrangler secret put LAUNCH_SIGNER_KEY --config relayer/wrangler.toml
 name = "shoal-relayer"
 main = "worker.ts"
 compatibility_date = "2026-06-01"
@@ -20,6 +22,13 @@ MAX_DELAY = "7200"
 # Makes the buy of a round that named it as runner, when asked.
 RUN_BUYS = "1"
 BUYS_PER_HOUR = "30"
+# Sealed launches it signs: the deployment's SealedOpening preset, and the amounts of its first sealed token.
+LAUNCH_PRESET_ID = "475484303159"
+LAUNCH_MAX_SUPPLY = "10000000000000000000000000000"
+LAUNCH_SALE_AMOUNT = "8000000000000000000000000000"
+LAUNCH_RAISE_AMOUNT = "30000000000000000000"
+LAUNCHES_PER_ADDRESS = "3"
+LAUNCHES_PER_HOUR = "20"
 
 [[durable_objects.bindings]]
 name = "RELAYER"

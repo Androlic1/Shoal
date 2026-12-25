@@ -705,6 +705,12 @@ try {
   {
     const stateOf = (n) => page.getByTestId(`launch-step-${n}`).getAttribute('data-state')
     check('The guide starts at the token; the other two steps wait', (await stateOf(1)) === 'now' && (await stateOf(2)) === 'wait' && (await stateOf(3)) === 'wait')
+    check(
+      "The connected wallet is not the signer OpenFour's Core takes creations from, and the page says who signs here",
+      privateKeyToAccount(local.sealed.signerKey).address !== demo[1] &&
+        (await page.getByTestId('launch-signer-only').count()) === 0 &&
+        (await page.getByTestId('launch-signed-by').innerText()).includes("the relayer signs the creation in OpenFour's place"),
+    )
     check('The token cannot be created without a name', await page.getByTestId('launch-create').isDisabled())
     await page.getByTestId('launch-name').fill('Reef')
     await page.getByTestId('launch-symbol').fill('REEF')
@@ -714,7 +720,7 @@ try {
     const token = page.url().match(/launch\/(0x[0-9a-fA-F]{40})$/)[1]
     await page.getByTestId('launch-token-line').waitFor()
     check(
-      'Step 1 creates the token on OpenFour, shows its transaction and a tick, and step 2 is next',
+      'Step 1 creates the token on OpenFour with a signature the relayer gave, shows its transaction and a tick, and step 2 is next',
       (await stateOf(1)) === 'done' &&
         (await stateOf(2)) === 'now' &&
         (await stateOf(3)) === 'wait' &&

@@ -86,4 +86,5 @@ It counts tickets per paying address. Someone with many funded wallets gets past
 
 - On a test network the site carries demo wallets whose keys are published in the page, and uses a hosted relayer run by the author on a free plan, which may be slow or stop. On a network with real coin there are no demo wallets.
 - The test dollar on the test network is a stand-in that anyone can mint.
+- Creating a sealed token from the site works where a relayer holds the key that the network's OpenFour Core takes creations from, which is possible on a developer-owned test set only. Such a token is created with the amounts of the deployment's first sealed token, priced in the network's coin, and a few an hour for one address. On OpenFour's own set a creation needs OpenFour's signature, and the guide says so.
 - The local setup and most tests run on a private copy of BNB Chain. OpenFour there is the deployed OpenFour; only the coin is not real.

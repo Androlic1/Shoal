@@ -22,6 +22,15 @@
 // handed over to be held is kept, and its random moment is counted from the
 // time claims open, never before it. GET /quote names that time.
 //
+// With LAUNCH_SIGNER_KEY, on a test network whose OpenFour Core takes that
+// key's signature, it also signs the creation of a sealed launch when asked
+// (POST /launch-signature): a creation with this deployment's SealedOpening
+// preset and amounts, whose opener is the wallet that will send it, and
+// nothing else. It writes what it signs itself, from a name, a symbol, a
+// sealed time and that wallet's address. The key signs and holds nothing.
+//   [LAUNCH_SIGNER_KEY=0x...] [LAUNCH_PRESET_ID=...] [LAUNCH_MAX_SUPPLY=...] [LAUNCH_SALE_AMOUNT=...] [LAUNCH_RAISE_AMOUNT=...]
+//   [LAUNCHES_PER_ADDRESS=3] [LAUNCHES_PER_HOUR=20] [LOCAL_COPY=1 for a private copy of a chain that keeps its id]
+//
 // It never learns which ticket a request spends, and cannot change where the
 // money goes. It does see the address of whoever connects to it; see THREAT_MODEL.md.
 import http from 'node:http'
@@ -42,6 +51,7 @@ import {
   type RelayInfo,
   type RelayRequest,
 } from '../sdk/src/relay.js'
+import { LaunchLimit, LaunchRefused, makeLaunchSigner, type LaunchSignerOptions } from '../sdk/src/launch.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute, executePrivately } from '../sdk/src/actions.js'
 import { shoalAbi } from '../sdk/src/abi.js'
@@ -71,6 +81,8 @@ export type RelayerOptions = {
   buysPerHour?: number
   /// The longest it holds a request before sending it, in seconds; 0 or absent for never.
   maxDelay?: number
+  /// Signs sealed launches, where the key and the deployment's preset are given and the chain is a test network.
+  launch?: LaunchSignerOptions
 }
 
 const MAX_BODY = 16_384
@@ -108,6 +120,8 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     coverGas: o.coverGas,
     gasPrice: o.gasPrice,
   }
+
+  const launches = makeLaunchSigner(ctx.publicClient, o.registry, o.shoal, o.launch ?? {})
 
   // One transaction at a time, so that nonces never collide.
   let queue: Promise<unknown> = Promise.resolve()
@@ -157,7 +171,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     }
     const [path, query = ''] = (req.url ?? '/').split('?')
     if (req.method === 'OPTIONS') return reply(204, {})
-    if (req.method === 'GET' && path === '/info') return reply(200, info)
+    if (req.method === 'GET' && path === '/info') return void launches.open().then((signsLaunches) => reply(200, { ...info, signsLaunches }))
     if (req.method === 'GET' && path === '/held') {
       const h = held.get(new URLSearchParams(query).get('id') ?? '')
       return h ? reply(200, h) : reply(404, { error: 'No such held request.' })
@@ -182,7 +196,8 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
       return
     }
     const wantsRun = path === '/run' && o.runBuys === true
-    if (req.method !== 'POST' || (path !== '/relay' && !wantsRun)) return reply(404, { error: 'Not found.' })
+    const wantsLaunch = path === '/launch-signature'
+    if (req.method !== 'POST' || (path !== '/relay' && !wantsRun && !wantsLaunch)) return reply(404, { error: 'Not found.' })
     if (!allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
 
     let size = 0
@@ -203,6 +218,18 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as RelayRequest
       } catch {
         return reply(400, { error: 'The request is not JSON.' })
+      }
+      if (wantsLaunch) {
+        launches.sign(who, body).then(
+          (signed) => reply(200, signed),
+          (e: unknown) => {
+            if (e instanceof LaunchLimit) return reply(429, { error: e.message })
+            if (e instanceof LaunchRefused) return reply(400, { error: e.message })
+            console.error('launch signature failed:', (e as Error).message)
+            reply(502, { error: 'The relayer could not sign the launch.' })
+          },
+        )
+        return
       }
       if (wantsRun) {
         const round = (body as unknown as { round?: unknown }).round
@@ -340,6 +367,19 @@ if (isMain) {
     console.error('FEE_BPS must be a whole number from 0 to 1000.')
     process.exit(2)
   }
+  const whole = (name: string): bigint | undefined => (/^\d{1,60}$/.test(process.env[name] ?? '') ? BigInt(process.env[name]!) : undefined)
+  const launchKey = process.env.LAUNCH_SIGNER_KEY
+  if (launchKey !== undefined && !/^0x[0-9a-fA-F]{64}$/.test(launchKey)) {
+    console.error('LAUNCH_SIGNER_KEY is not a private key.')
+    process.exit(2)
+  }
+  const [presetId, maxSupply, saleAmount, raiseAmount] = [whole('LAUNCH_PRESET_ID'), whole('LAUNCH_MAX_SUPPLY'), whole('LAUNCH_SALE_AMOUNT'), whole('LAUNCH_RAISE_AMOUNT')]
+  const signing =
+    presetId !== undefined && maxSupply !== undefined && saleAmount !== undefined && raiseAmount !== undefined ? { presetId, maxSupply, saleAmount, raiseAmount } : undefined
+  if (launchKey && !signing) {
+    console.error('With LAUNCH_SIGNER_KEY set LAUNCH_PRESET_ID, LAUNCH_MAX_SUPPLY, LAUNCH_SALE_AMOUNT and LAUNCH_RAISE_AMOUNT.')
+    process.exit(2)
+  }
   const port = Number(process.env.PORT ?? 8787)
   const { info } = await startRelayer(
     {
@@ -358,6 +398,13 @@ if (isMain) {
       runKey: /^0x[0-9a-fA-F]{64}$/.test(process.env.RUN_KEY ?? '') ? (process.env.RUN_KEY as Hex) : undefined,
       buysPerHour: /^\d{1,6}$/.test(process.env.BUYS_PER_HOUR ?? '') ? Number(process.env.BUYS_PER_HOUR) : undefined,
       maxDelay: /^\d{1,6}$/.test(process.env.MAX_DELAY ?? '') ? Number(process.env.MAX_DELAY) : undefined,
+      launch: {
+        key: launchKey as Hex | undefined,
+        signing,
+        perAddress: /^\d{1,6}$/.test(process.env.LAUNCHES_PER_ADDRESS ?? '') ? Number(process.env.LAUNCHES_PER_ADDRESS) : undefined,
+        perHour: /^\d{1,6}$/.test(process.env.LAUNCHES_PER_HOUR ?? '') ? Number(process.env.LAUNCHES_PER_HOUR) : undefined,
+        localCopy: process.env.LOCAL_COPY === '1',
+      },
     },
     port,
   )

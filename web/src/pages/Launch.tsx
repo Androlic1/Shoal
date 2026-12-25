@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Address, Hex } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
 import * as actions from '../../../sdk/src/actions'
-import { createSealedToken, readCreationTerms, readLaunch, type CreationTerms, type LaunchState } from '../../../sdk/src/launch'
+import { createSealedToken, isLaunchAskedFor, readCreationTerms, readLaunch, sendCreation, type CreationTerms, type LaunchState } from '../../../sdk/src/launch'
 import { readToken, type TokenInfo } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, Tx, useToast } from '../components/ui'
@@ -10,6 +9,7 @@ import { network } from '../config'
 import { publicClient } from '../lib/chain'
 import { duration, readAddress, reason, short, when } from '../lib/format'
 import { useNow } from '../lib/hooks'
+import { getRelayer } from '../lib/relayer'
 import { useWallet } from '../lib/wallet'
 import { RoundForm } from './NewRound'
 
@@ -123,40 +123,50 @@ function Start() {
     }
   }, [conf])
 
-  // Who can give the signature OpenFour's Core asks for: a key published for a local test chain, or the connected wallet if it is the signer itself.
-  const published = conf?.signerKey && terms && privateKeyToAccount(conf.signerKey).address.toLowerCase() === terms.signer.toLowerCase() ? conf.signerKey : null
+  // Who gives the signature OpenFour's Core asks for: the network's relayer where it says it signs launches, or the connected wallet if it is the signer itself.
+  const [relayerSigns, setRelayerSigns] = useState<boolean | undefined>(undefined)
+  useEffect(() => {
+    let live = true
+    const relayer = getRelayer()
+    if (!relayer?.launchSignature) return setRelayerSigns(false)
+    relayer.info().then(
+      (i) => live && setRelayerSigns(i.signsLaunches === true),
+      () => live && setRelayerSigns(false),
+    )
+    return () => {
+      live = false
+    }
+  }, [])
   const walletIsSigner = !!session && !!terms && session.address.toLowerCase() === terms.signer.toLowerCase()
   const available = !!conf && !!terms && terms.presetOpen
-  const canCreate = available && (published !== null || walletIsSigner)
-  const fieldsOk = name.trim().length > 0 && name.trim().length <= 32 && /^[A-Za-z0-9]{1,10}$/.test(symbol.trim())
+  const canCreate = available && (relayerSigns === true || walletIsSigner)
+  const fieldsOk = name.trim().length > 0 && name.trim().length <= 32 && /^[\x20-\x7e]+$/.test(name.trim()) && /^[A-Za-z0-9]{1,10}$/.test(symbol.trim())
 
   const create = async () => {
     if (!session || !conf || !terms || !canCreate || !fieldsOk) return
     setBusy(true)
     try {
-      const sign = (raw: Hex) =>
-        published ? privateKeyToAccount(published).signMessage({ message: { raw } }) : session.wallet.signMessage({ account: session.wallet.account!, message: { raw } })
-      const made = await createSealedToken(
-        { publicClient, wallet: session.wallet },
-        terms,
-        {
-          presetId: BigInt(conf.presetId),
-          name: name.trim(),
-          symbol: symbol.trim().toUpperCase(),
-          maxSupply: BigInt(conf.maxSupply),
-          saleAmount: BigInt(conf.saleAmount),
-          raiseAmount: BigInt(conf.raiseAmount),
-          sealedFor,
-        },
-        sign,
-      )
+      const ctx = { publicClient, wallet: session.wallet }
+      const amounts = { presetId: BigInt(conf.presetId), maxSupply: BigInt(conf.maxSupply), saleAmount: BigInt(conf.saleAmount), raiseAmount: BigInt(conf.raiseAmount) }
+      const asked = { name: name.trim(), symbol: symbol.trim().toUpperCase(), sealedFor }
+      let made: { hash: string; token: Address }
+      const ask = getRelayer()?.launchSignature
+      if (relayerSigns && ask) {
+        const request = { creator: session.address, ...asked }
+        const signed = await ask(request)
+        // The wallet sends the creation it asked for and no other.
+        if (!isLaunchAskedFor(signed, terms.wrappedNative, amounts, request)) throw new Error('The relayer signed another creation than the one asked for. Nothing was sent.')
+        made = await sendCreation(ctx, terms.core, signed.createArgs, signed.signature)
+      } else {
+        made = await createSealedToken(ctx, terms, { ...amounts, ...asked }, (raw: Hex) => session.wallet.signMessage({ account: session.wallet.account!, message: { raw } }))
+      }
       saveSent(made.token, { create: made.hash })
       try {
-        localStorage.setItem(startedKey, JSON.stringify([{ token: made.token, symbol: symbol.trim().toUpperCase(), opener: session.address }, ...loadStarted()].slice(0, 20)))
+        localStorage.setItem(startedKey, JSON.stringify([{ token: made.token, symbol: asked.symbol, opener: session.address }, ...loadStarted()].slice(0, 20)))
       } catch {
         // The address is in the page's own link from here on.
       }
-      toast({ kind: 'good', text: `${symbol.trim().toUpperCase()} is created, sealed.`, hash: made.hash })
+      toast({ kind: 'good', text: `${asked.symbol} is created, sealed.`, hash: made.hash })
       window.location.hash = `#/launch/${made.token}`
     } catch (e) {
       toast({ kind: 'bad', text: reason(e) })
@@ -172,11 +182,11 @@ function Start() {
           <div className="note warn" data-testid="launch-unavailable">
             A sealed token cannot be created on {network.name}: OpenFour has not registered the sealed-opening module here.
           </div>
-        ) : terms === undefined ? (
+        ) : terms === undefined || relayerSigns === undefined ? (
           <p className="muted">Asking OpenFour…</p>
         ) : (
           <>
-            {published === null && !walletIsSigner && (
+            {!relayerSigns && !walletIsSigner && (
               <div className="note warn" data-testid="launch-signer-only">
                 On {network.name}, OpenFour creates a token only with the signature of its signer, <Addr address={terms.signer} />, so only that wallet can do this step here.{' '}
                 {session ? 'The connected wallet is not it. ' : ''}With a token that was created for your wallet, continue below.
@@ -188,7 +198,7 @@ function Start() {
                 )}
               </div>
             )}
-            {(published !== null || walletIsSigner) && (
+            {(relayerSigns || walletIsSigner) && (
               <>
                 <div className="grid-form">
                   <label className="field">
@@ -216,6 +226,12 @@ function Start() {
                   <b>This cannot be changed later.</b> The connected wallet becomes the token's opener: the only one that can name its opening round. The token is priced in{' '}
                   {network.currency}.
                 </div>
+                {relayerSigns && (
+                  <p className="hint" data-testid="launch-signed-by">
+                    OpenFour takes a new token only with its signer's signature. On this test network the relayer signs the creation in OpenFour's place; on OpenFour's own set
+                    OpenFour signs.
+                  </p>
+                )}
                 {session ? (
                   <button type="button" className="btn primary big wide" onClick={() => void create()} disabled={!canCreate || !fieldsOk || busy} data-testid="launch-create">
                     <Busy busy={busy}>{busy ? 'Creating…' : 'Create the token'}</Busy>
@@ -229,7 +245,7 @@ function Start() {
             )}
           </>
         )}
-        <details className="more" open={!canCreate && terms !== undefined ? true : undefined}>
+        <details className="more" open={!canCreate && terms !== undefined && relayerSigns !== undefined ? true : undefined}>
           <summary data-testid="launch-continue">Continue a launch already started</summary>
           <div className="stack" style={{ marginTop: 12 }}>
             {started.length > 0 && (

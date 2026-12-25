@@ -11,6 +11,7 @@
 //   - after that the token is open to everyone.
 //
 //   RPC=...  REGISTRY=0x...  DEPLOYER_KEY_FILE=/path/outside/the/repo
+//   [SIGNER_KEY_FILE=...]  the key of the Core's signer, if its owner named one other than the deployer
 //   [SHOAL=0x...]      an existing Shoal; a new one is deployed if not given
 //   [BASE_PRESET=...]  the bonding preset to start from; the first one on the Registry if not given
 //   [SALE_SECONDS=45]  how long each round sells tickets
@@ -55,7 +56,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
 import { artifact, deployShoal } from './lib/deploy.js'
-import { launchToken } from './lib/openfour.js'
+import { creationSigner, launchToken } from './lib/openfour.js'
 
 const need = (name: string): string => {
   const v = process.env[name]
@@ -83,6 +84,8 @@ const publicClient = createPublicClient({ chain, transport: http(RPC) })
 const walletOf = (k: Hex) => createWalletClient({ account: privateKeyToAccount(k), chain, transport: http(RPC) })
 const opener = walletOf(fs.readFileSync(need('DEPLOYER_KEY_FILE'), 'utf8').trim() as Hex)
 const me = opener.account.address
+// Who signs token creations for the Core: the deployer, unless the Core's owner named another signer.
+const signer = creationSigner(opener, walletOf)
 // Someone else, who tries to get in first. A new key that holds a little coin for the attempt.
 const stranger = walletOf(generatePrivateKey())
 const start = await publicClient.getBalance({ address: me })
@@ -218,8 +221,8 @@ console.log(`module ${implementation}\npreset ${presetId} (from ${base.name}, ${
 const SEALED_FOR = 3600n
 const tradeParams = encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'uint64' }] }], [[me, SEALED_FOR]])
 const wbnb = await publicClient.readContract({ address: core, abi: coreAbi, functionName: 'wrappedNative' })
-// OpenFour's Core takes a creation signed by its signer, which on a developer-owned set is the deployer.
-const token = await launchToken(publicClient, opener, opener, core, {
+// OpenFour's Core takes a creation signed by its signer: on a developer-owned set the deployer, or the key its owner named.
+const token = await launchToken(publicClient, opener, signer, core, {
   presetId,
   name: process.env.TOKEN_NAME ?? 'Tide',
   symbol: process.env.TOKEN_SYMBOL ?? 'TIDE',
@@ -305,7 +308,7 @@ if (CROWD === 0) {
   // The token cannot be quoted while it is sealed. A second token made on the
   // base preset with the same supply and raise has the same curve and nothing
   // sold, so its price for the full pot is this token's opening price.
-  const twin = await launchToken(publicClient, opener, opener, core, {
+  const twin = await launchToken(publicClient, opener, signer, core, {
     presetId: baseId,
     name: 'Tide twin',
     symbol: 'TWIN',

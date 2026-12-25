@@ -3,7 +3,7 @@
 //   RPC=http://127.0.0.1:8547 npx tsx scripts/relayer-test.ts
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { createPublicClient, createTestClient, createWalletClient, erc20Abi, http, type Address, type Hex } from 'viem'
+import { createPublicClient, createTestClient, createWalletClient, erc20Abi, http, parseAbi, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { startRelayer } from '../relayer/server.js'
 import * as sdk from '../sdk/src/index.js'
@@ -15,6 +15,7 @@ const net = JSON.parse(readFileSync(new URL('../web/src/deployments/local.genera
   registry: Address
   tokens: { address: Address }[]
   demo: { relayerKey: Hex; wallets: Hex[] }
+  sealed: { presetId: string; maxSupply: string; saleAmount: string; raiseAmount: string; signerKey: Hex }
 }
 const ARTIFACTS = { base: new URL('../web/public/artifacts', import.meta.url).pathname }
 const publicClient = createPublicClient({ transport: http(RPC) })
@@ -565,6 +566,162 @@ try {
     } finally {
       plain.server.close()
       endpoint.close()
+    }
+  }
+
+  // ---- signing sealed launches: one kind of creation, on a test network, for the wallet that will send it
+  {
+    const ask = (at: string, body: unknown) => fetch(`${at}/launch-signature`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const why = async (r: Response) => ((await r.json()) as { error?: string }).error ?? ''
+    const creator = privateKeyToAccount(generatePrivateKey())
+    const good = { creator: creator.address, name: 'Reef', symbol: 'REEF', sealedFor: 86_400 }
+    check('A relayer without a signing key says it signs no launches', (await client.info()).signsLaunches === false)
+    {
+      const r = await ask(base, good)
+      check('And refuses to sign one', r.status === 400 && /not signed here/.test(await why(r)))
+    }
+    const signing = {
+      presetId: BigInt(net.sealed.presetId),
+      maxSupply: BigInt(net.sealed.maxSupply),
+      saleAmount: BigInt(net.sealed.saleAmount),
+      raiseAmount: BigInt(net.sealed.raiseAmount),
+    }
+    const common = { rpcUrl: RPC, shoal: net.shoal, registry: net.registry, key: net.demo.relayerKey, feeBps: 100, gift: GIFT, origin: '*', perMinute: 1000 }
+    const start = (port: number, launch: Parameters<typeof startRelayer>[0]['launch']) => startRelayer({ ...common, launch }, port)
+    const chainId = await publicClient.getChainId()
+    const live = await sdk.readOpenFourToken(publicClient, net.registry, net.tokens[0]!.address)
+    const strict = await start(8811, { key: net.sealed.signerKey, signing })
+    const stranger = await start(8812, { key: generatePrivateKey(), signing, localCopy: true })
+    const otherPreset = await start(8813, { key: net.sealed.signerKey, signing: { ...signing, presetId: live.presetId }, localCopy: true })
+    const signerHere = await start(8814, { key: net.sealed.signerKey, signing, localCopy: true, perAddress: 100, perHour: 100 })
+    const fewEach = await start(8815, { key: net.sealed.signerKey, signing, localCopy: true, perAddress: 2, perHour: 100 })
+    const fewInAll = await start(8816, { key: net.sealed.signerKey, signing, localCopy: true, perAddress: 100, perHour: 2 })
+    try {
+      if (!sdk.TEST_CHAINS.includes(chainId)) {
+        const r = await ask('http://127.0.0.1:8811', good)
+        check(
+          'On a chain that is not a test network no launch is signed, and /info says so',
+          r.status === 400 && /test network only/.test(await why(r)) && (await new sdk.RelayerClient('http://127.0.0.1:8811').info()).signsLaunches === false,
+        )
+      }
+      {
+        const r = await ask('http://127.0.0.1:8812', good)
+        check(
+          "A key that is not the Core's signer signs nothing, and /info says so",
+          r.status === 400 && /does not take this signer/.test(await why(r)) && (await new sdk.RelayerClient('http://127.0.0.1:8812').info()).signsLaunches === false,
+        )
+      }
+      {
+        const r = await ask('http://127.0.0.1:8813', good)
+        const said = await why(r)
+        check('A preset whose trade module is not the sealed-opening module of this Shoal is refused', r.status === 400 && /not the sealed-opening module/.test(said), said)
+      }
+      const at = 'http://127.0.0.1:8814'
+      const signerClient = new sdk.RelayerClient(at)
+      check('A relayer with the key the Core takes says it signs launches', (await signerClient.info()).signsLaunches === true)
+      const refusals: [string, unknown, RegExp][] = [
+        ['a creator that is not an address', { ...good, creator: '0x1234' }, /creator/],
+        ['the zero address as creator', { ...good, creator: '0x0000000000000000000000000000000000000000' }, /creator/],
+        ['a name that is too long', { ...good, name: 'x'.repeat(33) }, /name/],
+        ['a name with a line break', { ...good, name: 'Reef\nReef' }, /name/],
+        ['an empty name', { ...good, name: '' }, /name/],
+        ['a symbol that is not capital letters and digits', { ...good, symbol: 'reef!' }, /symbol/],
+        ['a symbol that is too long', { ...good, symbol: 'ABCDEFGHIJK' }, /symbol/],
+        ["a sealed time past the module's limit", { ...good, sealedFor: sdk.MAX_SEALED_TIME + 1 }, /sealed time/],
+        ['a sealed time too short for a round', { ...good, sealedFor: 60 }, /sealed time/],
+        ['a sealed time that is not a whole number', { ...good, sealedFor: 3600.5 }, /sealed time/],
+        ["creation arguments of the sender's own", { ...good, createArgs: '0x1234' }, /nothing else/],
+        ["a preset of the sender's choosing", { ...good, presetId: '1' }, /nothing else/],
+        ['a body that is not a request', [good], /must name/],
+      ]
+      for (const [what, body, reason] of refusals) {
+        const r = await ask(at, body)
+        const said = await why(r)
+        check(`It does not sign for ${what}`, r.status === 400 && reason.test(said), said)
+      }
+      const signed = await signerClient.launchSignature(good)
+      const terms = await sdk.readCreationTerms(publicClient, net.registry, signing.presetId)
+      check(
+        'A good request is signed: this preset and these amounts, with the creator as opener, valid for a quarter of an hour',
+        sdk.isLaunchAskedFor(signed, terms.wrappedNative, signing, good) &&
+          signed.signer === privateKeyToAccount(net.sealed.signerKey).address &&
+          signed.validUntil - Number((await publicClient.getBlock()).timestamp) <= sdk.LAUNCH_VALID_FOR,
+      )
+      check(
+        'What it signed is not the creation of another name, creator or sealed time',
+        !sdk.isLaunchAskedFor(signed, terms.wrappedNative, signing, { ...good, name: 'Reef 2' }) &&
+          !sdk.isLaunchAskedFor(signed, terms.wrappedNative, signing, { ...good, creator: info.relayer }) &&
+          !sdk.isLaunchAskedFor(signed, terms.wrappedNative, signing, { ...good, sealedFor: 3600 }),
+      )
+      {
+        const raw = await (await ask(at, { ...good, symbol: 'REEF2' })).text()
+        const key = net.sealed.signerKey.slice(2).toLowerCase()
+        check('Neither the answer nor /info carries the key', !raw.toLowerCase().includes(key) && !(await (await fetch(`${at}/info`)).text()).toLowerCase().includes(key))
+      }
+      const createAbi = parseAbi([
+        'function createToken(bytes createArgs, bytes signature) payable returns (address)',
+        'function buyByBudget(address token, uint256 maxPayAmount, uint256 minAmountOut, uint256 options, bytes proof) payable',
+      ])
+      const wrong = await publicClient
+        .simulateContract({ address: terms.core, abi: createAbi, functionName: 'createToken', args: [signed.createArgs, signed.signature], account: info.relayer })
+        .then(
+          () => false,
+          () => true,
+        )
+      check('The signature serves the creator only: the Core refuses it from another wallet', wrong)
+      const testClient = createTestClient({ mode: 'anvil', transport: http(RPC) })
+      await testClient.setBalance({ address: creator.address, value: 10n ** 17n })
+      const chain = { id: chainId, name: 'local', nativeCurrency: { name: 'BNB', symbol: 'BNB', decimals: 18 }, rpcUrls: { default: { http: [RPC] } } }
+      const wallet = createWalletClient({ account: creator, chain, transport: http(RPC) })
+      const made = await sdk.sendCreation({ publicClient, wallet }, terms.core, signed.createArgs, signed.signature)
+      const launch = await sdk.readLaunch(publicClient, net.registry, net.shoal, made.token)
+      check(
+        "A wallet that is not the Core's signer creates the sealed token with it, and is its opener",
+        creator.address !== terms.signer && launch !== null && launch.sealed.opener === creator.address && !launch.sealed.opened,
+      )
+      const bought = await publicClient
+        .simulateContract({
+          address: terms.core,
+          abi: createAbi,
+          functionName: 'buyByBudget',
+          args: [made.token, 10n ** 15n, 0n, 0n, '0x'],
+          value: 10n ** 15n,
+          account: creator.address,
+        })
+        .then(
+          () => true,
+          () => false,
+        )
+      check('The new token cannot be bought directly, not even by its creator', !bought)
+      const again = await sdk.sendCreation({ publicClient, wallet }, terms.core, signed.createArgs, signed.signature).then(
+        () => 'created',
+        () => 'refused',
+      )
+      check('One signature makes one token', again === 'refused')
+      {
+        const each = 'http://127.0.0.1:8815'
+        const first = [(await ask(each, good)).status, (await ask(each, { ...good, symbol: 'B' })).status]
+        const third = await ask(each, { ...good, symbol: 'C' })
+        check(
+          'One address gets so many signatures an hour and then waits',
+          first.every((x) => x === 200) && third.status === 429 && /this address/.test(await why(third)),
+          `${first} ${third.status}`,
+        )
+        const refusedFree = await ask(each, { ...good, name: '' })
+        check('A request that is wrong is still told what is wrong', refusedFree.status === 400)
+      }
+      {
+        const all = 'http://127.0.0.1:8816'
+        const first = [(await ask(all, good)).status, (await ask(all, { ...good, symbol: 'B' })).status]
+        const third = await ask(all, { ...good, symbol: 'C' })
+        check(
+          'The signer signs so many launches an hour in all',
+          first.every((x) => x === 200) && third.status === 429 && /for this hour/.test(await why(third)),
+          `${first} ${third.status}`,
+        )
+      }
+    } finally {
+      for (const x of [strict, stranger, otherPreset, signerHere, fewEach, fewInAll]) x.server.close()
     }
   }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { encodeAbiParameters, keccak256, zeroAddress, type Address } from 'viem'
+import { encodeAbiParameters, getAddress, keccak256, recoverMessageAddress, zeroAddress, type Address, type PublicClient } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import * as sdk from '../src/index.js'
 
@@ -693,5 +693,141 @@ describe('a sealed launch', () => {
     expect(digest).toBe(sdk.creationDigest(56, TO, args))
     const others = [sdk.creationDigest(97, TO, args), sdk.creationDigest(56, RELAYER, args), sdk.creationDigest(56, TO, sdk.encodeCreateArgs({ ...l, symbol: 'EBB' }, 1n, 2n))]
     expect(new Set([digest, ...others]).size).toBe(4)
+  })
+})
+
+describe('the signer of sealed launches', () => {
+  const key = keccak256('0x02')
+  const launchSigner = privateKeyToAccount(key)
+  const signing = { presetId: 7n, maxSupply: 10n, saleAmount: 8n, raiseAmount: 3n }
+  const WRAPPED = '0x00000000000000000000000000000000000000d1' as Address
+  const CORE = '0x00000000000000000000000000000000000000d2' as Address
+  const MODULE = '0x00000000000000000000000000000000000000d3' as Address
+  const REGISTRY = '0x00000000000000000000000000000000000000d4' as Address
+  const good = { creator: TO, name: 'Tide', symbol: 'TIDE', sealedFor: 86_400 }
+  /// A chain as the signer reads it, with one thing changed at a time.
+  const chain = (
+    o: { chainId?: number; signer?: Address; active?: boolean; createEnabled?: boolean; tag?: string; shoal?: Address; noPreset?: boolean; noModule?: boolean } = {},
+  ) =>
+    ({
+      getChainId: async () => o.chainId ?? 97,
+      getBlock: async () => ({ timestamp: 1_000_000n }),
+      readContract: async ({ functionName, address }: { functionName: string; address: Address }) => {
+        if ((functionName === 'descriptor' || functionName === 'shoal') && address !== MODULE) throw new Error('no contract there')
+        if (functionName === 'openFourCore') return CORE
+        if (functionName === 'signer') return o.signer ?? launchSigner.address
+        if (functionName === 'wrappedNative') return WRAPPED
+        if (functionName === 'getPreset') {
+          if (o.noPreset) throw new Error('no such preset')
+          return { id: 7n, active: o.active ?? true, createEnabled: o.createEnabled ?? true, tradeModuleId: keccak256('0x03') }
+        }
+        if (functionName === 'getModuleImplementation') {
+          if (o.noModule) throw new Error('no such module')
+          return MODULE
+        }
+        if (functionName === 'descriptor') return ['0x0000000000000000', o.tag ?? sdk.SEALED_OPENING_TAG, '2.0.0']
+        if (functionName === 'shoal') return o.shoal ?? SHOAL
+        throw new Error(`unexpected read ${functionName}`)
+      },
+    }) as unknown as PublicClient
+  const desk = (o: Parameters<typeof chain>[0] = {}, localCopy = false) => sdk.openLaunchDesk(chain(o), REGISTRY, SHOAL, signing, launchSigner.address, localCopy)
+
+  it('reads a request of four sane values and nothing else', () => {
+    expect(sdk.readLaunchRequest(good)).toEqual({ ...good, creator: getAddress(TO) })
+    expect(sdk.readLaunchRequest({ ...good, creator: `0x${TO.slice(2).toUpperCase()}` }).creator).toBe(getAddress(TO))
+    const refused: [unknown, string][] = [
+      [null, 'must name'],
+      ['x', 'must name'],
+      [[good], 'must name'],
+      [{ ...good, creator: '0x12' }, 'creator'],
+      [{ ...good, creator: zeroAddress }, 'creator'],
+      [{ ...good, creator: 5 }, 'creator'],
+      [{ ...good, name: '' }, 'name'],
+      [{ ...good, name: ' Tide' }, 'name'],
+      [{ ...good, name: 'x'.repeat(33) }, 'name'],
+      [{ ...good, name: 'Ti\nde' }, 'name'],
+      [{ ...good, name: 'Ti\u202ede' }, 'name'],
+      [{ ...good, symbol: 'tide' }, 'symbol'],
+      [{ ...good, symbol: '' }, 'symbol'],
+      [{ ...good, symbol: 'ABCDEFGHIJK' }, 'symbol'],
+      [{ ...good, symbol: 'TI DE' }, 'symbol'],
+      [{ ...good, sealedFor: sdk.MIN_SEALED_TIME - 1 }, 'sealed time'],
+      [{ ...good, sealedFor: sdk.MAX_SEALED_TIME + 1 }, 'sealed time'],
+      [{ ...good, sealedFor: 3600.5 }, 'sealed time'],
+      [{ ...good, sealedFor: '86400' }, 'sealed time'],
+      [{ ...good, createArgs: '0x00' }, 'nothing else'],
+      [{ ...good, presetId: 1 }, 'nothing else'],
+    ]
+    for (const [body, why] of refused) expect(() => sdk.readLaunchRequest(body), JSON.stringify(body)).toThrow(why)
+    expect(() => sdk.readLaunchRequest({ ...good, name: '' })).toThrow(sdk.LaunchRefused)
+  })
+
+  it('opens only on a test network, for the sealed preset of this Shoal, where the Core takes its signature', async () => {
+    await expect(desk()).resolves.toEqual({ chainId: 97, core: CORE, wrappedNative: WRAPPED, signer: launchSigner.address })
+    await expect(desk({ chainId: 56 })).rejects.toThrow('test network only')
+    await expect(desk({ chainId: 56 }, true)).resolves.toMatchObject({ chainId: 56 })
+    await expect(desk({ noPreset: true })).rejects.toThrow('preset is not open')
+    await expect(desk({ active: false })).rejects.toThrow('preset is not open')
+    await expect(desk({ createEnabled: false })).rejects.toThrow('preset is not open')
+    await expect(desk({ noModule: true })).rejects.toThrow('not the sealed-opening module')
+    await expect(desk({ tag: 'module.trade.bonding_v1' })).rejects.toThrow('not the sealed-opening module')
+    await expect(desk({ shoal: OTHER })).rejects.toThrow('not the sealed-opening module')
+    await expect(desk({ signer: RELAYER })).rejects.toThrow("does not take this signer's signature")
+    await expect(desk({ signer: RELAYER })).rejects.toThrow(sdk.LaunchRefused)
+  })
+
+  it('signs the creation it wrote itself: this preset, these amounts, the creator as opener', async () => {
+    const at = await desk()
+    const signed = await sdk.signLaunch(at, signing, good, 1_000_000, 42n, (raw) => launchSigner.signMessage({ message: { raw } }))
+    expect(signed.validUntil).toBe(1_000_000 + sdk.LAUNCH_VALID_FOR)
+    expect(signed.createArgs).toBe(
+      sdk.encodeCreateArgs({ ...signing, name: 'Tide', symbol: 'TIDE', quoteAsset: WRAPPED, tradeParams: sdk.sealedTradeParams(TO, 86_400) }, 42n, BigInt(signed.validUntil)),
+    )
+    expect(await recoverMessageAddress({ message: { raw: sdk.creationDigest(97, TO, signed.createArgs) }, signature: signed.signature })).toBe(launchSigner.address)
+    // Not a signature for another wallet or another chain.
+    expect(await recoverMessageAddress({ message: { raw: sdk.creationDigest(97, RELAYER, signed.createArgs) }, signature: signed.signature })).not.toBe(launchSigner.address)
+    expect(await recoverMessageAddress({ message: { raw: sdk.creationDigest(56, TO, signed.createArgs) }, signature: signed.signature })).not.toBe(launchSigner.address)
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, signing, good)).toBe(true)
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, signing, { ...good, name: 'Ebb' })).toBe(false)
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, signing, { ...good, creator: RELAYER })).toBe(false)
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, { ...signing, presetId: 8n }, good)).toBe(false)
+    expect(sdk.isLaunchAskedFor(signed, OTHER, signing, good)).toBe(false)
+    expect(sdk.isLaunchAskedFor({ ...signed, createArgs: '0x1234' }, WRAPPED, signing, good)).toBe(false)
+    await expect(sdk.signLaunch(at, signing, { ...good, symbol: 'tide' }, 1_000_000, 42n, async () => '0x')).rejects.toThrow(sdk.LaunchRefused)
+  })
+
+  it('signs so many an hour for one address and so many in all', () => {
+    const b = new sdk.LaunchBudget(2, 3)
+    const t = 1_000_000_000
+    expect(b.take('a', t)).toBeNull()
+    expect(b.take('a', t + 1)).toBeNull()
+    expect(b.take('a', t + 2)).toContain('this address')
+    expect(b.take('b', t + 3)).toBeNull()
+    expect(b.take('c', t + 4)).toContain('for this hour')
+    // A refusal uses up nothing, and an hour later there is room again.
+    expect(b.take('a', t + 3_600_001)).toBeNull()
+    expect(b.take('c', t + 3_600_002)).toBeNull()
+  })
+
+  it('signs nothing without a key, and nothing where it may not', async () => {
+    const none = sdk.makeLaunchSigner(chain(), REGISTRY, SHOAL, { signing })
+    expect(await none.open()).toBe(false)
+    await expect(none.sign('a', good)).rejects.toThrow('not signed here')
+    const noAmounts = sdk.makeLaunchSigner(chain(), REGISTRY, SHOAL, { key })
+    expect(await noAmounts.open()).toBe(false)
+    await expect(noAmounts.sign('a', good)).rejects.toThrow('not signed here')
+    const mainnet = sdk.makeLaunchSigner(chain({ chainId: 56 }), REGISTRY, SHOAL, { key, signing })
+    expect(await mainnet.open()).toBe(false)
+    await expect(mainnet.sign('a', good)).rejects.toThrow('test network only')
+    const here = sdk.makeLaunchSigner(chain(), REGISTRY, SHOAL, { key, signing, perAddress: 1, perHour: 5 })
+    expect(await here.open()).toBe(true)
+    // A request that is wrong is refused before it is counted.
+    await expect(here.sign('a', { ...good, name: '' })).rejects.toThrow('name')
+    const signed = await here.sign('a', good)
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, signing, good)).toBe(true)
+    expect(JSON.stringify(signed).toLowerCase()).not.toContain(key.slice(2))
+    await expect(here.sign('a', good)).rejects.toThrow(sdk.LaunchLimit)
+    // Each signature is for a request of its own.
+    expect((await here.sign('b', good)).createArgs).not.toBe(signed.createArgs)
   })
 })
