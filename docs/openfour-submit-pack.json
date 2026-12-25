@@ -1,7 +1,7 @@
 {
   "kind": "openfour-submit-pack",
   "version": "1",
-  "gitRev": "710a35d7aa83b56671bd68798045a7be368492c0",
+  "gitRev": "23337e0f7d91a78a5d769f588f810494ccbd2870",
   "chainId": 97,
   "preset": {
     "id": "shoal-sealed-opening-v2",
