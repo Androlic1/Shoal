@@ -1,5 +1,5 @@
 // Sets up a local copy of BNB Chain for the web app: deploys Shoal against the
-// live OpenFour, funds demo wallets, opens a few rounds in different states,
+// live OpenFour, funds demo wallets, opens a few rounds in different states and on different terms,
 // and writes web/src/deployments/local.generated.json.
 //   anvil --fork-url <bsc rpc> --port 8547 --block-time 1
 //   TOKEN=0x... npx tsx scripts/local.ts
@@ -73,6 +73,26 @@ if (process.env.SEED !== '0') {
   await test.increaseTime({ seconds: 45 })
   await test.mine({ blocks: 1 })
   await sdk.execute(ctx(keys.deployer), bought)
+  // Three claims in the bought round before anyone opens the site: the third demo wallet sends three of its four
+  // tickets to new addresses through the relayer, each with a gift of coin. The addresses then do nothing.
+  {
+    const relayer = privateKeyToAccount(keys.relayer).address
+    const relayCtx = { publicClient, wallet: walletOf(keys.relayer), shoal, registry: REGISTRY, chainId, feeBps: 100, gift: 20_000_000_000_000n, coverGas: false }
+    const round = await sdk.readRound(publicClient, shoal, bought)
+    const all = await sdk.readTickets(publicClient, shoal, bought)
+    const held = sdk.findTickets(await vaultOf(keys.demo[2]!), bought, all)
+    const quote = await sdk.quoteSpend({ ...relayCtx, relayer }, round, 'claim', true)
+    for (const t of held.slice(0, 3)) {
+      const to = privateKeyToAccount(keccak256(toHex(`shoal-local-receiver-${t.n}`))).address
+      const proof = await sdk.proveSpend(
+        t.identity,
+        all,
+        { chainId, shoal, round: bought, action: sdk.ACTION_CLAIM, to, relayer, ...quote },
+        { base: new URL('../web/public/artifacts', import.meta.url).pathname },
+      )
+      await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, bought, 'claim', to, relayer, quote, proof))
+    }
+  }
   const live = await open(3, 1800n)
   await buy(live, keys.demo[1]!, 2)
   await buy(live, keys.demo[2]!, 1)
@@ -133,6 +153,24 @@ if (process.env.SEED !== '0') {
   await sdk.buyTickets(ctx(keys.demo[2]!), id, sdk.nextCommitments(await vaultOf(keys.demo[2]!), id, [], 1), DOLLARS, dollar)
   tokens.push({ address: priced, note: 'A token priced in test dollars' })
   console.log(`round ${id}: open, for ${priced}, paid in test dollars ${dollar}`)
+
+  // A round for invited wallets only, opened by the first demo wallet for itself and the third,
+  // and a bought round that keeps its shares back for an hour after its buy.
+  const terms = { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: fair, minTickets: 2, maxTickets: 200 }
+  const t2 = await now()
+  const listed = await sdk.createRound(ctx(keys.demo[0]!), {
+    ...terms,
+    commitEnd: t2 + 1800n,
+    executeEnd: t2 + 1800n + 3600n,
+    invited: [privateKeyToAccount(keys.demo[0]!).address, privateKeyToAccount(keys.demo[2]!).address],
+  })
+  const slow = await sdk.createRound(ctx(keys.deployer), { ...terms, commitEnd: t2 + 40n, executeEnd: t2 + 40n + 3600n, claimDelay: 3600 })
+  await buy(slow.id, keys.demo[0]!, 2)
+  await buy(slow.id, keys.demo[2]!, 1)
+  await test.increaseTime({ seconds: 45 })
+  await test.mine({ blocks: 1 })
+  await sdk.execute(ctx(keys.deployer), slow.id)
+  console.log(`round ${listed.id}: open, for invited wallets only; round ${slow.id}: bought, claims open an hour after the buy`)
 }
 
 const file = {

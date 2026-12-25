@@ -448,7 +448,9 @@ input.bad {
   }
   .nav.mobile {
     display: flex;
-    overflow-x: auto;
+    /* Every link stays on the screen: a narrow phone gets a second row, not a row that scrolls sideways. */
+    flex-wrap: wrap;
+    row-gap: 2px;
     margin: 0;
     padding: 8px 20px;
     border-bottom: 1px solid var(--line);

@@ -50,6 +50,9 @@ contract Shoal {
         uint32 tickets;
         uint32 spent; // tickets claimed or paid back
         bool bought;
+        uint32 invited; // how many wallets are invited; zero for a round open to all
+        uint32 claimDelay; // seconds after the buy before shares can be claimed
+        uint64 boughtAt; // when the buy was made; zero until then
         uint256 ticketSize; // what one ticket costs, in the native coin or the quote asset
         uint256 minTokensPerTicket; // price limit: the buy fails below this
         uint256 tokensPerTicket; // set by the buy
@@ -75,6 +78,10 @@ contract Shoal {
     /// How long after the sale closes only the round's runner may make the buy.
     uint256 public constant RUNNER_TIME = 5 minutes;
     uint256 public constant MAX_EXECUTE_TIME = 7 days;
+    /// The longest a round may keep its shares back after the buy.
+    uint256 public constant MAX_CLAIM_DELAY = 30 days;
+    /// One call names at most this many invited wallets; `invite` adds more.
+    uint256 public constant MAX_INVITES_PER_CALL = 300;
     /// With the empty first leaf this fills a tree of depth 12, which keeps the
     /// tree cheap to rebuild and the proof quick to make in a browser.
     uint32 public constant MAX_TICKETS = 4_095;
@@ -83,12 +90,10 @@ contract Shoal {
 
     /// The first leaf of every round's tree. It is a hash of a fixed text, so
     /// nobody knows an identity behind it and it can never be spent. It is there
-    /// so that a round with a single ticket still has a tree a proof can use,
-    /// and that ticket can be paid back.
+    /// so that a round with a single ticket still has a tree a proof can use.
     uint256 public constant EMPTY_LEAF = uint256(keccak256("shoal.empty-leaf")) >> 8;
 
     uint8 private constant ACTION_CLAIM = 1;
-    uint8 private constant ACTION_REFUND = 2;
 
     IOpenFourRegistry public immutable registry;
     ISemaphoreVerifier public immutable verifier;
@@ -104,14 +109,17 @@ contract Shoal {
     /// round => its tickets in order, so that anyone can rebuild the tree from
     /// the contract alone, without an indexer.
     mapping(uint256 => uint256[]) private _tickets;
-    /// round => nullifier => used. One ticket is spent once: claimed or paid back.
     /// Who paid for each ticket, in ticket order. Public on chain anyway; kept
     /// readable so that a holder's own disclosure can be checked without logs.
     mapping(uint256 => address[]) private _payers;
-    /// Where each spent ticket's payout went, by nullifier. Zero if unspent.
+    /// Where each claimed ticket's share went, by nullifier. Zero if unclaimed.
     mapping(uint256 => mapping(uint256 => address)) private _paidTo;
-    /// round => wallet => tickets it bought, for the per-wallet limit.
+    /// round => wallet => tickets it bought, for the per-wallet limit. Set to
+    /// zero when a failed round pays the wallet back.
     mapping(uint256 => mapping(address => uint32)) private _boughtBy;
+
+    /// round => wallet => invited. Read only for a round that has invitations.
+    mapping(uint256 => mapping(address => bool)) private _invited;
 
     /// token => creator => a round that creator opened for the token has made
     /// its buy. A trade module reads it to know that a launch has opened.
@@ -134,8 +142,12 @@ contract Shoal {
         address quote,
         uint32 maxPerWallet,
         uint32 minWallets,
-        address runner
+        address runner,
+        uint32 claimDelay
     );
+    /// Wallets named as invited, at creation or later by the opener. One
+    /// event per call, so that the whole list can be read from the logs.
+    event Invited(uint256 indexed id, address[] wallets);
     event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer);
     event Bought(
         uint256 indexed id,
@@ -155,9 +167,7 @@ contract Shoal {
         uint256 back,
         uint256 gift
     );
-    event Refunded(
-        uint256 indexed id, uint256 nullifier, address indexed to, address indexed relayer, uint256 amount, uint256 fee
-    );
+    event Refunded(uint256 indexed id, address indexed payer, uint256 tickets, uint256 amount);
 
     // ----------------------------------------------------------------- errors
 
@@ -179,6 +189,13 @@ contract Shoal {
     error WrongDepth();
     error WrongMessage();
     error TicketAlreadySpent();
+    error NothingToRefund();
+    error NotInvited();
+    error NotInviteOnly();
+    error NotTheOpener();
+    error BadInviteCount();
+    error TooFewInvited();
+    error ClaimsNotOpen(uint256 openAt);
     error InvalidProof();
     error FeeTooHigh();
     error NoRecipient();
@@ -226,6 +243,16 @@ contract Shoal {
     ///        sell in one transaction, taking what the price limit allows. A
     ///        runner that sends the buy privately leaves no such opening. If
     ///        the runner does nothing, anyone may make the buy afterwards.
+    /// @param claimDelay seconds after the buy before a share can be claimed,
+    ///        zero for at once. Nobody who backed the round can sell in that
+    ///        time, and no claim comes right after the buy, where it would
+    ///        stand out. A failed round pays back without any wait.
+    /// @param invited the only wallets that may buy tickets, or none for a
+    ///        round open to all. Where being first to the tickets decides who
+    ///        holds a launch, a list keeps bots from taking them all. The
+    ///        opener may add wallets with `invite` while tickets are sold; a
+    ///        wallet is never taken off, and a round opened to all stays so.
+    ///        With a least number of wallets, at least that many are invited.
     function createRound(
         address token,
         uint256 ticketSize,
@@ -236,7 +263,9 @@ contract Shoal {
         uint64 executeEnd,
         uint32 maxPerWallet,
         uint32 minWallets,
-        address runner
+        address runner,
+        uint32 claimDelay,
+        address[] calldata invited
     ) external returns (uint256 id) {
         address core = registry.openFourCore();
         address quote = _requireTradable(core, token);
@@ -249,6 +278,7 @@ contract Shoal {
         }
         if (commitEnd <= block.timestamp || commitEnd > block.timestamp + MAX_COMMIT_TIME) revert BadTimes();
         if (executeEnd < commitEnd + MIN_EXECUTE_TIME || executeEnd > commitEnd + MAX_EXECUTE_TIME) revert BadTimes();
+        if (claimDelay > MAX_CLAIM_DELAY) revert BadTimes();
 
         id = ++roundCount;
         Round storage r = _rounds[id];
@@ -265,7 +295,13 @@ contract Shoal {
         r.maxTickets = maxTickets;
         r.ticketSize = ticketSize;
         r.minTokensPerTicket = minTokensPerTicket;
+        r.claimDelay = claimDelay;
         _trees[id]._insert(EMPTY_LEAF);
+        if (invited.length != 0) {
+            // A round that needs more wallets than may buy could never make its buy.
+            uint32 count = _invite(id, r, invited);
+            if (count == 0 || count < minWallets) revert TooFewInvited();
+        }
 
         emit RoundCreated(
             id,
@@ -280,8 +316,22 @@ contract Shoal {
             quote,
             maxPerWallet,
             minWallets,
-            runner
+            runner,
+            claimDelay
         );
+    }
+
+    /// Adds invited wallets to a round that has invitations, while its
+    /// tickets are sold. Only the round's opener may, and only to widen the
+    /// list: no wallet is taken off, and a round opened to all cannot be
+    /// closed to a list afterwards.
+    function invite(uint256 id, address[] calldata wallets) external {
+        Round storage r = _rounds[id];
+        State s = _state(r);
+        if (s != State.Open) revert WrongState(s);
+        if (msg.sender != r.creator) revert NotTheOpener();
+        if (r.invited == 0) revert NotInviteOnly();
+        _invite(id, r, wallets);
     }
 
     /// Buys one ticket per commitment. A commitment is the public part of a
@@ -293,6 +343,7 @@ contract Shoal {
         uint256 n = commitments.length;
         if (n == 0 || n > MAX_TICKETS_PER_CALL) revert TooManyTickets();
         if (uint256(r.tickets) + n > r.maxTickets) revert RoundFull();
+        if (r.invited != 0 && !_invited[id][msg.sender]) revert NotInvited();
         uint256 mine = _boughtBy[id][msg.sender];
         if (mine == 0) r.wallets += 1;
         mine += n;
@@ -355,6 +406,7 @@ contract Shoal {
         if (bought < minOut) revert NothingBought();
 
         r.bought = true;
+        r.boughtAt = uint64(block.timestamp);
         opened[r.token][r.creator] = true;
         r.tokensPerTicket = bought / tickets;
         r.backPerTicket = back / tickets;
@@ -374,6 +426,9 @@ contract Shoal {
     /// in. `gift` is native coin the sender adds for `to`, so that a new address can
     /// pay network fees without ever being funded from its owner's old wallet.
     /// A relayer adds it and is paid for it inside `feeTokens`.
+    ///
+    /// A round opened with a claim delay pays no share before the buy's time
+    /// plus that delay.
     function claim(uint256 id, Proof calldata proof, address to, address relayer, uint256 feeTokens, uint256 gift)
         external
         payable
@@ -382,6 +437,8 @@ contract Shoal {
         Round storage r = _rounds[id];
         State s = _state(r);
         if (s != State.Bought) revert WrongState(s);
+        uint256 openAt = uint256(r.boughtAt) + r.claimDelay;
+        if (block.timestamp < openAt) revert ClaimsNotOpen(openAt);
         if (to == address(0)) revert NoRecipient();
         if (msg.value != gift) revert WrongValue();
         uint256 share = r.tokensPerTicket;
@@ -404,25 +461,28 @@ contract Shoal {
         }
     }
 
-    /// Pays one ticket back from a round whose buy was never made.
-    function refund(uint256 id, Proof calldata proof, address to, address relayer, uint256 fee) external nonReentrant {
+    /// Pays back every ticket `payer` bought in a round whose buy was never
+    /// made. The money goes only to the wallet that paid it, so a failed round
+    /// cannot be used to move money from one wallet to another. Anyone may
+    /// send the call; it needs no proof and no ticket key, and it shows nothing
+    /// new, since which wallet bought how many tickets is public already.
+    function refund(uint256 id, address payer) external nonReentrant {
         Round storage r = _rounds[id];
         State s = _state(r);
         if (s != State.Failed) revert WrongState(s);
-        if (to == address(0)) revert NoRecipient();
-        uint256 amount = r.ticketSize;
-        if (fee > (amount * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && fee != 0)) revert FeeTooHigh();
+        uint256 tickets = _boughtBy[id][payer];
+        if (tickets == 0) revert NothingToRefund();
+        uint256 amount = tickets * r.ticketSize;
 
-        _spend(id, r, proof, messageFor(ACTION_REFUND, to, relayer, fee, 0), to);
+        _boughtBy[id][payer] = 0;
+        r.spent += uint32(tickets);
 
-        emit Refunded(id, proof.nullifier, to, relayer, amount - fee, fee);
+        emit Refunded(id, payer, tickets, amount);
 
         if (r.quote == address(0)) {
-            _sendNative(to, amount - fee);
-            if (fee != 0) _sendNative(relayer, fee);
+            _sendNative(payer, amount);
         } else {
-            _sendToken(r.quote, to, amount - fee);
-            if (fee != 0) _sendToken(r.quote, relayer, fee);
+            _sendToken(r.quote, payer, amount);
         }
     }
 
@@ -455,7 +515,25 @@ contract Shoal {
         return (r.token, r.creator);
     }
 
-    /// How many tickets of a round a wallet has bought.
+    /// Whether a wallet may buy tickets in a round: any wallet in a round open
+    /// to all, only a named one in a round with invitations.
+    function isInvited(uint256 id, address wallet) external view returns (bool) {
+        return _rounds[id].invited == 0 || _invited[id][wallet];
+    }
+
+    /// How many wallets a round has invited; zero for a round open to all.
+    function invitedCount(uint256 id) external view returns (uint32) {
+        return _rounds[id].invited;
+    }
+
+    /// The time from which a round's shares can be claimed; zero until the buy is made.
+    function claimsOpenAt(uint256 id) external view returns (uint256) {
+        Round storage r = _rounds[id];
+        return r.bought ? uint256(r.boughtAt) + r.claimDelay : 0;
+    }
+
+    /// How many tickets of a round a wallet has bought. Zero again once a
+    /// failed round has paid the wallet back.
     function boughtBy(uint256 id, address wallet) external view returns (uint32) {
         return _boughtBy[id][wallet];
     }
@@ -475,12 +553,12 @@ contract Shoal {
     /// The round's tickets from `start`, at most `count` of them, in the order
     /// they were bought. With the empty first leaf in front, these are the
     /// leaves of the round's tree.
-    /// Whether a ticket with this nullifier has been paid out in this round.
+    /// Whether a ticket with this nullifier has been claimed in this round.
     function nullifierUsed(uint256 id, uint256 nullifier) external view returns (bool) {
         return _paidTo[id][nullifier] != address(0);
     }
 
-    /// The address a spent ticket's payout went to; zero if it is unspent.
+    /// The address a claimed ticket's share went to; zero if it is unclaimed.
     function paidTo(uint256 id, uint256 nullifier) external view returns (address) {
         return _paidTo[id][nullifier];
     }
@@ -508,7 +586,8 @@ contract Shoal {
         return uint256(keccak256(abi.encode("shoal.spend", block.chainid, address(this), id)));
     }
 
-    /// What a spend proof must sign. `gift` is zero for a refund.
+    /// What a claim proof must sign. `action` is 1, the claim; a proof made
+    /// for any other use cannot be passed off as one.
     function messageFor(uint8 action, address to, address relayer, uint256 fee, uint256 gift)
         public
         pure
@@ -526,6 +605,22 @@ contract Shoal {
         if (r.tickets < r.minTickets || r.wallets < r.minWallets) return State.Failed;
         if (block.timestamp < r.executeEnd) return State.Ready;
         return State.Failed;
+    }
+
+    /// Marks wallets as invited and returns the round's count. A wallet named
+    /// twice, or the zero address, is passed over and not counted.
+    function _invite(uint256 id, Round storage r, address[] calldata wallets) private returns (uint32 count) {
+        uint256 n = wallets.length;
+        if (n == 0 || n > MAX_INVITES_PER_CALL) revert BadInviteCount();
+        count = r.invited;
+        for (uint256 i; i < n; ++i) {
+            address w = wallets[i];
+            if (w == address(0) || _invited[id][w]) continue;
+            _invited[id][w] = true;
+            count += 1;
+        }
+        r.invited = count;
+        emit Invited(id, wallets);
     }
 
     function _spend(uint256 id, Round storage r, Proof calldata proof, uint256 message, address to) private {

@@ -27,6 +27,17 @@ export function duration(seconds: number): string {
   return `${s}s`
 }
 
+/// A length of time in words, for a term of a round: "1 hour", "7 days", "1 day 6 hours".
+export function span(seconds: number): string {
+  const parts: string[] = []
+  const put = (n: number, word: string) => n > 0 && parts.push(`${n} ${word}${n === 1 ? '' : 's'}`)
+  put(Math.floor(seconds / 86400), 'day')
+  put(Math.floor((seconds % 86400) / 3600), 'hour')
+  put(Math.floor((seconds % 3600) / 60), 'minute')
+  if (seconds < 3600) put(seconds % 60, 'second')
+  return parts.slice(0, 2).join(' ') || 'no time'
+}
+
 export function when(timestamp: bigint | number): string {
   return new Date(Number(timestamp) * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
@@ -46,12 +57,19 @@ export function reason(e: unknown): string {
     RoundFull: 'The round has no tickets left.',
     WalletLimit: 'This wallet already holds as many tickets as the round allows one wallet.',
     RunnerOnly: 'For its first minutes after the sale only the round\u2019s runner can make the buy. Try again shortly.',
-    NotEnoughTickets: 'The round did not reach its smallest number of tickets or wallets. Tickets can be refunded.',
+    NotEnoughTickets: 'The round did not reach its smallest number of tickets or wallets. Each wallet can take its tickets back.',
     NoRecipient: 'Name an address to pay to.',
     Reentered: 'The contract refused a call made from inside another of its calls.',
     TooManyTickets: 'One purchase can hold 1 to 32 tickets.',
     NothingBought: 'OpenFour could not meet the price limit.',
     TicketAlreadySpent: 'This ticket was already paid out.',
+    NotInvited: 'This round is for invited wallets only, and this wallet is not on its list.',
+    NotInviteOnly: 'This round was opened to all wallets, so it has no list to add to.',
+    NotTheOpener: 'Only the wallet that opened the round can add to its list.',
+    BadInviteCount: 'Name between 1 and 300 wallets in one go.',
+    TooFewInvited: 'The list names fewer wallets than the round needs to make its buy.',
+    ClaimsNotOpen: 'This round keeps its shares for a while after the buy, and that time has not passed yet.',
+    NothingToRefund: 'This wallet has nothing to take back in this round: it bought no tickets here, or it was already paid back.',
     InvalidProof: 'The proof was not accepted.',
     FeeTooHigh: 'The relayer fee is over the limit.',
     TransferFailed: 'A transfer failed; the recipient may refuse this token or coin.',

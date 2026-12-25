@@ -9,6 +9,9 @@ import { readRound, readTickets, type Round } from './round.js'
 /// which wallet paid for that ticket and which address its payout went to,
 /// and learns nothing about any other ticket, even of the same wallet.
 ///
+/// It is for claimed tickets. A round that failed pays each wallet back to
+/// itself in the open, so there is nothing there for a disclosure to show.
+///
 /// It holds the ticket's secret. That is harmless for the payout, which is
 /// already made, but the reader could make backer passes from that ticket,
 /// so a disclosure is for an auditor or an accountant, not for a public post.
@@ -30,13 +33,12 @@ export type DisclosureResult = {
   index: number
   /// The wallet that paid for it.
   payer: Address
-  /// Where its payout went, as tokens (a claim) or as the payment returned (a refund).
+  /// The address its share of the tokens went to.
   paidTo: Address
-  paidAs: 'claim' | 'refund'
 }
 
-/// Opens one spent ticket of the vault. Refuses a ticket that is not paid out
-/// yet: its secret would let the reader take the payout.
+/// Opens one claimed ticket of the vault. Refuses a ticket that is not claimed
+/// yet: its secret would let the reader take the share.
 /// With `payouts` (see readPayouts) nothing is asked of the node about this one ticket.
 export async function disclose(
   client: PublicClient,
@@ -51,7 +53,7 @@ export async function disclose(
   const seed = ticketSeed(vault, round, n)
   const nullifier = spendNullifier(identityFromSeed(seed), chainId, shoal, round)
   const paidTo = payouts ? (payouts.get(nullifier) ?? zeroAddress) : await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [round, nullifier] })
-  if (paidTo === zeroAddress) throw new Error('This ticket is not paid out yet. Disclosing it would hand its payout to the reader.')
+  if (paidTo === zeroAddress) throw new Error('This ticket is not claimed yet. Disclosing it would hand its share to the reader.')
   return { kind: 'shoal-disclosure', version: 1, chainId, shoal, round: round.toString(), ticketSecret: seed, note: note.slice(0, 200) }
 }
 
@@ -91,11 +93,12 @@ export async function checkDisclosure(client: PublicClient, chainId: number, sho
   const [round, tickets] = await Promise.all([readRound(client, shoal, id), readTickets(client, shoal, id)])
   const index = tickets.indexOf(identity.commitment)
   if (index < 0) throw new Error(`Round ${id} has no such ticket.`)
+  if (round.state === 'Failed') throw new Error(`Round ${id} failed. Its tickets are paid back to the wallets that bought them, which is public already.`)
   const nullifier = spendNullifier(identity, chainId, shoal, id)
   const [payer, paidTo] = await Promise.all([
     client.readContract({ address: shoal, abi: shoalAbi, functionName: 'payerOf', args: [id, BigInt(index)] }),
     client.readContract({ address: shoal, abi: shoalAbi, functionName: 'paidTo', args: [id, nullifier] }),
   ])
-  if (paidTo === zeroAddress) throw new Error('This ticket is in the round but has not been paid out.')
-  return { round: id, state: round.state, index, payer, paidTo, paidAs: round.state === 'Failed' ? 'refund' : 'claim' }
+  if (paidTo === zeroAddress) throw new Error('This ticket is in the round but has not been claimed.')
+  return { round: id, state: round.state, index, payer, paidTo }
 }

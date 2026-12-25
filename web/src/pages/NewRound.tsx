@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { formatUnits, parseUnits, type Address } from 'viem'
 import * as actions from '../../../sdk/src/actions'
-import { MAX_TICKETS } from '../../../sdk/src/constants'
+import { MAX_INVITES_PER_CALL, MAX_TICKETS } from '../../../sdk/src/constants'
 import { estimateBuy, readOpenFourToken, type OpenFourToken } from '../../../sdk/src/openfour'
-import { readToken, type TokenInfo } from '../../../sdk/src/round'
+import { parseWallets, readToken, type TokenInfo } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Busy, useToast } from '../components/ui'
 import { network } from '../config'
@@ -19,6 +19,13 @@ const windows: [string, number][] = [
   ['6 hours', 21600],
   ['1 day', 86400],
   ['3 days', 259200],
+]
+/// How long after the buy claims stay shut.
+const delays: [string, number][] = [
+  ['None', 0],
+  ['1 hour', 3600],
+  ['1 day', 86400],
+  ['7 days', 604800],
 ]
 const slips: [string, number][] = [
   ['2%', 2],
@@ -70,6 +77,9 @@ export function NewRound() {
   const [quote, setQuote] = useState<bigint | null | undefined>(undefined)
   const [limitText, setLimitText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [claimDelay, setClaimDelay] = useState(0)
+  const [invitedText, setInvitedText] = useState('')
+  const invited = useMemo(() => parseWallets(invitedText), [invitedText])
 
   const typedToken = readAddress(tokenText)
   const token: Address | null = typedToken.address
@@ -90,6 +100,9 @@ export function NewRound() {
   // The contract's rule: fewer wallets must not be able to take every ticket,
   // or one wallet could fill the round, fail it and be paid back in full.
   const floorOk = floor === 0 || (floor >= 2 && cap >= 1 && cap * (floor - 1) < max)
+  // A list must be clean, and no shorter than the fewest wallets the round needs.
+  const listShort = invited.wallets.length > 0 && Number.isFinite(floor) && floor > invited.wallets.length
+  const invitedOk = invited.bad.length === 0 && !listShort
 
   // What OpenFour says about the token.
   useEffect(() => {
@@ -129,16 +142,19 @@ export function NewRound() {
     }
   }, [token])
 
-  // OpenFour's price for one ticket at the size of pot the round needs.
+  // OpenFour's price for one ticket when every ticket is taken. A larger pot
+  // gets fewer tokens per ticket, so a limit under this figure holds at any
+  // size the round can reach; one taken from the smallest pot would let
+  // anyone make the round fail by filling it.
   useEffect(() => {
     setQuote(undefined)
     if (!token || !of?.tradable || !size || !countsOk) return
     let live = true
-    void estimateBuy(publicClient, network.registry, token, size * BigInt(min), network.shoal).then((q) => live && setQuote(q === null ? null : q / BigInt(min)))
+    void estimateBuy(publicClient, network.registry, token, size * BigInt(max), network.shoal).then((q) => live && setQuote(q === null ? null : q / BigInt(max)))
     return () => {
       live = false
     }
-  }, [token, of?.tradable, size, min, countsOk])
+  }, [token, of?.tradable, size, max, countsOk])
 
   // The limit follows the quote until the owner types one.
   const suggested = quote ? (quote * BigInt(100 - slip)) / 100n : null
@@ -153,7 +169,7 @@ export function NewRound() {
     }
   }, [limitText, suggested, decimals])
 
-  const ready = token !== null && of?.tradable === true && size !== null && countsOk && capOk && floorOk && limit !== null && limit > 0n
+  const ready = token !== null && of?.tradable === true && size !== null && countsOk && capOk && floorOk && invitedOk && limit !== null && limit > 0n
 
   const create = async () => {
     if (!session || !ready || !token || !size || !limit) return
@@ -174,6 +190,8 @@ export function NewRound() {
           maxPerWallet: cap,
           minWallets: floor,
           ...(useRunner && runner ? { runner: runner.address } : {}),
+          claimDelay,
+          invited: invited.wallets,
         },
       )
       toast({ kind: 'good', text: `Round ${id} is open.`, hash })
@@ -293,6 +311,59 @@ export function NewRound() {
           </label>
         </div>
 
+        <label className="field">
+          <span>Invited wallets (optional)</span>
+          <textarea
+            rows={4}
+            value={invitedText}
+            onChange={(e) => setInvitedText(e.target.value)}
+            placeholder="Leave empty for a round open to all. Otherwise one address per line, or separated by commas."
+            spellCheck={false}
+            className={invitedOk ? 'mono' : 'mono bad'}
+            data-testid="invited"
+          />
+          <div className="hint">
+            With a list, only these wallets can buy tickets. Where the first buy of a launch goes to a round, the race is for its tickets, and a list keeps bots from taking them
+            before the people the round is meant for. You can add wallets while tickets are sold; a wallet is never taken off, and a round opened to all stays open to all.
+          </div>
+          {invitedText.trim() !== '' && (
+            <div className={invited.bad.length > 0 || listShort ? 'hint bad' : 'hint'} data-testid="invited-count">
+              {invited.wallets.length} wallet{invited.wallets.length === 1 ? '' : 's'} invited
+              {invited.repeats > 0 ? `; ${invited.repeats} repeated ${invited.repeats === 1 ? 'entry' : 'entries'} left out` : ''}
+              {invited.wallets.length > MAX_INVITES_PER_CALL ? `; a list this long is sent in ${Math.ceil(invited.wallets.length / MAX_INVITES_PER_CALL)} transactions` : ''}.
+              {listShort && ` The round needs at least ${floor} wallets, so at least ${floor} must be invited.`}
+            </div>
+          )}
+          {invited.bad.length > 0 && (
+            <div className="hint bad" data-testid="invited-bad">
+              Not an address:{' '}
+              {invited.bad
+                .slice(0, 5)
+                .map((b) => `line ${b.line}, "${b.text}"`)
+                .join('; ')}
+              {invited.bad.length > 5 ? `; and ${invited.bad.length - 5} more` : ''}.
+            </div>
+          )}
+        </label>
+
+        <div>
+          <span className="label">Claims open after the buy</span>
+          <div className="seg" data-testid="claim-delay">
+            {delays.map(([text, s]) => (
+              <button key={s} type="button" className={claimDelay === s ? 'on' : ''} onClick={() => setClaimDelay(s)} data-testid={`claim-delay-${s}`}>
+                {text}
+              </button>
+            ))}
+          </div>
+          <div className="hint">
+            {claimDelay === 0
+              ? 'Shares can be claimed as soon as the buy is made.'
+              : `No share can be claimed for ${delays.find(([, s]) => s === claimDelay)![0].toLowerCase()} after the buy.`}{' '}
+            With a wait, nobody who backed the round can sell in the first minutes after the opening, and every claim is at least that far in time from the buy, so no claim stands
+            out by coming right after it. A round that fails pays back without any wait.
+          </div>
+        </div>
+
         {runner && (
           <label className="row" style={{ gap: 10, alignItems: 'flex-start' }}>
             <input
@@ -353,7 +424,12 @@ export function NewRound() {
           {quote === null && <div className="hint bad">OpenFour gives no price for a pot of this size. Type a limit yourself or change the ticket size.</div>}
           {quote && info && (
             <div className="hint">
-              At OpenFour's price now, with {min} tickets in the pot, one ticket gets about {amount(quote, decimals)} {info.symbol}.
+              At OpenFour's price now, with all {max} tickets in the pot, one ticket gets about {amount(quote, decimals)} {info.symbol}. With fewer tickets it gets more.
+            </div>
+          )}
+          {quote && info && limit !== null && limit > quote && (
+            <div className="hint bad" data-testid="limit-over">
+              This limit is above what a full round gets per ticket at the price now. Anyone could fill the round and make its buy fail, and every ticket would be paid back.
             </div>
           )}
           <div className="note">
@@ -391,7 +467,10 @@ export function NewRound() {
               </b>
             </div>
           </div>
-          <p className="small muted">A large buy moves the price on a bonding curve. The price limit is per ticket, so the more tickets join, the closer the buy comes to it.</p>
+          <p className="small muted">
+            A large buy moves the price on a bonding curve. The price limit is per ticket and the suggestion is worked out for a full round, so the buy passes it at any number of
+            tickets if the price does not move.
+          </p>
         </div>
         <div className="card stack">
           <h3>Which tokens work</h3>

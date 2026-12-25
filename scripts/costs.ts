@@ -2,7 +2,7 @@
 // test network, priced at BNB Chain mainnet's gas price and Chainlink's
 // BNB/USD read at the moment of the run, and the time one proof takes here.
 // It reads only and needs no key.
-//   RPC=https://bsc-testnet-rpc.publicnode.com ROUND=15 npx tsx scripts/costs.ts
+//   RPC=https://bsc-testnet-rpc.publicnode.com ROUND=5 npx tsx scripts/costs.ts
 //   [OUT=docs/costs.json] writes what it found
 import fs from 'node:fs'
 import { createPublicClient, http, parseAbiItem, formatUnits, type Address, type Hash } from 'viem'
@@ -11,7 +11,7 @@ import * as sdk from '../sdk/src/index.js'
 const RPC = process.env.RPC ?? 'https://bsc-testnet-rpc.publicnode.com'
 const MAINNET = process.env.MAINNET_RPC ?? 'https://bsc-rpc.publicnode.com'
 const SHOAL = (process.env.SHOAL ?? JSON.parse(fs.readFileSync(new URL('../web/src/deployments/bscTestnet.json', import.meta.url), 'utf8')).shoal) as Address
-const ROUND = BigInt(process.env.ROUND ?? 15)
+const ROUND = BigInt(process.env.ROUND ?? 5)
 /// Chainlink's BNB / USD feed on BNB Chain mainnet.
 const FEED = '0x0567F2323251f0Aab15c8dFb1967E4e8A7D42aeE' as const
 const ARTIFACTS = { base: new URL('../web/public/artifacts', import.meta.url).pathname }
@@ -20,7 +20,7 @@ const client = createPublicClient({ transport: http(RPC) })
 const mainnet = createPublicClient({ transport: http(MAINNET) })
 
 const created = parseAbiItem(
-  'event RoundCreated(uint256 indexed id, address indexed token, address indexed creator, uint256 ticketSize, uint256 minTokensPerTicket, uint32 minTickets, uint32 maxTickets, uint64 commitEnd, uint64 executeEnd, address quote, uint32 maxPerWallet, uint32 minWallets, address runner)',
+  'event RoundCreated(uint256 indexed id, address indexed token, address indexed creator, uint256 ticketSize, uint256 minTokensPerTicket, uint32 minTickets, uint32 maxTickets, uint64 commitEnd, uint64 executeEnd, address quote, uint32 maxPerWallet, uint32 minWallets, address runner, uint32 claimDelay)',
 )
 const ticket = parseAbiItem('event Ticket(uint256 indexed id, uint256 indexed index, uint256 commitment, address indexed buyer)')
 const bought = parseAbiItem('event Bought(uint256 indexed id, uint256 tickets, uint256 spent, uint256 tokensBought, uint256 tokensPerTicket, uint256 backPerTicket)')

@@ -1,7 +1,7 @@
 {
   "kind": "openfour-submit-pack",
   "version": "1",
-  "gitRev": "b2cdf101b723f3154fbf4dfb13aa926c86c09d96",
+  "gitRev": "a6834983bedc5baf5971d7febd091ea78481e897",
   "chainId": 97,
   "preset": {
     "id": "shoal-sealed-opening-v2",
@@ -25,7 +25,7 @@
         "contract": "SealedOpening",
         "tag": "module.trade.shoal_sealed_opening_v2",
         "moduleId": "0xdd70097e31e17aeff9b4995f8c446f4882cc04a3ac57160d0c15e593e122acf5",
-        "implementation": "0x99f9a14dd104cb7c3ca42af867f31d787a49b54c"
+        "implementation": "0xd5bbcf76b45573073f0d2501cc020bc99644dbe3"
       },
       "migrate": {
         "reuse": "fork",
@@ -53,11 +53,11 @@
   },
   "forkRegistry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
   "dependsOn": {
-    "shoal": "0x3df0037379314d2722f25da77d269f43872d44f2"
+    "shoal": "0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f"
   },
   "tokens": [
     {
-      "address": "0xAe9b0D43C1d557ef76aD0596B4E07fD837D8610f",
+      "address": "0x3Caaf9Fc3d7e0d86a0d36c3B854ac704dB69eb84",
       "symbol": "TIDE",
       "presetId": "475484303159",
       "note": "Launched with the preset; its first trade was the buy of the round its opener ran."

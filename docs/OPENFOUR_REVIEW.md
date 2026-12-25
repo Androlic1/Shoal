@@ -53,13 +53,13 @@ Run them: `forge test --match-contract SealedOpening` and, with `BSC_RPC_URL` se
 
 ## What has run on a real network
 
-On BNB Chain testnet the module is registered on an OpenFour Registry that we own (the public one takes modules only from OpenFour), in a preset that is OpenFour's bonding preset with the trade slot changed to this module. The token TIDE was created with it through the real Core contract code. Its first buy was a Shoal round; the buys that wallets tried before it were refused by the Core. Addresses and transactions are in the README under "On BNB Chain testnet", and `npm run launch` repeats the whole sequence and checks each claim.
+On BNB Chain testnet the module is registered on an OpenFour Registry that we own (the public one takes modules only from OpenFour), in a preset that is OpenFour's bonding preset with the trade slot changed to this module. The token TIDE was created with it through the real Core contract code. Its first buy was a Shoal round; the buys that wallets tried before it were refused by the Core. Addresses and transactions are in [TESTNET.md](TESTNET.md), and `npm run launch` repeats the whole sequence and checks each claim.
 
 ## What to weigh
 
 - **The module trusts one external contract.** Its answer during the seal depends on Shoal. Shoal has no owner and no upgrade, and what the module reads is small: which round is buying now, who created it and for which token, and whether that round has bought. If Shoal were broken in a way that let anyone make it call the Core as the round, the seal could be passed early; the Core's own rules and prices would still hold, and the seal ends by time whatever Shoal says.
 - **The seal is a refusal of trades, and a sealed launch looks stuck to a user who does not know.** The reason is returned as `revertData`; a front end should show it with the time the seal ends.
-- **A creator chooses the opener.** The opener decides the round's terms (ticket size, cap per wallet, least number of wallets). A creator can name themself and run a round that few can join. The round is public and its terms are readable before anyone pays, and the module's tag tells anyone that a launch is sealed.
+- **A creator chooses the opener.** The opener decides the round's terms: ticket size, cap per wallet, least number of wallets, the list of wallets that may take tickets if there is one, and how long after the buy claims open. A creator can name themself and run the opening round for chosen wallets only; that is what a sealed launch for invited wallets is. The list is public, in the round's `Invited` events, can be added to until the sale closes and cannot be shortened. The round is public and its terms are readable before anyone pays, and the module's tag tells anyone that a launch is sealed.
 - **Nothing here hides the amount raised or the price.** The round's buy is one public trade.
 - **Not reviewed by a third party.** Our own reviews are in `SECURITY_REVIEW.md`.
 

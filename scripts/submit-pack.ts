@@ -14,9 +14,9 @@ const RPC = process.env.RPC ?? 'https://bsc-testnet-rpc.publicnode.com'
 const OUT = process.env.OUT ?? new URL('../docs/openfour-submit-pack.json', import.meta.url).pathname
 const net = JSON.parse(fs.readFileSync(new URL('../web/src/deployments/bscTestnet.json', import.meta.url), 'utf8')) as { chainId: number; registry: Address; shoal: Address }
 const TAG = 'module.trade.shoal_sealed_opening_v2'
-// The implementation registered under the tag, and the token launched with the preset; both are in the README's table.
-const MODULE = '0x99f9a14dd104cb7c3ca42af867f31d787a49b54c' as Address
-const TOKEN = '0xAe9b0D43C1d557ef76aD0596B4E07fD837D8610f' as Address
+// The implementation registered under the tag, and the token launched with the preset; both are in docs/TESTNET.md.
+const MODULE = '0xd5bbcf76b45573073f0d2501cc020bc99644dbe3' as Address
+const TOKEN = '0x3Caaf9Fc3d7e0d86a0d36c3B854ac704dB69eb84' as Address
 
 const client = createPublicClient({ transport: http(RPC) })
 const registryAbi = parseAbi([

@@ -3,7 +3,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { ShoalCanvas } from '../components/Shoal'
 import { StatePill, TokenBadge } from '../components/ui'
 import { network } from '../config'
-import { amount, duration } from '../lib/format'
+import { amount, duration, span } from '../lib/format'
 import { liveState, useNow, useRounds, type RoundView } from '../lib/hooks'
 
 export function Home() {
@@ -28,8 +28,8 @@ export function Home() {
             Buy together. <span>Hold privately.</span>
           </h1>
           <p className="lead">
-            A Shoal round gathers equal tickets for an OpenFour token and makes one buy for everyone, at one price. Then each ticket takes its share to any address, with a
-            zero-knowledge proof that says "one of the tickets" and never which.
+            A launch on OpenFour whose first buy is one round: equal tickets, one buy for everyone, one price. Then each ticket takes its share to any address, with a
+            zero-knowledge proof that says "one of the tickets" and never which. Sealed bids hide your bid and leave your wallet as the holder. Shoal hides the holder.
           </p>
           <div className="row">
             <a className="btn primary big" href={network.test && network.demo ? '#/demo' : '#/new'}>
@@ -42,6 +42,22 @@ export function Home() {
         </div>
       </section>
 
+      <section className="card stack" style={{ marginTop: 26 }} data-testid="launch-card">
+        <h3>The sealed launch</h3>
+        <p className="muted">
+          A token launched with Shoal's OpenFour module cannot be bought by anyone until its opening round has made the first buy. Only invited wallets take tickets, every ticket
+          gets the same price, claims open some time after the buy, and the holders end at addresses nobody can tie to the wallets that paid.
+        </p>
+        {network.launchRound !== undefined && (
+          <p className="small muted">
+            <a href={`#/round/${network.launchRound}`} data-testid="launch-link">
+              Round {network.launchRound}
+            </a>{' '}
+            was run this way on {network.name}, with test wallets. Open it and press "Try to join the two lists" to see what an observer can and cannot tie.
+          </p>
+        )}
+      </section>
+
       <section className="grid-3 steps" style={{ marginTop: 26 }}>
         <div className="card flat step">
           <h3>Take tickets</h3>
@@ -49,7 +65,7 @@ export function Home() {
         </div>
         <div className="card flat step">
           <h3>One buy for all</h3>
-          <p>When the round closes, anyone can run it. The whole pot goes into OpenFour once, so nobody gets in ahead of anybody.</p>
+          <p>When the round closes, the whole pot goes into OpenFour once, so nobody gets in ahead of anybody. In a sealed launch it is the token's first buy.</p>
         </div>
         <div className="card flat step">
           <h3>Claim anywhere</h3>
@@ -132,7 +148,11 @@ function RoundCard({ r, now }: { r: RoundView; now: number }) {
         <i style={{ width: `${fill}%` }} />
       </div>
       <div className="row between small muted">
-        <span>Round {r.id.toString()}</span>
+        <span>
+          Round {r.id.toString()}
+          {r.invited > 0 && <span data-testid={`invited-mark-${r.id}`}> · invited wallets only</span>}
+          {r.claimDelay > 0 && <span data-testid={`delay-mark-${r.id}`}> · claims {span(r.claimDelay)} after the buy</span>}
+        </span>
         <span>{left}</span>
       </div>
     </a>

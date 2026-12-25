@@ -60,6 +60,8 @@ function Make() {
       setBusy('Reading the round…')
       const r = await readRound(publicClient, network.shoal, round)
       if (r.state === 'None') throw new Error(`There is no round ${round}.`)
+      if (r.state === 'Failed')
+        throw new Error(`Round ${round} failed. Its tickets are paid back to the wallets that bought them, which is public already, so there is nothing to open.`)
       const tickets = await readTickets(publicClient, network.shoal, round)
       setBusy('Getting your ticket key…')
       const vault = await obtainVault(session)
@@ -121,10 +123,10 @@ function Make() {
                 <span className="muted small" style={{ display: 'block' }}>
                   {t.paidTo ? (
                     <>
-                      paid out to <Addr address={t.paidTo} />
+                      claimed to <Addr address={t.paidTo} />
                     </>
                   ) : (
-                    'not paid out yet, so it cannot be opened: its secret would give the payout away'
+                    'not claimed yet, so it cannot be opened: its secret would give the share away'
                   )}
                 </span>
               </span>
@@ -202,8 +204,7 @@ function Check() {
             Ticket {result.r.index + 1} of round {result.r.round.toString()} was paid for by <Addr address={result.r.payer} />.
           </div>
           <div>
-            {result.r.paidAs === 'claim' ? 'Its share of the tokens went to ' : 'The round failed and its payment was returned to '}
-            <Addr address={result.r.paidTo} />.
+            Its share of the tokens went to <Addr address={result.r.paidTo} />.
           </div>
           {result.note && <div className="muted small">Note from the holder, not verified: {result.note}</div>}
           <div className="muted small">This says nothing about any other ticket.</div>

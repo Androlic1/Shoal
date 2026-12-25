@@ -175,7 +175,9 @@ contract SealedForkTest is Test {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         uint256[] memory c = new uint256[](tickets);
         for (uint256 i; i < tickets; ++i) {
@@ -341,7 +343,9 @@ contract QuotedForkTest is Test {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         assertEq(shoal.roundOf(id).quote, USDT);
         _tickets(id, n);
@@ -377,7 +381,9 @@ contract QuotedForkTest is Test {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         _tickets(id, 3);
         vm.warp(block.timestamp + 1 hours);

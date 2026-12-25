@@ -57,7 +57,7 @@ try {
   check('GET /quote prices a claim with a gift', quote.gift === GIFT && quote.fee > plain.fee && plain.gift === 0n)
   check('GET /quote refuses nonsense', (await fetch(`${base}/quote?round=abc&action=claim`)).status === 400 && (await fetch(`${base}/quote?round=1&action=steal`)).status === 400)
   check(
-    'GET /quote refuses a round that does not exist, or is in another state',
+    'GET /quote refuses a round that does not exist, and a refund, which it does not send',
     (await fetch(`${base}/quote?round=999&action=claim&gift=1`)).status === 400 && (await fetch(`${base}/quote?round=1&action=refund`)).status === 400,
   )
 
@@ -75,6 +75,8 @@ try {
   check('A body that is not JSON is 400', bad.status === 400)
   check('A body that is JSON but not a request is 400', (await post('null')).status === 400 && (await post('[]')).status === 400 && (await post('{"chainId":56}')).status === 400)
   check('A body over the size limit is 413', (await post(JSON.stringify({ pad: 'x'.repeat(20_000) }))).status === 413)
+  const asRefund = await post(JSON.stringify({ ...req, action: 'refund' }))
+  check('A refund is 400: the relayer sends claims only', asRefund.status === 400 && /claims only/.test(((await asRefund.json()) as { error: string }).error))
   const moved = await post(JSON.stringify({ ...req, to: account.address }))
   check('A request with the recipient changed is 400', moved.status === 400, ((await moved.json()) as { error: string }).error)
 
@@ -329,6 +331,83 @@ try {
           last.state === 'sent' && took >= 4 && took <= 12 && paid === after.tokensPerTicket - q.fee,
           `${took.toFixed(1)} s`,
         )
+
+        // ---- a round that keeps its shares back: nothing is sent before its claims open
+        {
+          const t1 = (await publicClient.getBlock()).timestamp
+          const DELAY = 30
+          const slow = (
+            await sdk.createRound(
+              { publicClient, wallet: w(k), shoal: net.shoal },
+              {
+                token: after.token,
+                ticketSize: after.ticketSize,
+                minTokensPerTicket: 1n,
+                minTickets: 2,
+                maxTickets: 20,
+                commitEnd: t1 + 60n,
+                executeEnd: t1 + 60n + 3600n,
+                claimDelay: DELAY,
+              },
+            )
+          ).id
+          await sdk.buyTickets({ publicClient, wallet: w(k), shoal: net.shoal }, slow, sdk.nextCommitments(v, slow, [], 2), after.ticketSize)
+          await test.increaseTime({ seconds: 61 })
+          await test.mine({ blocks: 1 })
+          await sdk.execute({ publicClient, wallet: w(k), shoal: net.shoal }, slow)
+          const sr = await sdk.readRound(publicClient, net.shoal, slow)
+          const openAt = sr.claimsOpenAt
+          check('A round opened with a claim delay says when its claims open', sr.claimDelay === DELAY && openAt === sr.boughtAt + BigInt(DELAY))
+          const sq = await later.quote(slow, 'claim', false)
+          check('GET /quote says when claims open', sq.opensAt === Number(openAt), `${sq.opensAt}`)
+          check('GET /quote says nothing of the kind for a round without a delay', q.opensAt === undefined)
+          const sAll = await sdk.readTickets(publicClient, net.shoal, slow)
+          const sMine = sdk.findTickets(v, slow, sAll)
+          const sDest = privateKeyToAccount(generatePrivateKey()).address
+          const sProof = await sdk.proveSpend(
+            sMine[0]!.identity,
+            sAll,
+            { chainId: net.chainId, shoal: net.shoal, round: slow, action: sdk.ACTION_CLAIM, to: sDest, relayer: info.relayer, fee: sq.fee, gift: sq.gift },
+            ARTIFACTS,
+          )
+          const sReq = sdk.relayRequest(net.chainId, net.shoal, slow, 'claim', sDest, info.relayer, sq, sProof)
+          const early = await later.send(sReq).then(
+            () => 'sent',
+            (e: Error) => e.message,
+          )
+          check('A claim to be sent at once is refused before claims open, with the time', /^Claims of this round open at \d{4}-/.test(early), early)
+          const wrong = await later.sendLater({ ...sReq, to: account.address }, 5).then(
+            () => 'held',
+            (e: Error) => e.message,
+          )
+          check('A request the proof does not sign is not held, even before claims open', /does not sign/.test(wrong), wrong)
+          const handed = Date.now()
+          const left = Number(openAt - (await publicClient.getBlock()).timestamp)
+          const sh = await later.sendLater(sReq, 5)
+          check(
+            'A claim handed over to be held is kept, and its time is after claims open',
+            sh.by >= Math.floor(handed / 1000) + left,
+            `${sh.by - Math.floor(handed / 1000)} s from now, claims open in ${left} s`,
+          )
+          let state = await later.held(sh.id)
+          check('It is not sent while claims are shut', state.state === 'waiting' && left > 5)
+          while (state.state === 'waiting' && Date.now() - handed < 90_000) {
+            await new Promise((r) => setTimeout(r, 500))
+            state = await later.held(sh.id)
+          }
+          const sentAt = state.hash ? (await publicClient.getBlock({ blockNumber: (await publicClient.getTransactionReceipt({ hash: state.hash })).blockNumber })).timestamp : 0n
+          const got = await publicClient.readContract({ address: after.token, abi: erc20Abi, functionName: 'balanceOf', args: [sDest] })
+          check(
+            'It is sent once claims are open, never before, and pays the address',
+            state.state === 'sent' && sentAt >= openAt && got === sr.tokensPerTicket - sq.fee,
+            `${state.state}${state.error ? `: ${state.error}` : ''}, ${sentAt - openAt} s after claims opened`,
+          )
+          const again = await later.send(sReq).then(
+            () => 'sent',
+            (e: Error) => e.message,
+          )
+          check('After that the same claim is refused as spent', /TicketAlreadySpent/.test(again), again)
+        }
       } finally {
         holder.server.close()
       }

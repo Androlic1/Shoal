@@ -13,6 +13,12 @@
 //   [BASE_PRESET=...]  the bonding preset to start from; the first one on the Registry if not given
 //   [SALE_SECONDS=45]  how long each round sells tickets
 //   [OUT=file.json]    where to write the addresses
+//   [CROWD=24 CROWD_FILE=/path/outside/the/repo]  the opener's round is taken by this
+//                      many new wallets, one to three tickets each, and only they are
+//                      invited; their keys are test-network keys kept in CROWD_FILE
+//   [GROUPS=4]         the crowd's wallets get their coin from this many separate wallets
+//   [TICKET=0.0005]    the price of a ticket
+//   [CLAIM_DELAY=0]    seconds after the buy before a claim is accepted
 //
 // The caller must be the Registry's owner, which on a set made with OpenFour's
 // fork-deploy kit is its deployer. It is not for BNB Chain itself: there
@@ -53,7 +59,11 @@ const RPC = need('RPC')
 const REGISTRY = need('REGISTRY') as Address
 if (!isAddress(REGISTRY)) throw new Error('REGISTRY must be an address.')
 const SALE = BigInt(process.env.SALE_SECONDS ?? 45)
-const TICKET = parseEther('0.0005')
+const TICKET = parseEther(process.env.TICKET ?? '0.0005')
+const CROWD = Number(process.env.CROWD ?? 0)
+const GROUPS = Math.max(1, Number(process.env.GROUPS ?? 4))
+const CLAIM_DELAY = Number(process.env.CLAIM_DELAY ?? 0)
+if (CROWD > 0 && !process.env.CROWD_FILE) throw new Error('Set CROWD_FILE with CROWD.')
 
 const chainId = await createPublicClient({ transport: http(RPC) }).getChainId()
 if (chainId === 56) throw new Error('Not on BNB Chain itself: OpenFour registers modules there.')
@@ -165,7 +175,7 @@ await mined(
   }),
 )
 const ids = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPresetIds' })
-const baseId = process.env.BASE_PRESET ? BigInt(process.env.BASE_PRESET) : ids[0]
+const baseId: bigint | undefined = process.env.BASE_PRESET ? BigInt(process.env.BASE_PRESET) : ids[0]
 if (baseId === undefined) throw new Error('The Registry has no preset to start from.')
 const base = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPreset', args: [baseId] })
 const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v2'))) % 10n ** 12n
@@ -244,13 +254,86 @@ const terms = { token, ticketSize: TICKET, minTokensPerTicket: 1n, minTickets: 2
 const theirs = { publicClient, wallet: stranger, shoal }
 const ours = { publicClient, wallet: opener, shoal }
 const sneak = await sdk.createRound(theirs, terms)
-const round = await sdk.createRound(ours, terms)
 const commitments = (ctxChain: bigint, id: bigint, n: number) => {
   const vault = sdk.randomVault(Number(ctxChain), shoal)
   return sdk.nextCommitments(vault, id, [], n)
 }
 await sdk.buyTickets(theirs, sneak.id, commitments(BigInt(chainId), sneak.id, 2), TICKET)
-await sdk.buyTickets(ours, round.id, commitments(BigInt(chainId), round.id, 3), TICKET)
+let round: { id: bigint }
+if (CROWD === 0) {
+  round = await sdk.createRound(ours, terms)
+  await sdk.buyTickets(ours, round.id, commitments(BigInt(chainId), round.id, 3), TICKET)
+} else {
+  // The opening round as a launch would run it: only invited wallets, a cap
+  // per wallet, a least number of wallets, a price limit, and claims that
+  // open some time after the buy.
+  const keys = Array.from({ length: CROWD }, () => generatePrivateKey())
+  const funders = Array.from({ length: GROUPS }, () => generatePrivateKey())
+  const took = keys.map((_, i) => 1 + (i % 3))
+  const total = took.reduce((x, y) => x + y, 0)
+  // The token cannot be quoted while it is sealed. A second token made on the
+  // base preset with the same supply and raise has the same curve and nothing
+  // sold, so its price for the full pot is this token's opening price.
+  const twin = await launchToken(publicClient, opener, opener, core, {
+    presetId: baseId,
+    name: 'Tide twin',
+    symbol: 'TWIN',
+    maxSupply: parseUnits('10000000000', 18),
+    saleAmount: parseUnits('8000000000', 18),
+    raiseAmount: parseUnits(process.env.RAISE_AMOUNT ?? '30', 18),
+    quoteAsset: wbnb,
+    tradeParams: '0x',
+  })
+  const full = await sdk.estimateBuy(publicClient, REGISTRY, twin, TICKET * BigInt(total), shoal)
+  check(
+    'The opening price is read from a twin token on the same curve',
+    full !== null && full > 0n,
+    full ? `${formatUnits(full / BigInt(total), 18)} per ticket with every ticket taken` : '',
+  )
+  const limit = full ? ((full / BigInt(total)) * 90n) / 100n : 1n
+  const t0 = (await publicClient.getBlock()).timestamp
+  const SALE_CROWD = SALE + BigInt(CROWD) * 12n
+  round = await sdk.createRound(ours, {
+    token,
+    ticketSize: TICKET,
+    minTokensPerTicket: limit,
+    minTickets: CROWD,
+    maxTickets: total,
+    maxPerWallet: 3,
+    // As many wallets as the contract allows for this cap: fewer must not be able to take every ticket.
+    minWallets: Math.max(2, Math.min(Math.floor(CROWD * 0.8), Math.ceil(total / 3))),
+    commitEnd: t0 + SALE_CROWD,
+    executeEnd: t0 + SALE_CROWD + 3600n,
+    claimDelay: CLAIM_DELAY,
+    invited: keys.map((k) => privateKeyToAccount(k).address),
+  })
+  terms.commitEnd = t0 + SALE_CROWD
+  fs.writeFileSync(process.env.CROWD_FILE!, `${JSON.stringify({ round: round.id.toString(), keys, funders }, null, 2)}\n`, { mode: 0o600 })
+  // Coin reaches the crowd through separate wallets, a few wallets each, the
+  // way a handful of unrelated people would each fund their own.
+  const gasPrice = await publicClient.getGasPrice()
+  const need_ = (n: number) => TICKET * BigInt(n) + gasPrice * (200_000n + 340_000n * BigInt(n))
+  const share = (g: number) => keys.map((_, i) => i).filter((i) => i % GROUPS === g)
+  for (const [g, f] of funders.entries()) {
+    const sum = share(g).reduce((x, i) => x + need_(took[i]!), 0n) + gasPrice * 21_000n * BigInt(share(g).length + 1)
+    await mined(await opener.sendTransaction({ to: privateKeyToAccount(f).address, value: sum }))
+  }
+  for (const [g, f] of funders.entries()) {
+    for (const i of share(g)) await mined(await walletOf(f).sendTransaction({ to: privateKeyToAccount(keys[i]!).address, value: need_(took[i]!), gas: 21_000n, gasPrice }))
+  }
+  const refused = await sdk.buyTickets(theirs, round.id, commitments(BigInt(chainId), round.id, 1), TICKET).then(
+    () => 'allowed',
+    (e: unknown) => errorName(e),
+  )
+  check('A wallet that is not invited cannot take a ticket of the opening round', refused === 'NotInvited', refused)
+  for (const [i, k] of keys.entries()) {
+    const w = walletOf(k)
+    const vault = sdk.vaultFromSignature(await w.signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)
+    await sdk.buyTickets({ publicClient, wallet: w, shoal }, round.id, sdk.nextCommitments(vault, round.id, await sdk.readTickets(publicClient, shoal, round.id), took[i]!), TICKET)
+  }
+  const filled = await sdk.readRound(publicClient, shoal, round.id)
+  check(`${CROWD} invited wallets took all ${total} tickets`, filled.wallets === CROWD && filled.tickets === total)
+}
 console.log(`rounds ${sneak.id} (a stranger's) and ${round.id} (the opener's); waiting for the sale to close`)
 for (;;) {
   if ((await publicClient.getBlock()).timestamp > terms.commitEnd) break
@@ -266,7 +349,11 @@ check('The token is still sealed after that attempt', (await direct(stranger.acc
 
 const hash = await sdk.execute(ours, round.id)
 const bought = await sdk.readRound(publicClient, shoal, round.id)
-check("The opener's round makes the first buy", bought.state === 'Bought' && bought.tokensPerTicket > 0n, `${formatUnits(bought.tokensPerTicket, 18)} per ticket, ${hash}`)
+check(
+  CROWD > 0 ? 'The full round makes the first buy inside its price limit' : "The opener's round makes the first buy",
+  bought.state === 'Bought' && bought.tokensPerTicket > 0n && bought.tokensPerTicket >= bought.minTokensPerTicket,
+  `${formatUnits(bought.tokensPerTicket, 18)} per ticket, ${hash}`,
+)
 check('Shoal is no longer in the middle of a buy', (await publicClient.readContract({ address: shoal, abi: sdk.shoalAbi, functionName: 'buying' })) === 0n)
 check('After it the token is open to everyone', (await direct(stranger.account.address)) === 'allowed, allowed', await direct(stranger.account.address))
 

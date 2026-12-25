@@ -35,6 +35,19 @@ export const shoalAbi = [
   },
   {
     "type": "function",
+    "name": "MAX_CLAIM_DELAY",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MAX_COMMIT_TIME",
     "inputs": [],
     "outputs": [
@@ -62,6 +75,19 @@ export const shoalAbi = [
   {
     "type": "function",
     "name": "MAX_FEE_BPS",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "MAX_INVITES_PER_CALL",
     "inputs": [],
     "outputs": [
       {
@@ -251,6 +277,25 @@ export const shoalAbi = [
   },
   {
     "type": "function",
+    "name": "claimsOpenAt",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "createRound",
     "inputs": [
       {
@@ -302,6 +347,16 @@ export const shoalAbi = [
         "name": "runner",
         "type": "address",
         "internalType": "address"
+      },
+      {
+        "name": "claimDelay",
+        "type": "uint32",
+        "internalType": "uint32"
+      },
+      {
+        "name": "invited",
+        "type": "address[]",
+        "internalType": "address[]"
       }
     ],
     "outputs": [
@@ -325,6 +380,43 @@ export const shoalAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "invite",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "wallets",
+        "type": "address[]",
+        "internalType": "address[]"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "invitedCount",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -371,6 +463,30 @@ export const shoalAbi = [
             "internalType": "uint256[8]"
           }
         ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "isInvited",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "wallet",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "outputs": [
@@ -551,56 +667,9 @@ export const shoalAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "proof",
-        "type": "tuple",
-        "internalType": "struct Shoal.Proof",
-        "components": [
-          {
-            "name": "merkleTreeDepth",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
-            "name": "merkleTreeRoot",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
-            "name": "nullifier",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
-            "name": "message",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
-            "name": "scope",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
-            "name": "points",
-            "type": "uint256[8]",
-            "internalType": "uint256[8]"
-          }
-        ]
-      },
-      {
-        "name": "to",
+        "name": "payer",
         "type": "address",
         "internalType": "address"
-      },
-      {
-        "name": "relayer",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "fee",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "outputs": [],
@@ -722,6 +791,21 @@ export const shoalAbi = [
             "name": "bought",
             "type": "bool",
             "internalType": "bool"
+          },
+          {
+            "name": "invited",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "claimDelay",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "boughtAt",
+            "type": "uint64",
+            "internalType": "uint64"
           },
           {
             "name": "ticketSize",
@@ -957,6 +1041,25 @@ export const shoalAbi = [
   },
   {
     "type": "event",
+    "name": "Invited",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "wallets",
+        "type": "address[]",
+        "indexed": false,
+        "internalType": "address[]"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "Refunded",
     "inputs": [
       {
@@ -966,31 +1069,19 @@ export const shoalAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "nullifier",
+        "name": "payer",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "tickets",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
-      },
-      {
-        "name": "to",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      },
-      {
-        "name": "relayer",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
       },
       {
         "name": "amount",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "fee",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
@@ -1079,6 +1170,12 @@ export const shoalAbi = [
         "type": "address",
         "indexed": false,
         "internalType": "address"
+      },
+      {
+        "name": "claimDelay",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
       }
     ],
     "anonymous": false
@@ -1116,6 +1213,11 @@ export const shoalAbi = [
   },
   {
     "type": "error",
+    "name": "BadInviteCount",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "BadTicketCount",
     "inputs": []
   },
@@ -1128,6 +1230,17 @@ export const shoalAbi = [
     "type": "error",
     "name": "BadTimes",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ClaimsNotOpen",
+    "inputs": [
+      {
+        "name": "openAt",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
   },
   {
     "type": "error",
@@ -1171,7 +1284,27 @@ export const shoalAbi = [
   },
   {
     "type": "error",
+    "name": "NotInviteOnly",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotInvited",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotTheOpener",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NothingBought",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NothingToRefund",
     "inputs": []
   },
   {
@@ -1203,6 +1336,11 @@ export const shoalAbi = [
   {
     "type": "error",
     "name": "TokenNotTradable",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "TooFewInvited",
     "inputs": []
   },
   {

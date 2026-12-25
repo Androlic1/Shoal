@@ -7,6 +7,10 @@
 // process staying open. What became of it is kept for a day; the request
 // itself is deleted as soon as it is sent or dropped.
 //
+// A round may keep its shares back for a time after its buy. Until then a
+// claim to be sent at once is refused, with the time in the answer; a held
+// claim's moment is counted from the time claims open, never before it.
+//
 // It makes a round's buy when asked (`/run`), for rounds that named it as runner, from its one key.
 // Buys through a private endpoint, which need a key of their own, stay with relayer/server.ts.
 //
@@ -15,7 +19,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { createPublicClient, createWalletClient, http, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { quoteSpend, randomDelay, relay, RelayRefused, type Held, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
+import { ClaimsNotOpen, quoteSpend, randomDelay, relay, RelayRefused, requestOpensIn, type Held, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute } from '../sdk/src/actions.js'
 import { shoalAbi } from '../sdk/src/abi.js'
@@ -44,7 +48,7 @@ const MAX_BODY = 16_384
 const MAX_HELD = 500
 const DAY = 86_400_000
 
-type Kept = Held & { due: number; body?: RelayRequest }
+type Kept = Held & { due: number; body?: RelayRequest; tries?: number }
 
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
@@ -144,7 +148,7 @@ export class Relayer extends DurableObject<Env> {
     if (request.method === 'GET' && path === '/')
       return reply(200, {
         service: 'Shoal relayer',
-        what: 'Sends claims and refunds of Shoal tickets, so that the paying wallet never appears beside the receiving address. It holds no tickets and cannot change where a payout goes.',
+        what: 'Sends claims of Shoal tickets, so that the paying wallet never appears beside the receiving address. It holds no tickets and cannot change where a payout goes.',
         routes: ['GET /info', 'GET /quote', 'POST /relay', 'GET /held', 'POST /run', 'GET /health'],
         source: 'https://github.com/Androlic1/Shoal/blob/main/relayer/worker.ts',
       })
@@ -167,12 +171,12 @@ export class Relayer extends DurableObject<Env> {
       if (!this.allowed(who)) return reply(429, { error: 'Too many requests. Try again in a minute.' })
       const round = url.searchParams.get('round') ?? ''
       const action = url.searchParams.get('action')
-      if (!/^\d{1,30}$/.test(round) || (action !== 'claim' && action !== 'refund')) return reply(400, { error: 'Bad request.' })
+      if (!/^\d{1,30}$/.test(round) || action !== 'claim') return reply(400, { error: 'Bad request.' })
       try {
         const r = await readRound(ctx.publicClient, info.shoal, BigInt(round))
-        if (r.state !== (action === 'claim' ? 'Bought' : 'Failed')) throw new Error('wrong state')
+        if (r.state !== 'Bought') throw new Error('wrong state')
         const quote = await quoteSpend({ ...ctx, relayer }, r, action, url.searchParams.get('gift') === '1')
-        return reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString() })
+        return reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString(), ...(quote.opensAt ? { claimsOpenAt: quote.opensAt } : {}) })
       } catch (e) {
         return reply(400, { error: e instanceof RelayRefused ? e.message : 'No quote for this round.' })
       }
@@ -242,16 +246,19 @@ export class Relayer extends DurableObject<Env> {
       if ([...all.values()].filter((h) => h.state === 'waiting').length >= MAX_HELD)
         return reply(429, { error: 'The relayer is holding as many requests as it will. Try again later.' })
       // Checked in full now, so that nothing hopeless is held, and again when it is sent.
+      let opensIn = 0
       try {
         await this.inOrder(() => relay(ctx, body, true))
+        opensIn = await requestOpensIn(ctx, body)
       } catch (e) {
         if (e instanceof RelayRefused) return reply(400, { error: e.message })
         console.error('check failed:', (e as Error).message)
         return reply(502, { error: 'The relayer could not check the request.' })
       }
       const handle = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')
-      const due = Date.now() + randomDelay(within)
-      const entry: Kept = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + Math.ceil(within), due, body }
+      // Where the round keeps its shares back, the moment is picked after claims open.
+      const due = Date.now() + opensIn * 1000 + randomDelay(within)
+      const entry: Kept = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + opensIn + Math.ceil(within), due, body }
       await this.ctx.storage.put(`held:${handle}`, entry)
       const alarm = await this.ctx.storage.getAlarm()
       if (alarm === null || alarm > due) await this.ctx.storage.setAlarm(due)
@@ -277,10 +284,14 @@ export class Relayer extends DurableObject<Env> {
         const body = h.body
         const done: Kept = await this.inOrder(() => relay(ctx, body)).then(
           (hash): Kept => ({ state: 'sent', by: h.by, due: h.due, hash }),
-          (e: unknown): Kept => ({ state: 'dropped', by: h.by, due: h.due, error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' }),
+          (e: unknown): Kept =>
+            // The chain's clock can run behind this one: the request waits out what is left, a few times at most.
+            e instanceof ClaimsNotOpen && (h.tries ?? 0) < 5
+              ? { ...h, due: Date.now() + (e.opensIn + 2) * 1000, tries: (h.tries ?? 0) + 1 }
+              : { state: 'dropped', by: h.by, due: h.due, error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' },
         )
         await this.ctx.storage.put(key, done)
-        next = Math.min(next, h.due + DAY)
+        next = Math.min(next, done.state === 'waiting' ? done.due : h.due + DAY)
       } else if (h.state === 'waiting') next = Math.min(next, h.due)
       else if (h.due + DAY <= now) await this.ctx.storage.delete(key)
       else next = Math.min(next, h.due + DAY)

@@ -32,10 +32,10 @@ what: claim lets a relayer take any fee in tokens (MAX_FEE_BPS not applied)
 old: if (feeTokens > (share * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && feeTokens != 0)) {
 new: if (relayer == address(0) && feeTokens != 0) {
 
-fault: refund-fee-cap-removed
-what: refund lets a relayer take any fee (MAX_FEE_BPS not applied)
-old: if (fee > (amount * MAX_FEE_BPS) / 10_000 || (relayer == address(0) && fee != 0)) revert FeeTooHigh();
-new: if (relayer == address(0) && fee != 0) revert FeeTooHigh();
+fault: refund-paid-twice
+what: refund does not clear the wallet's ticket count, so it can be paid back again
+old: _boughtBy[id][payer] = 0;
+new:
 
 fault: runner-time-ignored
 what: execute lets anyone make the buy during the runner's first minutes
@@ -71,3 +71,13 @@ fault: price-limit-ignored
 what: execute asks for no least amount (minTokensPerTicket not applied)
 old: uint256 minOut = tickets * r.minTokensPerTicket;
 new: uint256 minOut = 0;
+
+fault: invitation-ignored
+what: buyTickets sells to a wallet that is not on the round's list of invited wallets
+old: if (r.invited != 0 && !_invited[id][msg.sender]) revert NotInvited();
+new:
+
+fault: claim-delay-ignored
+what: claim pays a share before the round's claim delay has passed
+old: if (block.timestamp < openAt) revert ClaimsNotOpen(openAt);
+new:

@@ -7,7 +7,7 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 RPC_URL = "https://bsc-testnet-rpc.publicnode.com"
-SHOAL = "0x3df0037379314d2722f25da77d269f43872d44f2"
+SHOAL = "0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f"
 REGISTRY = "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335"
 FEE_BPS = "100"
 GIFT_WEI = "20000000000000"

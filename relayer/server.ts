@@ -1,5 +1,7 @@
-// The Shoal relayer: sends claims and refunds for ticket holders whose fresh
-// address has no coin for gas, and is paid the fee the proof names.
+// The Shoal relayer: sends claims for ticket holders whose fresh address has
+// no coin for gas, and is paid the fee the proof names. It sends no refunds:
+// a failed round pays each wallet back to itself, by a call anyone may send
+// from a wallet.
 //
 //   RPC_URL=...  SHOAL=0x...  REGISTRY=0x...  RELAYER_KEY=0x...  [FEE_BPS=100] [GIFT_WEI=20000000000000] [COVER_GAS=1] [GAS_PRICE_WEI=...]
 //   [PORT=8787] [ORIGIN=*] [RUN_BUYS=1] [PRIVATE_RPC_URL=...] [RUN_KEY=0x...] [BUYS_PER_HOUR=30] [MAX_DELAY=3600]  npx tsx relayer/server.ts
@@ -11,17 +13,22 @@
 // buy, so nobody can wrap it in a trade of their own. RUN_KEY is a separate
 // key for buys, so that a buy that is slow to land never holds up claims.
 //
-// With MAX_DELAY it also holds a claim or refund when asked, and sends it at
+// With MAX_DELAY it also holds a claim when asked, and sends it at
 // a random moment within the time the sender named, so that the time of a
 // payout says nothing about when its holder was at the keyboard.
 //
+// A round may keep its shares back for a time after its buy. Until that time
+// a claim to be sent at once is refused, with the time in the answer; a claim
+// handed over to be held is kept, and its random moment is counted from the
+// time claims open, never before it. GET /quote names that time.
+//
 // It never learns which ticket a request spends, and cannot change where the
-// money goes. It does see the address of whoever connects to it; see README.
+// money goes. It does see the address of whoever connects to it; see THREAT_MODEL.md.
 import http from 'node:http'
 import { createPublicClient, createWalletClient, http as transport, isAddress, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { randomBytes } from 'node:crypto'
-import { quoteSpend, randomDelay, relay, RelayRefused, type Held, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
+import { ClaimsNotOpen, quoteSpend, randomDelay, relay, RelayRefused, requestOpensIn, type Held, type RelayInfo, type RelayRequest } from '../sdk/src/relay.js'
 import { readRound } from '../sdk/src/round.js'
 import { execute, executePrivately } from '../sdk/src/actions.js'
 import { shoalAbi } from '../sdk/src/abi.js'
@@ -148,14 +155,14 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
       const q = new URLSearchParams(query)
       const round = q.get('round') ?? ''
       const action = q.get('action')
-      if (!/^\d{1,30}$/.test(round) || (action !== 'claim' && action !== 'refund')) return reply(400, { error: 'Bad request.' })
+      if (!/^\d{1,30}$/.test(round) || action !== 'claim') return reply(400, { error: 'Bad request.' })
       readRound(ctx.publicClient, o.shoal, BigInt(round))
         .then((r) => {
-          if (r.state !== (action === 'claim' ? 'Bought' : 'Failed')) throw new Error('wrong state')
+          if (r.state !== 'Bought') throw new Error('wrong state')
           return quoteSpend({ ...ctx, relayer: account.address }, r, action, q.get('gift') === '1')
         })
         .then(
-          (quote) => reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString() }),
+          (quote) => reply(200, { fee: quote.fee.toString(), gift: quote.gift.toString(), ...(quote.opensAt ? { claimsOpenAt: quote.opensAt } : {}) }),
           (e: unknown) => reply(400, { error: e instanceof RelayRefused ? e.message : 'No quote for this round.' }),
         )
       return
@@ -239,28 +246,35 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
         if ([...held.values()].filter((h) => h.state === 'waiting').length >= MAX_HELD)
           return reply(429, { error: 'The relayer is holding as many requests as it will. Try again later.' })
         // Checked in full now, so that nothing hopeless is held, and again when it is sent.
-        inOrder(() => relay(ctx, body, true)).then(
-          () => {
-            const handle = randomBytes(16).toString('hex')
-            const wait = randomDelay(within)
-            const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + Math.ceil(within) }
-            held.set(handle, entry)
-            setTimeout(() => {
-              inOrder(() => relay(ctx, body)).then(
-                (hash) => Object.assign(entry, { state: 'sent', hash }),
-                (e: unknown) => Object.assign(entry, { state: 'dropped', error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' }),
-              )
-            }, wait).unref()
-            // What became of a request is kept for a day.
-            setTimeout(() => held.delete(handle), wait + 86_400_000).unref()
-            reply(202, { held: handle, by: entry.by })
-          },
-          (e: unknown) => {
-            if (e instanceof RelayRefused) return reply(400, { error: e.message })
-            console.error('check failed:', (e as Error).message)
-            reply(502, { error: 'The relayer could not check the request.' })
-          },
-        )
+        inOrder(() => relay(ctx, body, true))
+          .then(() => requestOpensIn(ctx, body))
+          .then(
+            (opensIn) => {
+              const handle = randomBytes(16).toString('hex')
+              // Where the round keeps its shares back, the moment is picked after claims open.
+              const wait = opensIn * 1000 + randomDelay(within)
+              const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + opensIn + Math.ceil(within) }
+              held.set(handle, entry)
+              const send = (triesLeft: number) =>
+                inOrder(() => relay(ctx, body)).then(
+                  (hash) => void Object.assign(entry, { state: 'sent', hash }),
+                  (e: unknown) => {
+                    // The chain's clock can run behind this one: wait out what is left, a few times at most.
+                    if (e instanceof ClaimsNotOpen && triesLeft > 0) return void setTimeout(() => void send(triesLeft - 1), (e.opensIn + 2) * 1000).unref()
+                    Object.assign(entry, { state: 'dropped', error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' })
+                  },
+                )
+              setTimeout(() => void send(5), wait).unref()
+              // What became of a request is kept for a day.
+              setTimeout(() => held.delete(handle), wait + 86_400_000).unref()
+              reply(202, { held: handle, by: entry.by })
+            },
+            (e: unknown) => {
+              if (e instanceof RelayRefused) return reply(400, { error: e.message })
+              console.error('check failed:', (e as Error).message)
+              reply(502, { error: 'The relayer could not check the request.' })
+            },
+          )
         return
       }
       inOrder(() => relay(ctx, body)).then(

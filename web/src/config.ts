@@ -16,6 +16,8 @@ export type Network = {
   shoal: Address
   /// OpenFour tokens offered in the "open a round" form.
   tokens: { address: Address; note: string }[]
+  /// The round that was the opening round of a sealed launch on this network, if one was run.
+  launchRound?: number
   /// A relayer service, if one is run for this network.
   relayerUrl: string
   /// Keys published in this page so that anyone can try the site with no

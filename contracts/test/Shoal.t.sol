@@ -48,7 +48,9 @@ contract ShoalTest is Test {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
     }
 
@@ -72,10 +74,6 @@ contract ShoalTest is Test {
 
     function _claimMsg(address to, address rel, uint256 fee) internal view returns (uint256) {
         return shoal.messageFor(1, to, rel, fee, 0);
-    }
-
-    function _refundMsg(address to, address rel, uint256 fee) internal view returns (uint256) {
-        return shoal.messageFor(2, to, rel, fee, 0);
     }
 
     function _bought(uint256 n) internal returns (uint256 id) {
@@ -187,11 +185,9 @@ contract ShoalTest is Test {
         uint256 id = _create(5, 100);
         _buyQuoted(alice, id, 2);
         vm.warp(block.timestamp + 1 hours);
-        uint256 fee = SIZE / 50;
-        shoal.refund(id, _proof(id, 1, _refundMsg(fresh, relayer, fee)), fresh, relayer, fee);
-        shoal.refund(id, _proof(id, 2, _refundMsg(fresh, address(0), 0)), fresh, address(0), 0);
-        assertEq(usd.balanceOf(fresh), 2 * SIZE - fee);
-        assertEq(usd.balanceOf(relayer), fee);
+        uint256 before = usd.balanceOf(alice);
+        shoal.refund(id, alice);
+        assertEq(usd.balanceOf(alice), before + 2 * SIZE);
         assertEq(usd.balanceOf(address(shoal)), 0);
     }
 
@@ -216,12 +212,15 @@ contract ShoalTest is Test {
             uint64(vm.getBlockTimestamp() + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         _buyQuoted(alice, failing, 1);
         vm.warp(vm.getBlockTimestamp() + 1 hours);
-        shoal.refund(failing, _proof(failing, 1, _refundMsg(fresh, address(0), 0)), fresh, address(0), 0);
-        assertEq(usd.balanceOf(fresh), SIZE);
+        uint256 before = usd.balanceOf(alice);
+        shoal.refund(failing, alice);
+        assertEq(usd.balanceOf(alice), before + SIZE);
     }
 
     function test_quoted_round_refuses_an_asset_that_delivers_less() public {
@@ -278,7 +277,9 @@ contract ShoalTest is Test {
             uint64(block.timestamp + 2 hours),
             3,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         assertEq(shoal.roundOf(id).maxPerWallet, 3);
         _buy(alice, id, 2);
@@ -305,7 +306,9 @@ contract ShoalTest is Test {
             uint64(block.timestamp + 2 hours),
             perWallet,
             minWallets,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
     }
 
@@ -320,10 +323,12 @@ contract ShoalTest is Test {
         assertEq(uint256(shoal.stateOf(id)), uint256(Shoal.State.Failed));
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
         shoal.execute(id);
-        // Every ticket is paid back in full.
-        address to = makeAddr("back");
-        shoal.refund(id, _proof(id, 777, _refundMsg(to, address(0), 0)), to, address(0), 0);
-        assertEq(to.balance, SIZE);
+        // Every ticket is paid back in full, to the wallet that bought it.
+        uint256 before = alice.balance;
+        shoal.refund(id, alice);
+        assertEq(alice.balance, before + 10 * SIZE);
+        shoal.refund(id, bob);
+        assertEq(address(shoal).balance, 0);
     }
 
     function test_enough_wallets_lets_the_buy_through() public {
@@ -354,15 +359,23 @@ contract ShoalTest is Test {
         uint64 t = uint64(block.timestamp);
         // No cap at all.
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 0, 5, address(0));
+        shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 0, 5, address(0), 0, new address[](0)
+        );
         // A cap of 5 lets four wallets take all 20 tickets.
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 5, 5, address(0));
+        shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 5, 5, address(0), 0, new address[](0)
+        );
         // More wallets than tickets.
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 1, 11, address(0));
+        shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 1, 11, address(0), 0, new address[](0)
+        );
         // A cap of 4 leaves room: four wallets take 16 at most.
-        uint256 id = shoal.createRound(address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 4, 5, address(0));
+        uint256 id = shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 20, t + 1 hours, t + 2 hours, 4, 5, address(0), 0, new address[](0)
+        );
         // So filling the round takes five wallets, and then the buy is made.
         for (uint256 i; i < 5; ++i) {
             address w = address(uint160(0xF00D + i));
@@ -387,7 +400,9 @@ contract ShoalTest is Test {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            runner
+            runner,
+            0,
+            new address[](0)
         );
     }
 
@@ -430,7 +445,18 @@ contract ShoalTest is Test {
         // Without a runner the same call goes through, which is why a round can name one.
         uint256 start = vm.getBlockTimestamp();
         uint256 open = shoal.createRound(
-            address(token), SIZE, MIN_OUT, 2, 100, uint64(start + 1 hours), uint64(start + 2 hours), 0, 0, address(0)
+            address(token),
+            SIZE,
+            MIN_OUT,
+            2,
+            100,
+            uint64(start + 1 hours),
+            uint64(start + 2 hours),
+            0,
+            0,
+            address(0),
+            0,
+            new address[](0)
         );
         _buy(alice, open, 3);
         vm.warp(start + 1 hours);
@@ -478,23 +504,61 @@ contract ShoalTest is Test {
     function test_create_refuses_bad_sizes_counts_and_times() public {
         uint64 t = uint64(block.timestamp);
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0));
+        shoal.createRound(
+            address(token), 0, MIN_OUT, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+        );
         vm.expectRevert(Shoal.BadTicketSize.selector);
-        shoal.createRound(address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0));
+        shoal.createRound(
+            address(token), SIZE, 0, 2, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+        );
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0, 0, address(0));
+        shoal.createRound(
+            address(token), SIZE, MIN_OUT, 1, 10, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+        );
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0, 0, address(0));
+        shoal.createRound(
+            address(token), SIZE, MIN_OUT, 5, 4, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+        );
         vm.expectRevert(Shoal.BadTicketCount.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0, 0, address(0));
+        shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 4_096, t + 1 hours, t + 2 hours, 0, 0, address(0), 0, new address[](0)
+        );
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0, 0, address(0));
+        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t, t + 2 hours, 0, 0, address(0), 0, new address[](0));
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0, 0, address(0));
+        shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 10, t + 31 days, t + 32 days, 0, 0, address(0), 0, new address[](0)
+        );
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 9 minutes, 0, 0, address(0));
+        shoal.createRound(
+            address(token),
+            SIZE,
+            MIN_OUT,
+            2,
+            10,
+            t + 1 hours,
+            t + 1 hours + 9 minutes,
+            0,
+            0,
+            address(0),
+            0,
+            new address[](0)
+        );
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(address(token), SIZE, MIN_OUT, 2, 10, t + 1 hours, t + 1 hours + 8 days, 0, 0, address(0));
+        shoal.createRound(
+            address(token),
+            SIZE,
+            MIN_OUT,
+            2,
+            10,
+            t + 1 hours,
+            t + 1 hours + 8 days,
+            0,
+            0,
+            address(0),
+            0,
+            new address[](0)
+        );
     }
 
     // -------------------------------------------------------------- buyTickets
@@ -801,8 +865,8 @@ contract ShoalTest is Test {
         shoal.claim(id, p, fresh, bob, 100e18, 0);
         vm.expectRevert(Shoal.WrongMessage.selector);
         shoal.claim(id, p, fresh, relayer, 101e18, 0);
-        // and a refund message is not a claim message
-        p.message = _refundMsg(fresh, relayer, 100e18);
+        // and a message made for any other action is not a claim message
+        p.message = shoal.messageFor(2, fresh, relayer, 100e18, 0);
         vm.expectRevert(Shoal.WrongMessage.selector);
         shoal.claim(id, p, fresh, relayer, 100e18, 0);
     }
@@ -875,64 +939,133 @@ contract ShoalTest is Test {
 
     // ------------------------------------------------------------------ refund
 
-    function test_refund_pays_a_ticket_back_from_a_failed_round() public {
+    event Refunded(uint256 indexed id, address indexed payer, uint256 tickets, uint256 amount);
+
+    function test_refund_pays_a_wallet_its_tickets_back_from_a_failed_round() public {
+        uint256 id = _create(5, 100);
+        _buy(alice, id, 2);
+        _buy(bob, id, 1);
+        _buy(alice, id, 1);
+        vm.warp(block.timestamp + 1 hours);
+        uint256 aliceBefore = alice.balance;
+        uint256 bobBefore = bob.balance;
+
+        vm.expectEmit(true, true, false, true, address(shoal));
+        emit Refunded(id, alice, 3, 3 * SIZE);
+        shoal.refund(id, alice);
+        assertEq(alice.balance, aliceBefore + 3 * SIZE);
+        assertEq(bob.balance, bobBefore);
+        assertEq(shoal.boughtBy(id, alice), 0);
+        assertEq(shoal.roundOf(id).spent, 3);
+        assertEq(address(shoal).balance, SIZE);
+
+        shoal.refund(id, bob);
+        assertEq(bob.balance, bobBefore + SIZE);
+        assertEq(shoal.roundOf(id).spent, 4);
+        assertEq(address(shoal).balance, 0);
+    }
+
+    function test_refund_cannot_be_taken_twice() public {
+        uint256 id = _create(5, 100);
+        _buy(alice, id, 2);
+        _buy(bob, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        shoal.refund(id, alice);
+        uint256 after_ = alice.balance;
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(id, alice);
+        vm.prank(alice);
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(id, alice);
+        assertEq(alice.balance, after_);
+        assertEq(address(shoal).balance, 2 * SIZE); // bob's money is still there
+    }
+
+    function test_refund_is_refused_for_a_wallet_that_bought_nothing() public {
         uint256 id = _create(3, 100);
         _buy(alice, id, 2);
         vm.warp(block.timestamp + 1 hours);
-        Shoal.Proof memory p = _proof(id, 9, _refundMsg(fresh, address(0), 0));
-        shoal.refund(id, p, fresh, address(0), 0);
-        assertEq(fresh.balance, SIZE);
-        vm.expectRevert(Shoal.TicketAlreadySpent.selector);
-        shoal.refund(id, p, fresh, address(0), 0);
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(id, bob);
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(id, address(0));
+        vm.prank(bob);
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(id, fresh);
+        assertEq(address(shoal).balance, 2 * SIZE);
+    }
+
+    /// Whoever sends the call, the money goes to the wallet that paid.
+    function test_anyone_may_send_a_refund_and_it_goes_to_the_payer() public {
+        uint256 id = _create(3, 100);
+        _buy(alice, id, 2);
+        vm.warp(block.timestamp + 1 hours);
+        uint256 before = alice.balance;
+        vm.prank(fresh);
+        shoal.refund(id, alice);
+        assertEq(alice.balance, before + 2 * SIZE);
+        assertEq(fresh.balance, 0);
+        assertEq(address(shoal).balance, 0);
     }
 
     function test_refund_works_for_a_round_with_a_single_ticket() public {
         uint256 id = _create(2, 100);
         _buy(alice, id, 1);
         vm.warp(block.timestamp + 1 hours);
-        (, uint256 depth, uint256 size) = shoal.treeOf(id);
-        assertEq(size, 2);
-        assertEq(depth, 1);
-        Shoal.Proof memory p = _proof(id, 9, _refundMsg(alice, address(0), 0));
-        shoal.refund(id, p, alice, address(0), 0);
+        uint256 before = alice.balance;
+        shoal.refund(id, alice);
+        assertEq(alice.balance, before + SIZE);
         assertEq(address(shoal).balance, 0);
     }
 
-    function test_refund_pays_the_relayer_within_the_cap() public {
-        uint256 id = _create(3, 100);
-        _buy(alice, id, 2);
-        vm.warp(block.timestamp + 1 hours);
-        uint256 fee = SIZE / 10;
-        Shoal.Proof memory p = _proof(id, 9, _refundMsg(fresh, relayer, fee + 1));
-        vm.expectRevert(Shoal.FeeTooHigh.selector);
-        shoal.refund(id, p, fresh, relayer, fee + 1);
-        p = _proof(id, 9, _refundMsg(fresh, relayer, fee));
-        shoal.refund(id, p, fresh, relayer, fee);
-        assertEq(fresh.balance, SIZE - fee);
-        assertEq(relayer.balance, fee);
-    }
-
-    function test_refund_is_refused_while_the_round_can_still_buy_and_after_it_bought() public {
+    function test_refund_is_refused_in_every_state_but_failed() public {
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.None));
+        shoal.refund(99, alice);
         uint256 id = _create(2, 100);
         _buy(alice, id, 2);
-        Shoal.Proof memory p = _proof(id, 9, _refundMsg(fresh, address(0), 0));
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
-        shoal.refund(id, p, fresh, address(0), 0);
+        shoal.refund(id, alice);
         vm.warp(block.timestamp + 1 hours);
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Ready));
-        shoal.refund(id, p, fresh, address(0), 0);
+        shoal.refund(id, alice);
         shoal.execute(id);
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Bought));
-        shoal.refund(id, p, fresh, address(0), 0);
+        shoal.refund(id, alice);
+        vm.warp(block.timestamp + 30 days);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Bought));
+        shoal.refund(id, alice);
     }
 
-    function test_a_claim_proof_cannot_be_used_as_a_refund() public {
-        uint256 id = _create(3, 100);
+    /// A round whose buy was never made in time pays back like one that sold too few tickets.
+    function test_refund_pays_back_a_round_whose_buy_was_not_made_in_time() public {
+        uint256 id = _create(2, 100);
         _buy(alice, id, 2);
+        _buy(bob, id, 3);
+        vm.warp(shoal.roundOf(id).executeEnd);
+        uint256 aliceBefore = alice.balance;
+        uint256 bobBefore = bob.balance;
+        shoal.refund(id, bob);
+        shoal.refund(id, alice);
+        assertEq(alice.balance, aliceBefore + 2 * SIZE);
+        assertEq(bob.balance, bobBefore + 3 * SIZE);
+        assertEq(address(shoal).balance, 0);
+    }
+
+    /// A payer that cannot take the coin is not paid, keeps its tickets, and
+    /// holds up nobody else.
+    function test_refund_to_a_payer_that_refuses_coin_reverts_and_can_be_sent_again() public {
+        Refuser refuser = new Refuser();
+        vm.deal(address(refuser), 1 ether);
+        uint256 id = _create(5, 100);
+        _buy(address(refuser), id, 2);
+        _buy(alice, id, 1);
         vm.warp(block.timestamp + 1 hours);
-        Shoal.Proof memory p = _proof(id, 9, _claimMsg(fresh, address(0), 0));
-        vm.expectRevert(Shoal.WrongMessage.selector);
-        shoal.refund(id, p, fresh, address(0), 0);
+        vm.expectRevert(Shoal.TransferFailed.selector);
+        shoal.refund(id, address(refuser));
+        assertEq(shoal.boughtBy(id, address(refuser)), 2);
+        assertEq(shoal.roundOf(id).spent, 0);
+        shoal.refund(id, alice);
+        assertEq(address(shoal).balance, 2 * SIZE);
     }
 
     // ---------------------------------------------------------------- isBacker
@@ -995,22 +1128,45 @@ contract ShoalTest is Test {
         assertLt(address(shoal).balance, n);
     }
 
-    /// A failed round pays every ticket back in full and ends empty.
-    function testFuzz_a_failed_round_pays_everything_back(uint8 nA, uint8 nB) public {
+    /// A failed round pays every wallet back in full, in either order, and ends empty.
+    function testFuzz_a_failed_round_pays_everything_back(uint8 nA, uint8 nB, bool bobFirst, address sender) public {
         uint256 a = bound(nA, 1, 32);
         uint256 b = bound(nB, 1, 32);
         uint256 id = _create(2, 100);
         _buy(alice, id, a);
         _buy(bob, id, b);
         vm.warp(block.timestamp + 2 hours);
-        uint256 n = a + b;
-        for (uint256 i; i < n; ++i) {
-            address to = address(uint160(0x20000 + i));
-            Shoal.Proof memory p = _proof(id, 8000 + i, _refundMsg(to, address(0), 0));
-            shoal.refund(id, p, to, address(0), 0);
-            assertEq(to.balance, SIZE);
-        }
+        uint256 aliceBefore = alice.balance;
+        uint256 bobBefore = bob.balance;
+        vm.startPrank(sender);
+        shoal.refund(id, bobFirst ? bob : alice);
+        shoal.refund(id, bobFirst ? alice : bob);
+        vm.stopPrank();
+        assertEq(alice.balance, aliceBefore + a * SIZE);
+        assertEq(bob.balance, bobBefore + b * SIZE);
+        assertEq(shoal.roundOf(id).spent, a + b);
         assertEq(address(shoal).balance, 0);
+    }
+
+    /// The same for a round paid in a quote asset.
+    function testFuzz_a_failed_quoted_round_pays_everything_back(uint8 nA, uint8 nB) public {
+        MockToken usd = _quoted();
+        uint256 a = bound(nA, 1, 32);
+        uint256 b = bound(nB, 1, 32);
+        uint256 id = _create(2, 100);
+        _buyQuoted(alice, id, a);
+        _buyQuoted(bob, id, b);
+        vm.warp(block.timestamp + 2 hours);
+        uint256 aliceBefore = usd.balanceOf(alice);
+        uint256 bobBefore = usd.balanceOf(bob);
+        shoal.refund(id, alice);
+        assertEq(usd.balanceOf(alice), aliceBefore + a * SIZE);
+        assertEq(usd.balanceOf(address(shoal)), b * SIZE);
+        shoal.refund(id, bob);
+        assertEq(usd.balanceOf(bob), bobBefore + b * SIZE);
+        assertEq(usd.balanceOf(address(shoal)), 0);
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(id, alice);
     }
 
     /// Two rounds on one contract never touch each other's money.
@@ -1022,11 +1178,15 @@ contract ShoalTest is Test {
         vm.warp(block.timestamp + 1 hours);
         shoal.execute(a);
         assertEq(address(shoal).balance, 2 * SIZE); // b's money is untouched
-        Shoal.Proof memory p = _proof(b, 1, _refundMsg(bob, address(0), 0));
-        shoal.refund(b, p, bob, address(0), 0);
-        p = _proof(b, 2, _refundMsg(bob, address(0), 0));
-        shoal.refund(b, p, bob, address(0), 0);
+        uint256 before = bob.balance;
+        shoal.refund(b, bob);
+        assertEq(bob.balance, before + 2 * SIZE);
         assertEq(address(shoal).balance, 0);
+        // a's buyer has nothing to take back from b, and a pays nothing back
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(b, alice);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Bought));
+        shoal.refund(a, alice);
         assertEq(token.balanceOf(address(shoal)), 20_000e18);
     }
 }

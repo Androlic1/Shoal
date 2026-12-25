@@ -1,8 +1,17 @@
 // Drives the site in a real browser against the local copy of BNB Chain that
-// scripts/local.ts sets up (rounds 1 bought, 2 failed, 3 ready, 4 open, 5 open and paid in test dollars).
+// scripts/local.ts sets up (rounds 1 bought, 2 failed, 3 ready, 4 open, 5 open and paid in test dollars,
+// 6 open for invited wallets only, 7 bought with claims that open an hour after the buy).
 //   URL=http://127.0.0.1:5173 node web/test/ui.mjs
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { privateKeyToAccount } from 'viem/accounts'
 const { chromium } = createRequire(import.meta.url)('playwright')
+// The demo wallets' addresses, from the keys the local chain was set up with.
+const demo = JSON.parse(readFileSync(new URL('../src/deployments/local.generated.json', import.meta.url), 'utf8')).demo.wallets.map((k) => privateKeyToAccount(k).address)
+const rpc = async (method, params = []) => {
+  const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
+  return (await r.json()).result
+}
 
 const URL_ = process.env.URL ?? 'http://127.0.0.1:5173'
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8547'
@@ -49,7 +58,17 @@ try {
   // ---- home
   await go('/')
   await page.getByTestId('rounds').waitFor()
-  check('The home page lists the five rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 5)
+  check('The home page lists the seven rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 7)
+  check(
+    'The home page presents the sealed launch',
+    (await page.getByTestId('launch-card').innerText()).includes('cannot be bought by anyone until its opening round has made the first buy'),
+  )
+  check('The card of a round for invited wallets says so', (await page.getByTestId('invited-mark-6').innerText()).includes('invited wallets only'))
+  check('The card of a round that keeps its shares back says for how long', (await page.getByTestId('delay-mark-7').innerText()).includes('1 hour after the buy'))
+  check(
+    'A round on neither term carries neither mark',
+    (await page.getByTestId('round-card-4').locator('[data-testid^="invited-mark-"], [data-testid^="delay-mark-"]').count()) === 0,
+  )
   await shot('home')
 
   // ---- an open round: take tickets
@@ -135,32 +154,124 @@ try {
   // ---- the audit, in the browser
   await page.getByTestId('audit').click()
   await page.getByTestId('audit-result').waitFor()
+  {
+    const audit = await page.getByTestId('audit-panel').innerText()
+    check(
+      'The checks give amounts in whole tokens with the token named, not in raw units',
+      /[\d,]+(\.\d+)? HALO per ticket against a limit of [\d,]+(\.\d+)? HALO\./.test(audit) &&
+        /Holds [\d,.]+ BNB, owes [\d,.]+ BNB over \d+ rounds\./.test(audit) &&
+        !/\d{12,} (per ticket|wei)/.test(audit),
+      audit.match(/[^\n]*per ticket[^\n]*/)?.[0] ?? '',
+    )
+  }
+  check(
+    'Before the observer is run, the round says a receiving address is a guess among its tickets, not a flat no',
+    (await page.getByTestId('behind-receiver').innerText()).trim() === "A guess among the round's tickets",
+    await page.getByTestId('behind-receiver').innerText(),
+  )
   await page.getByTestId('observe').click()
+  const sawProgress = await page
+    .getByTestId('observe-progress')
+    .waitFor({ timeout: 10_000 })
+    .then(
+      () => true,
+      () => false,
+    )
   await page.getByTestId('observe-result').waitFor({ timeout: 120_000 })
+  check('The observer shows what it is doing while it works', sawProgress)
   const observed = await page.getByTestId('observe-result').innerText()
   check(
     'The observer ties the directly sent claim to its wallet, and not the relayed ones',
     /^1 of \d+ receiving address(es)? is tied/.test(observed) && observed.includes('the paying wallet sent the claim itself'),
     observed.slice(0, 90),
   )
+  // Six claims by now: three made when the chain was set up, and this wallet's three. Five receiving addresses; only this
+  // wallet's directly sent claim is tied, and none of the others has done anything since.
+  const text = async (id) => (await page.getByTestId(id).innerText()).replace(/\s+/g, ' ').trim()
+  check(
+    'It keeps apart the tied, those that acted, and those that did nothing yet',
+    (await text('observe-receivers')) === '5 receiving addresses: 1 tied to a paying wallet; 0 have acted since and are not tied; 4 have done nothing yet: nothing to test.',
+    await text('observe-receivers'),
+  )
+  check(
+    'With every untied address inert, the headline says there is nothing to test yet',
+    (await text('observe-headline')).startsWith('None of the 4 receiving addresses that are not tied has done anything since it was paid: there is nothing to test yet'),
+    await text('observe-headline'),
+  )
+  check(
+    'It reports owner groups by first funding, and what it could not read',
+    /3 paying wallets, no two tied by first funding\. The first funding of 3 could not be read; nothing is assumed about them\./.test(await text('observe-groups')),
+    await text('observe-groups'),
+  )
+  check(
+    'The guess is given by wallet and by owner group',
+    /the best guess is right [\d.]+% of the time by wallet and [\d.]+% by owner group; a blind guess among the 3 paying wallets would be right 33\.3%\./.test(
+      await text('observe-guess'),
+    ),
+    await text('observe-guess'),
+  )
+  check(
+    'It counts the claims by relayer and by gift',
+    /Of 6 claims: 5 through relayer 0x[0-9a-fA-F]+…[0-9a-fA-F]+ ?, 1 sent directly; \d with a gift of coin, \d without a gift of coin\./.test(await text('observe-splits')),
+    await text('observe-splits'),
+  )
+  check(
+    'The one claim sent directly is a lead of its own',
+    (await text('observe-split-leads')).includes('the only claim of 6 sent directly, without a relayer'),
+    await text('observe-split-leads'),
+  )
+  check(
+    'The round then shows the measured figure next to the guess',
+    /A guess among the round's tickets Measured here: the best guess is right [\d.]+% of the time by wallet and [\d.]+% by owner group; 1 of 5 receiving addresses tied outright by how they were used\./.test(
+      await text('behind-receiver'),
+    ),
+    await text('behind-receiver'),
+  )
   check('The round passes its checks in the browser', (await page.getByTestId('audit-result').innerText()).startsWith('All '))
   await shot('round-audit')
 
   // ---- a failed round: the payment comes back
   await go('/round/2')
-  await page.getByTestId('spend-panel').waitFor()
+  await page.getByTestId('refund-panel').waitFor()
   await page.getByTestId('ticket-status').waitFor()
-  await page.getByTestId('via-direct').click()
-  await page.getByTestId('spend').click()
+  check(
+    'A failed round asks for no ticket key and no proof, and says anyone may send the refund',
+    (await page.getByTestId('unlock').count()) === 0 &&
+      (await page.getByTestId('spend-panel').count()) === 0 &&
+      (await page.getByTestId('refund-anyone').innerText()).includes('Anyone can send'),
+  )
+  // The browser loses the ticket key: the refund needs none of it.
+  const kept = await page.evaluate(() => {
+    const keys = Object.keys(localStorage).filter((k) => k.startsWith('shoal.vault.'))
+    const out = keys.map((k) => [k, localStorage.getItem(k)])
+    for (const k of keys) localStorage.removeItem(k)
+    return out
+  })
+  await go('/')
+  await go('/round/2')
+  await page.getByTestId('ticket-status').waitFor()
+  const payer = await page.getByTestId('refund-amount').locator('[title]').first().getAttribute('title')
+  const coinBefore = await coinOf(payer)
+  await page.getByTestId('refund').click()
   await toast('2 tickets paid back')
-  check('A failed round pays its tickets back', true)
+  await page.getByTestId('done').waitFor()
+  const gained = (await coinOf(payer)) - coinBefore
+  check(
+    'A failed round pays the wallet its two tickets back, with the ticket key gone from the browser',
+    kept.length > 0 && (await page.getByTestId('refund').count()) === 0 && gained > 3_900_000_000_000_000n && gained <= 4_000_000_000_000_000n,
+    `${gained} wei`,
+  )
+  await page.evaluate((entries) => entries.forEach(([k, v]) => localStorage.setItem(k, v)), kept)
+  await go('/')
+  await go('/round/2')
+  await page.getByTestId('refund-none').waitFor()
+  check('A wallet that was paid back has nothing more to take', true)
 
   // ---- a wallet with no ticket
   await useDemo(2)
   await go('/round/2')
-  await page.getByTestId('unlock').click()
-  await page.locator('.note', { hasText: 'holds no ticket' }).waitFor()
-  check('A wallet with no ticket in the round is told so', true)
+  await page.getByTestId('refund-none').waitFor()
+  check('A wallet that bought nothing in a failed round is told so', (await page.getByTestId('refund').count()) === 0)
 
   // ---- a backer pass: made by one wallet, checked by the contract
   await useDemo(1)
@@ -245,6 +356,47 @@ try {
   await toast('You hold 2 more tickets')
   check('With test dollars from the button the wallet takes its tickets', true)
 
+  // ---- a round for invited wallets only
+  await useDemo(1)
+  await go('/round/6')
+  await page.getByTestId('buy-panel').waitFor()
+  check('The round says it is for invited wallets, and how many', (await page.getByTestId('invited-line').innerText()).includes('Invited wallets only: 2 invited'))
+  await page.getByTestId('invited-status').waitFor()
+  check('A wallet that is not invited is told so', (await page.getByTestId('invited-status').innerText()).includes('is not invited'))
+  check('It cannot press the buy, and the button says why', (await page.getByTestId('buy').isDisabled()) && (await page.getByTestId('buy').innerText()).includes('Not invited'))
+  check('It is not offered the list to add to', (await page.getByTestId('invite-panel').count()) === 0)
+  await shot('round-not-invited')
+  await useDemo(2)
+  await go('/round/6')
+  await page.getByTestId('invited-status').waitFor()
+  check('An invited wallet is told it is invited', (await page.getByTestId('invited-status').innerText()).includes('is invited'))
+  await page.getByTestId('buy').click()
+  await toast('You hold 1 more ticket')
+  await page.waitForFunction(() => Number(document.querySelector('[data-testid="tickets-sold"]')?.textContent) === 1)
+  check('The invited wallet takes a ticket', true)
+  // The opener widens the list, and the wallet that was turned away buys.
+  await useDemo(0)
+  await go('/round/6')
+  await page.getByTestId('invite-panel').waitFor()
+  await page.getByTestId('invite-more').fill('nobody')
+  check(
+    'The opener cannot add something that is not an address',
+    (await page.getByTestId('invite-send').isDisabled()) && (await page.getByTestId('invite-bad').innerText()).includes('nobody'),
+  )
+  await page.getByTestId('invite-more').fill(`${demo[1]}, ${demo[1].toLowerCase()}`)
+  check('A wallet named twice is counted once', (await page.getByTestId('invite-send').innerText()).includes('Invite 1 wallet'))
+  await page.getByTestId('invite-send').click()
+  await toast('1 wallet named as invited')
+  await page.waitForFunction(() => document.querySelector('[data-testid="invited-line"]')?.textContent?.includes('3 invited'))
+  check('The opener adds a wallet and the round counts three invited', true)
+  await useDemo(1)
+  await go('/round/6')
+  await page.getByTestId('invited-status').waitFor()
+  check('The wallet that was turned away is now invited', (await page.getByTestId('invited-status').innerText()).includes('is invited'))
+  await page.getByTestId('buy').click()
+  await toast('You hold 1 more ticket')
+  check('And it takes a ticket', true)
+
   // ---- opening a round
   await go('/new')
   await page.getByTestId('token-status').waitFor()
@@ -271,6 +423,25 @@ try {
   await page.getByTestId('per-wallet').fill('1')
   await page.getByTestId('use-runner').check()
   await page.getByTestId('min-wallets').fill('2')
+  // The list of invited wallets and the wait before claims.
+  await page.waitForFunction(() => document.querySelector('[data-testid="limit"]')?.value?.length > 0)
+  check('With the terms in order the round can be opened', !(await page.getByTestId('create').isDisabled()))
+  await page.getByTestId('invited').fill(`${demo[1]}\nnot-a-wallet\n${demo[2]}`)
+  check(
+    'A line that is not an address is named, and the round cannot be opened',
+    (await page.getByTestId('create').isDisabled()) && /line 2, "not-a-wallet"/.test(await page.getByTestId('invited-bad').innerText()),
+  )
+  await page.getByTestId('invited').fill(`${demo[1]}, ${demo[1].toLowerCase()}`)
+  check(
+    'A list shorter than the fewest wallets is refused, and repeats are left out',
+    (await page.getByTestId('create').isDisabled()) &&
+      /1 wallet invited; 1 repeated entry left out.*at least 2 must be invited/s.test(await page.getByTestId('invited-count').innerText()),
+    await page.getByTestId('invited-count').innerText(),
+  )
+  await page.getByTestId('invited').fill(`${demo[1]}\n${demo[2]},${demo[1]}`)
+  check('A good list is counted', (await page.getByTestId('invited-count').innerText()).startsWith('2 wallets invited') && !(await page.getByTestId('create').isDisabled()))
+  await page.getByTestId('claim-delay-3600').click()
+  check('The form says what the wait is for', /No share can be claimed for 1 hour after the buy/.test(await page.getByTestId('claim-delay').locator('xpath=..').innerText()))
   await page.getByRole('button', { name: '2 min' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="limit"]')?.value?.length > 0)
   await shot('new')
@@ -281,6 +452,9 @@ try {
   check('The new round carries its wallet limit', (await page.getByTestId('wallet-limit').innerText()).includes('at most 1 ticket'))
   check('The new round shows the fewest wallets it needs', (await page.getByTestId('wallet-floor').innerText()).includes('at least 2 wallets (0 so far)'))
   check('The new round names the relayer as its runner', (await page.getByTestId('runner-line').innerText()).includes('runner'))
+  check('The new round is for the two invited wallets', (await page.getByTestId('invited-line').innerText()).includes('Invited wallets only: 2 invited'))
+  check('The new round says its claims open an hour after the buy', (await page.getByTestId('claim-delay-line').innerText()).includes('Claims open 1 hour after the buy'))
+  check('Its opener, who is on the list, is told so', (await page.getByTestId('invited-status').innerText()).includes('is invited'))
 
   // ---- the whole story on one button
   await go('/demo')
@@ -295,6 +469,57 @@ try {
   check('It ends with five receiving addresses', (await page.getByTestId('demo-result').locator('ul').nth(1).locator('li').count()) === 5)
   await shot('demo')
 
+  // ---- a round that keeps its shares back for an hour after its buy
+  await useDemo(0)
+  await go('/round/7')
+  await page.getByTestId('spend-panel').waitFor()
+  await page.getByTestId('claims-closed').waitFor()
+  check(
+    'A round whose claims are not open says when they open',
+    /Claims open in \d+m \d+s/.test(await page.getByTestId('claims-closed').innerText()),
+    await page.getByTestId('claims-closed').innerText(),
+  )
+  check('The round page carries the same line', (await page.getByTestId('claim-delay-line').innerText()).includes('Claims open in'))
+  await page.getByTestId('dest-paste').click()
+  await page.getByTestId('paste-address').fill('0x00000000000000000000000000000000000000bb')
+  await page.getByTestId('via-direct').click()
+  check(
+    'The claim cannot be pressed before the time, and the button counts down',
+    (await page.getByTestId('spend').isDisabled()) && (await page.getByTestId('spend').innerText()).includes('Claims open in'),
+  )
+  {
+    const first = await page.getByTestId('spend').innerText()
+    await page.waitForFunction((t) => document.querySelector('[data-testid="spend"]')?.textContent !== t, first, { timeout: 10_000 })
+    check('The countdown moves', true)
+  }
+  await shot('round-claims-closed')
+  // An hour passes on the local chain. The page is loaded again so that its clock follows.
+  await rpc('evm_increaseTime', [3600])
+  await rpc('evm_mine')
+  await page.reload()
+  await page.waitForLoadState('domcontentloaded')
+  await useDemo(0)
+  await go('/')
+  await go('/round/7')
+  await page.getByTestId('spend-panel').waitFor()
+  await page.getByTestId('ticket-status').waitFor()
+  check('Once the time has passed the note is gone', (await page.getByTestId('claims-closed').count()) === 0)
+  check('The round page says claims opened', (await page.getByTestId('claim-delay-line').innerText()).includes('Claims opened'))
+  await page.getByTestId('dest-paste').click()
+  await page.getByTestId('paste-address').fill('0x00000000000000000000000000000000000000bb')
+  await page.getByTestId('via-direct').click()
+  await page.getByRole('button', { name: 'One fewer' }).click()
+  await page.getByTestId('spend').click()
+  await toast('1 ticket claimed')
+  check('After the hour the claim goes through', true)
+  // And one more through the relayer.
+  await page.waitForFunction(() => /1 still/.test(document.querySelector('[data-testid="ticket-status"]')?.textContent ?? ''))
+  await page.getByTestId('via-relayer').click()
+  await page.getByTestId('spend').click()
+  await toast('1 ticket claimed')
+  await page.waitForFunction(() => /0 still/.test(document.querySelector('[data-testid="ticket-status"]')?.textContent ?? ''))
+  check('And so does a claim sent by the relayer', true)
+
   // ---- other pages render
   await go('/how')
   await page.getByRole('heading', { name: 'What stays private, and from whom' }).waitFor()
@@ -305,6 +530,31 @@ try {
   await go('/nowhere')
   await page.getByRole('heading', { name: 'There is no page here' }).waitFor()
   check('An unknown page says so', true)
+
+  // ---- a phone 390 px wide: nothing scrolls sideways, and every link of the menu can be reached
+  await page.setViewportSize({ width: 390, height: 844 })
+  for (const route of ['/', '/round/1', '/round/6', '/new', '/pass', '/disclose', '/how', '/demo']) {
+    await go(route)
+    await page.locator('main, .wrap').first().waitFor()
+    await page.waitForTimeout(400)
+    const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
+    if (route === '/') await shot('phone')
+    check(`On a 390 px phone ${route} does not scroll sideways`, wide.page <= wide.screen, `${wide.page} px of content on ${wide.screen} px`)
+  }
+  {
+    const links = page.locator('nav.mobile a')
+    const boxes = await links.evaluateAll((els) =>
+      els.map((e) => ({ text: e.textContent, left: e.getBoundingClientRect().left, right: e.getBoundingClientRect().right, shown: e.getBoundingClientRect().width > 0 })),
+    )
+    check(
+      'Every link of the menu is on the screen, the live demo among them',
+      boxes.length === 6 && boxes.every((b) => b.shown && b.left >= 0 && b.right <= 390) && boxes.some((b) => b.text === 'Live demo'),
+      boxes.map((b) => `${b.text} ${Math.round(b.left)}-${Math.round(b.right)}`).join(', '),
+    )
+    await links.filter({ hasText: 'Live demo' }).click()
+    await page.getByTestId('demo-run').waitFor()
+    check('The live demo opens from the menu on a phone', true)
+  }
 } catch (e) {
   check('The run completed', false, e.message.split('\n')[0])
   console.log(e.stack?.split('\n').slice(0, 12).join('\n'))

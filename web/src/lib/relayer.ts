@@ -1,6 +1,6 @@
 import type { Hash } from 'viem'
 import { execute } from '../../../sdk/src/actions'
-import { quoteSpend, randomDelay, relay, RelayerClient, type Held, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
+import { quoteSpend, randomDelay, relay, RelayerClient, requestOpensIn, type Held, type RelayInfo, type RelayQuote, type RelayRequest } from '../../../sdk/src/relay'
 import type { Round } from '../../../sdk/src/round'
 import { network } from '../config'
 import { publicClient } from './chain'
@@ -11,8 +11,8 @@ export type Relayer = {
   /// relayer whose key is published in this page.
   kind: 'service' | 'built-in'
   info: () => Promise<RelayInfo>
-  /// What one spend of this round costs, with or without coin for the new address.
-  quote: (round: Round, action: 'claim' | 'refund', wantGift: boolean) => Promise<RelayQuote>
+  /// What one claim of this round costs, with or without coin for the new address.
+  quote: (round: Round, action: 'claim', wantGift: boolean) => Promise<RelayQuote>
   send: (req: RelayRequest) => Promise<Hash>
   /// Asks the relayer to make a round's buy; only a relayer that says it does, for rounds that named it as runner.
   run?: (round: bigint) => Promise<Hash>
@@ -54,8 +54,10 @@ export function getRelayer(): Relayer | null {
       sendLater: async (req, within) => {
         // Checked now, sent later. This relayer is the page itself: the tab has to stay open until then.
         await relay(ctx, req, true)
+        // Where the round keeps its shares back, the moment is picked after claims open.
+        const opensIn = await requestOpensIn(ctx, req)
         const id = crypto.randomUUID()
-        const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + Math.ceil(within) }
+        const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + opensIn + Math.ceil(within) }
         heldHere.set(id, entry)
         setTimeout(() => {
           const job = () => relay(ctx, req)
@@ -65,7 +67,7 @@ export function getRelayer(): Relayer | null {
             (hash) => Object.assign(entry, { state: 'sent', hash }),
             (e: unknown) => Object.assign(entry, { state: 'dropped', error: (e as Error).message }),
           )
-        }, randomDelay(within))
+        }, opensIn * 1000 + randomDelay(within))
         return { id, by: entry.by }
       },
       held: async (id) => {

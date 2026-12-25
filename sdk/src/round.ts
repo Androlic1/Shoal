@@ -1,4 +1,4 @@
-import { erc20Abi, zeroAddress, type Address, type Hash, type PublicClient } from 'viem'
+import { erc20Abi, getAddress, zeroAddress, type Address, type Hash, type PublicClient } from 'viem'
 import { shoalAbi } from './abi.js'
 import { STATES, type StateName } from './constants.js'
 
@@ -24,6 +24,14 @@ export type Round = {
   tickets: number
   spent: number
   bought: boolean
+  /// How many wallets are invited; zero for a round open to all.
+  invited: number
+  /// Seconds after the buy before a share can be claimed; zero for at once.
+  claimDelay: number
+  /// When the buy was made, in seconds; zero until then.
+  boughtAt: bigint
+  /// From when shares can be claimed: the buy's time plus the delay; zero until the buy is made.
+  claimsOpenAt: bigint
   ticketSize: bigint
   minTokensPerTicket: bigint
   tokensPerTicket: bigint
@@ -59,6 +67,10 @@ export async function readRound(client: PublicClient, shoal: Address, id: bigint
     tickets: r.tickets,
     spent: r.spent,
     bought: r.bought,
+    invited: r.invited,
+    claimDelay: r.claimDelay,
+    boughtAt: r.boughtAt,
+    claimsOpenAt: r.bought ? r.boughtAt + BigInt(r.claimDelay) : 0n,
     ticketSize: r.ticketSize,
     minTokensPerTicket: r.minTokensPerTicket,
     tokensPerTicket: r.tokensPerTicket,
@@ -123,24 +135,64 @@ export async function isSpent(client: PublicClient, shoal: Address, id: bigint, 
 
 export class HistoryUnavailable extends Error {}
 
-const payoutEvents = shoalAbi.filter((x) => x.type === 'event' && (x.name === 'Claimed' || x.name === 'Refunded'))
-export type Payout = { nullifier: bigint; to: Address; relayer: Address; block: bigint; tx: Hash; kind: 'claim' | 'refund' }
+/// How many tickets of a failed round `wallet` can still take back: what it
+/// bought, or zero once it has been paid back. Before a round fails this is
+/// simply how many tickets the wallet has bought.
+export async function ticketsBoughtBy(client: PublicClient, shoal: Address, id: bigint, wallet: Address): Promise<number> {
+  return client.readContract({ address: shoal, abi: shoalAbi, functionName: 'boughtBy', args: [id, wallet] })
+}
+
+/// Whether `wallet` may buy tickets in a round: any wallet in a round open to
+/// all, only an invited one in a round with a list.
+export async function isInvited(client: PublicClient, shoal: Address, id: bigint, wallet: Address): Promise<boolean> {
+  return client.readContract({ address: shoal, abi: shoalAbi, functionName: 'isInvited', args: [id, wallet] })
+}
+
+/// Reads a list of wallets as people paste it: one to a line, or separated by
+/// commas, semicolons or spaces. Each address is given back once, in the form
+/// with its checksum; whatever is not an address is given back as it was
+/// written, with the line it stood on, so that it can be shown and corrected.
+export function parseWallets(text: string): { wallets: Address[]; bad: { line: number; text: string }[]; repeats: number } {
+  const wallets: Address[] = []
+  const seen = new Set<string>()
+  const bad: { line: number; text: string }[] = []
+  let repeats = 0
+  text.split('\n').forEach((row, i) => {
+    for (const part of row.split(/[\s,;]+/)) {
+      if (part === '') continue
+      // Lower case first: a list copied from elsewhere may carry no checksum, or another tool's.
+      if (!/^0x[0-9a-fA-F]{40}$/.test(part) || /^0x0{40}$/.test(part)) bad.push({ line: i + 1, text: part.length > 60 ? `${part.slice(0, 60)}…` : part })
+      else if (seen.has(part.toLowerCase())) repeats++
+      else {
+        seen.add(part.toLowerCase())
+        wallets.push(getAddress(part.toLowerCase()))
+      }
+    }
+  })
+  return { wallets, bad, repeats }
+}
+
+const payoutEvents = shoalAbi.filter((x) => x.type === 'event' && x.name === 'Claimed')
+/// `gift` is the coin the relayer added for the receiving address, zero if none.
+export type Payout = { nullifier: bigint; to: Address; relayer: Address; block: bigint; tx: Hash; gift: bigint }
 const payoutCache = new Map<string, Payout[]>()
 
-/// Every ticket of a round that has been paid out, by its mark, with where the
-/// payout went: read from the round's public events, so the request is the
+/// Every ticket of a round that has been claimed, by its mark, with where the
+/// share went: read from the round's public events, so the request is the
 /// same whoever makes it and says nothing about which tickets are the
-/// reader's. `spent` is the round's own count of paid-out tickets; the search
+/// reader's. `spent` is the round's own count of claimed tickets; the search
 /// goes back from the newest block and stops when it has found that many.
+/// A round that did not buy has no claims: its tickets are paid back to the
+/// wallets that bought them, which carries no mark.
 /// Throws HistoryUnavailable if the node will not serve the events.
-export async function readPayouts(client: PublicClient, shoal: Address, round: Pick<Round, 'id' | 'spent' | 'commitEnd'>, chunk = 5000n): Promise<Map<bigint, Address>> {
+export async function readPayouts(client: PublicClient, shoal: Address, round: Pick<Round, 'id' | 'state' | 'spent' | 'commitEnd'>, chunk = 5000n): Promise<Map<bigint, Address>> {
   return new Map((await readPayoutEvents(client, shoal, round, chunk)).map((p) => [p.nullifier, p.to]))
 }
 
 /// The same, with each payout's relayer, block and transaction.
-export async function readPayoutEvents(client: PublicClient, shoal: Address, round: Pick<Round, 'id' | 'spent' | 'commitEnd'>, chunk = 5000n): Promise<Payout[]> {
+export async function readPayoutEvents(client: PublicClient, shoal: Address, round: Pick<Round, 'id' | 'state' | 'spent' | 'commitEnd'>, chunk = 5000n): Promise<Payout[]> {
   const found = new Map<bigint, Payout>()
-  if (round.spent === 0) return []
+  if (round.state !== 'Bought' || round.spent === 0) return []
   const key = `${shoal.toLowerCase()}:${round.id}:${round.spent}`
   const hit = payoutCache.get(key)
   if (hit) return hit
@@ -170,7 +222,7 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
       }
       const pages = await Promise.all(ranges.map(([fromBlock, toBlock]) => client.getContractEvents({ address: shoal, abi: payoutEvents, fromBlock, toBlock })))
       for (const log of pages.flat()) {
-        const l = log as unknown as { eventName: string; blockNumber: bigint; transactionHash: Hash; args: { id?: bigint; nullifier?: bigint; to?: Address; relayer?: Address } }
+        const l = log as unknown as { blockNumber: bigint; transactionHash: Hash; args: { id?: bigint; nullifier?: bigint; to?: Address; relayer?: Address; gift?: bigint } }
         const a = l.args
         if (a.id === round.id && a.nullifier !== undefined && a.to)
           found.set(a.nullifier, {
@@ -179,7 +231,7 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
             relayer: a.relayer ?? zeroAddress,
             block: l.blockNumber,
             tx: l.transactionHash,
-            kind: l.eventName === 'Refunded' ? 'refund' : 'claim',
+            gift: a.gift ?? 0n,
           })
       }
       if (to < 0n) break
@@ -193,7 +245,7 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
   return all
 }
 
-/// The largest fee a relayer may take from one spend of this round.
-export function maxFee(round: Round, action: 'claim' | 'refund'): bigint {
-  return ((action === 'claim' ? round.tokensPerTicket : round.ticketSize) * 1_000n) / 10_000n
+/// The largest fee a relayer may take from one claim of this round.
+export function maxFee(round: Round): bigint {
+  return (round.tokensPerTicket * 1_000n) / 10_000n
 }

@@ -158,13 +158,13 @@ describe('proofs', () => {
     await expect(sdk.proveSpend(stranger, tickets, { chainId: 56, shoal: SHOAL, round: 1n, action: sdk.ACTION_CLAIM, to: TO }, ARTIFACTS)).rejects.toThrow()
   })
 
-  it('refuses a fee with no relayer, and a gift on a refund', async () => {
+  it('refuses a fee with no relayer, and any action but a claim', async () => {
     await expect(
       sdk.proveSpend(mine[0]!.identity, tickets, { chainId: 56, shoal: SHOAL, round: 1n, action: sdk.ACTION_CLAIM, to: TO, relayer: zeroAddress, fee: 1n }, ARTIFACTS),
     ).rejects.toThrow(/relayer/)
     await expect(
-      sdk.proveSpend(mine[0]!.identity, tickets, { chainId: 56, shoal: SHOAL, round: 1n, action: sdk.ACTION_REFUND, to: TO, relayer: RELAYER, fee: 1n, gift: 1n }, ARTIFACTS),
-    ).rejects.toThrow(/gift/)
+      sdk.proveSpend(mine[0]!.identity, tickets, { chainId: 56, shoal: SHOAL, round: 1n, action: 2 as never, to: TO, relayer: RELAYER, fee: 1n }, ARTIFACTS),
+    ).rejects.toThrow(/only as a claim/)
   })
 
   it('makes a pass that parses back, and refuses text that is no pass', async () => {
@@ -227,5 +227,328 @@ describe('relayer fees', () => {
     expect(r.fee).toBe('100000000000000000000')
     expect(r.gift).toBe('7')
     expect(JSON.parse(JSON.stringify(r))).toEqual(r)
+  })
+})
+
+describe('a pasted list of wallets', () => {
+  const a = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' as Address
+  const b = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC' as Address
+  it('reads lines, commas, semicolons and spaces', () => {
+    const r = sdk.parseWallets(`${a}\n${b.toLowerCase()}, ${a};  ${b}\n\n`)
+    expect(r.wallets).toEqual([a, b])
+    expect(r.repeats).toBe(2)
+    expect(r.bad).toEqual([])
+  })
+  it('names what is not an address, with its line, and never the zero address', () => {
+    const r = sdk.parseWallets(`${a}\nalice.bnb, 0x1234\n${zeroAddress}`)
+    expect(r.wallets).toEqual([a])
+    expect(r.bad).toEqual([
+      { line: 2, text: 'alice.bnb' },
+      { line: 2, text: '0x1234' },
+      { line: 3, text: zeroAddress },
+    ])
+  })
+  it('takes an address in any case and gives it back with its checksum', () => {
+    expect(sdk.parseWallets(a.toUpperCase().replace('0X', '0x')).wallets).toEqual([a])
+    expect(sdk.parseWallets('').wallets).toEqual([])
+  })
+})
+
+describe('a claim that waits for a round to open its claims', () => {
+  const at = (now: bigint) => ({ getBlock: async () => ({ timestamp: now }) }) as never
+  it('is due at once in a round with no delay, and before a buy is made', async () => {
+    expect(await sdk.claimsOpenIn(at(100n), { claimDelay: 0, claimsOpenAt: 0n })).toBe(0)
+    expect(await sdk.claimsOpenIn(at(100n), { claimDelay: 600, claimsOpenAt: 0n })).toBe(0)
+  })
+  it('waits exactly until the time by the chain clock', async () => {
+    expect(await sdk.claimsOpenIn(at(100n), { claimDelay: 600, claimsOpenAt: 700n })).toBe(600)
+    expect(await sdk.claimsOpenIn(at(699n), { claimDelay: 600, claimsOpenAt: 700n })).toBe(1)
+    expect(await sdk.claimsOpenIn(at(700n), { claimDelay: 600, claimsOpenAt: 700n })).toBe(0)
+    expect(await sdk.claimsOpenIn(at(9_000n), { claimDelay: 600, claimsOpenAt: 700n })).toBe(0)
+  })
+  it('refuses with the time in words a person can read', () => {
+    const e = new sdk.ClaimsNotOpen(30, 1_800_000_000n)
+    expect(e).toBeInstanceOf(sdk.RelayRefused)
+    expect(e.opensIn).toBe(30)
+    expect(e.message).toContain('2027-01-15T08:00:00Z')
+  })
+})
+
+describe('the observer: owner groups from first funding', () => {
+  const w = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
+  const found = (funder: Address, extra: Partial<Extract<sdk.Funding, { state: 'found' }>> = {}): sdk.Funding => ({
+    state: 'found',
+    funder,
+    block: 1n,
+    role: null,
+    busy: null,
+    ...extra,
+  })
+  const hidden: sdk.Funding = { state: 'hidden', block: 1n }
+  const unknown: sdk.Funding = { state: 'unknown' }
+  const X = w(0xa1)
+  const Y = w(0xa2)
+  const BUSY = w(0xb1)
+
+  it('puts wallets with the same first funder in one group, and leaves the rest alone', () => {
+    const groups = sdk.ownerGroups([
+      { wallet: w(1), tickets: 3, funding: found(X) },
+      { wallet: w(2), tickets: 1, funding: found(Y) },
+      { wallet: w(3), tickets: 2, funding: found(X) },
+      { wallet: w(4), tickets: 2, funding: hidden },
+      { wallet: w(5), tickets: 1, funding: unknown },
+    ])
+    expect(groups.map((g) => g.wallets)).toEqual([[w(1), w(3)], [w(4)], [w(2)], [w(5)]])
+    expect(groups[0]).toMatchObject({ tickets: 5, funder: X, role: null })
+    expect(groups[2]).toMatchObject({ tickets: 1, funder: Y })
+    expect(groups[1]).toMatchObject({ funder: null, funders: [] })
+  })
+  it('never joins two wallets whose funding is hidden or unknown', () => {
+    const groups = sdk.ownerGroups([
+      { wallet: w(1), tickets: 1, funding: hidden },
+      { wallet: w(2), tickets: 1, funding: hidden },
+      { wallet: w(3), tickets: 1, funding: unknown },
+      { wallet: w(4), tickets: 1, funding: unknown },
+    ])
+    expect(groups).toHaveLength(4)
+  })
+  it('does not group by a busy funder', () => {
+    const busy = { sent: 250_000, contract: false }
+    const groups = sdk.ownerGroups([
+      { wallet: w(1), tickets: 2, funding: found(BUSY, { busy }) },
+      { wallet: w(2), tickets: 2, funding: found(BUSY, { busy }) },
+      { wallet: w(3), tickets: 1, funding: found(X) },
+      { wallet: w(4), tickets: 1, funding: found(X) },
+    ])
+    expect(groups.map((g) => g.wallets)).toEqual([[w(3), w(4)], [w(1)], [w(2)]])
+    expect(groups[1]!.funder).toBeNull()
+  })
+  it('joins a paying wallet with the wallets it funded, however much it has sent, and through chains', () => {
+    const groups = sdk.ownerGroups([
+      { wallet: w(1), tickets: 1, funding: hidden },
+      { wallet: w(2), tickets: 1, funding: found(w(1), { role: 'payer' }) },
+      { wallet: w(3), tickets: 1, funding: found(w(2), { role: 'payer' }) },
+      { wallet: w(4), tickets: 1, funding: found(X) },
+      { wallet: w(5), tickets: 1, funding: found(w(4), { role: 'payer' }) },
+      { wallet: w(6), tickets: 1, funding: found(X) },
+      { wallet: w(7), tickets: 5, funding: unknown },
+    ])
+    expect(groups.map((g) => g.wallets)).toEqual([[w(7)], [w(1), w(2), w(3)], [w(4), w(5), w(6)]])
+    expect(groups[1]).toMatchObject({ role: 'payer', funder: null })
+    expect(groups[1]!.funders.map((f) => f.address)).toEqual([w(1), w(2)])
+    expect(groups[2]!.funders.map((f) => f.address)).toEqual([X, w(4)])
+  })
+  it('names a group funded by the opener, the runner or a relayer, the opener first', () => {
+    const groups = sdk.ownerGroups([
+      { wallet: w(1), tickets: 1, funding: found(X, { role: 'opener' }) },
+      { wallet: w(2), tickets: 1, funding: found(X, { role: 'opener' }) },
+      { wallet: w(3), tickets: 1, funding: found(Y, { role: 'relayer' }) },
+      { wallet: w(4), tickets: 1, funding: found(w(1), { role: 'payer' }) },
+    ])
+    expect(groups.map((g) => [g.wallets.length, g.role])).toEqual([
+      [3, 'opener'],
+      [1, 'relayer'],
+    ])
+  })
+  it('compares addresses without regard to case', () => {
+    const mixed = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' as Address
+    const groups = sdk.ownerGroups([
+      { wallet: w(1), tickets: 1, funding: found(mixed) },
+      { wallet: w(2), tickets: 1, funding: found(mixed.toLowerCase() as Address) },
+    ])
+    expect(groups).toHaveLength(1)
+    expect(groups[0]!.funders).toHaveLength(1)
+  })
+})
+
+describe('the observer: the guess by wallet and by owner group', () => {
+  const w = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
+  it('for one ticket, is the share of the tickets left: the largest wallet, and the largest group', () => {
+    const g = sdk.guessOf(
+      [
+        { wallet: w(1), left: 3, group: 0 },
+        { wallet: w(2), left: 2, group: 1 },
+        { wallet: w(3), left: 2, group: 1 },
+        { wallet: w(4), left: 1, group: 1 },
+        { wallet: w(5), left: 2, group: 2 },
+      ],
+      1,
+    )
+    expect(g.wallet).toEqual({ wallet: w(1), chance: 3 / 10 })
+    expect(g.group).toEqual({ group: 1, chance: 5 / 10 })
+    expect(g.walletsThatFit).toBe(5)
+  })
+  it('for several tickets, counts the ways one owner could hold them all', () => {
+    const g = sdk.guessOf(
+      [
+        { wallet: w(1), left: 3, group: 0 },
+        { wallet: w(2), left: 2, group: 1 },
+        { wallet: w(3), left: 2, group: 1 },
+        { wallet: w(4), left: 1, group: 2 },
+      ],
+      3,
+    )
+    // By wallet only the wallet with three fits. By group: 1 way from group 0, C(4,3) = 4 from group 1.
+    expect(g.wallet).toEqual({ wallet: w(1), chance: 1 })
+    expect(g.walletsThatFit).toBe(1)
+    expect(g.group).toEqual({ group: 1, chance: 4 / 5 })
+  })
+  it('is certain when all paying wallets are one group, and leaves out wallets that are ruled out', () => {
+    const one = sdk.guessOf(
+      [
+        { wallet: w(1), left: 2, group: 0 },
+        { wallet: w(2), left: 2, group: 0 },
+      ],
+      1,
+    )
+    expect(one.wallet!.chance).toBe(0.5)
+    expect(one.group).toEqual({ group: 0, chance: 1 })
+    const ruled = sdk.guessOf(
+      [
+        { wallet: w(1), left: 5, group: 0, out: true },
+        { wallet: w(2), left: 1, group: 1 },
+        { wallet: w(3), left: 1, group: 2 },
+      ],
+      1,
+    )
+    expect(ruled.wallet!.chance).toBe(0.5)
+    expect(ruled.group!.chance).toBe(0.5)
+  })
+  it('has no guess when no ticket is left to guess among', () => {
+    const g = sdk.guessOf([{ wallet: w(1), left: 0, group: 0 }], 1)
+    expect(g).toEqual({ wallet: null, group: null, walletsThatFit: 0 })
+  })
+})
+
+describe('the observer: choices that split the crowd', () => {
+  const R1 = '0x00000000000000000000000000000000000000r1'.replace(/r/g, 'a') as Address
+  const R2 = '0x00000000000000000000000000000000000000r2'.replace(/r/g, 'a') as Address
+  const claims = [
+    ...Array.from({ length: 9 }, () => ({ relayer: R1, gift: true })),
+    { relayer: R1, gift: false },
+    { relayer: R2, gift: true },
+    { relayer: zeroAddress, gift: false },
+  ]
+  it('counts claims by relayer and by gift, largest first', () => {
+    const { splits } = sdk.claimSplits(claims)
+    expect(splits).toEqual({
+      claims: 12,
+      byRelayer: [
+        { relayer: R1, claims: 10 },
+        { relayer: R2, claims: 1 },
+        { relayer: null, claims: 1 },
+      ],
+      byGift: [
+        { gift: true, claims: 10 },
+        { gift: false, claims: 2 },
+      ],
+    })
+  })
+  it('gives a lead to a claim whose choices fewer than a third share, and says which choice', () => {
+    const { rare } = sdk.claimSplits(claims)
+    expect(rare.slice(0, 9).every((x) => x === null)).toBe(true)
+    expect(sdk.clueText(rare[9]!)).toBe('one of only 2 claims of 12 without a gift of coin')
+    expect(sdk.clueText(rare[10]!)).toBe(`the only claim of 12 sent through relayer ${R2}`)
+    expect(sdk.clueText(rare[11]!)).toBe('the only claim of 12 sent directly, without a relayer, and one of only 2 claims without a gift of coin')
+  })
+  it('names the pair when only the pair is rare', () => {
+    // Each relayer and each choice of gift has half the claims; one pairing has a single claim.
+    const mixed = [
+      ...Array.from({ length: 5 }, () => ({ relayer: R1, gift: true })),
+      { relayer: R1, gift: false },
+      ...Array.from({ length: 5 }, () => ({ relayer: R2, gift: false })),
+      { relayer: R2, gift: true },
+    ]
+    const { rare } = sdk.claimSplits(mixed)
+    expect(rare.filter((x) => x !== null)).toHaveLength(2)
+    expect(sdk.clueText(rare[5]!)).toBe(`the only claim of 12 sent through relayer ${R1} without a gift of coin`)
+    expect(sdk.clueText(rare[11]!)).toBe(`the only claim of 12 sent through relayer ${R2} that carried a gift of coin`)
+  })
+  it('gives no lead at exactly a third, in a crowd that is even, or when there is one claim', () => {
+    const third = [...Array.from({ length: 2 }, () => ({ relayer: R1, gift: true })), { relayer: R2, gift: true }]
+    expect(sdk.claimSplits(third).rare.every((x) => x === null)).toBe(true)
+    expect(sdk.claimSplits([{ relayer: R1, gift: true }]).rare).toEqual([null])
+    expect(sdk.claimSplits([]).splits).toEqual({ claims: 0, byRelayer: [], byGift: [] })
+  })
+})
+
+describe('the observer: the summary', () => {
+  const w = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
+  const X = w(0xa1)
+  const payers = (fundings: sdk.Funding[], tickets = 2) => {
+    const list = fundings.map((funding, i) => ({ wallet: w(i + 1), tickets, funding }))
+    const groups = sdk.ownerGroups(list)
+    return { groups, payers: list.map((p) => ({ ...p, group: groups.findIndex((g) => g.wallets.includes(p.wallet)) })) }
+  }
+  const found = (funder: Address, extra: Partial<Extract<sdk.Funding, { state: 'found' }>> = {}): sdk.Funding => ({
+    state: 'found',
+    funder,
+    block: 1n,
+    role: null,
+    busy: null,
+    ...extra,
+  })
+  const status = (tied: number, acted: number, inert: number) => [
+    ...Array.from({ length: tied }, () => ({ status: 'tied' as const })),
+    ...Array.from({ length: acted }, () => ({ status: 'acted' as const })),
+    ...Array.from({ length: inert }, () => ({ status: 'inert' as const })),
+  ]
+
+  it('says that one owner group hides nothing between owners', () => {
+    const s = sdk.summarize({ ...payers(Array.from({ length: 24 }, () => found(X))), receivers: status(0, 0, 24) })
+    expect(s.groups).toBe('24 paying wallets, 1 owner group by first funding: between owners this round hides nothing.')
+    expect(s.headline).toBe(
+      'None of the 24 receiving addresses that are not tied has done anything since it was paid: there is nothing to test yet, and "not tied" is no evidence. All paying wallets are one owner group, so between owners there is nothing left to hide.',
+    )
+    expect(s).toMatchObject({ tied: 0, acted: 0, inert: 24 })
+  })
+  it('says how many groups there are and how much the largest holds', () => {
+    const fundings = [...Array.from({ length: 6 }, () => found(X)), ...Array.from({ length: 18 }, (_, i) => found(w(0x100 + (i % 3))))]
+    const s = sdk.summarize({ ...payers(fundings), receivers: status(1, 2, 3) })
+    expect(s.groups).toBe('24 paying wallets in 4 owner groups by first funding; the largest holds 12 of 48 tickets.')
+    expect(s.receivers).toBe('6 receiving addresses: 1 tied to a paying wallet; 2 have acted since and are not tied; 3 have done nothing yet: nothing to test.')
+    expect(s.headline).toBe('2 receiving addresses have acted since being paid and nothing ties them to a wallet; 3 more have done nothing yet.')
+  })
+  it('says what it could not read and what it did not group, and names relations', () => {
+    const s = sdk.summarize({
+      ...payers([
+        { state: 'hidden', block: 1n },
+        { state: 'unknown' },
+        found(w(0xb1), { busy: { sent: 9000, contract: false } }),
+        found(w(0xc1), { role: 'opener' }),
+        found(w(0xc2), { role: 'runner' }),
+      ]),
+      receivers: status(0, 1, 0),
+    })
+    expect(s.groups).toBe(
+      '5 paying wallets, no two tied by first funding. The first funding of 2 could not be read; nothing is assumed about them. 1 was funded by a busy address, not grouped.',
+    )
+    expect(s.relations).toEqual(["1 paying wallet got its first coin from the round's opener.", "1 paying wallet got its first coin from the round's runner."])
+    expect(s.receivers).toBe('1 receiving address: 0 tied to a paying wallet; 1 has acted since and is not tied; 0 have done nothing yet: nothing to test.')
+    expect(s.headline).toBe('1 receiving address has acted since being paid and nothing ties it to a wallet.')
+  })
+  it('handles a round with nothing paid out, and one where everything is tied', () => {
+    const p = payers([found(X), found(w(0xa2))])
+    expect(sdk.summarize({ ...p, receivers: [] })).toMatchObject({
+      receivers: 'No ticket has been claimed yet.',
+      headline: 'Nothing has been paid out, so there is nothing to join.',
+    })
+    expect(sdk.summarize({ ...p, receivers: status(3, 0, 0) }).headline).toBe('Every receiving address is tied to a paying wallet.')
+    expect(sdk.summarize({ ...payers([found(X)]), receivers: [] }).groups).toBe('1 paying wallet: there is no crowd to hide in.')
+  })
+})
+
+describe('amounts in the audit', () => {
+  it('are written in whole units, cut and never rounded up', () => {
+    expect(sdk.units(5131544705934439910217n, 18)).toBe('5,131.544705')
+    expect(sdk.units(1_000_000n * 10n ** 18n, 18)).toBe('1,000,000')
+    expect(sdk.units(1999999n, 6)).toBe('1.999999')
+    expect(sdk.units(1500000000000000000n, 18)).toBe('1.5')
+    expect(sdk.units(0n, 18)).toBe('0')
+  })
+  it('keep a very small amount readable', () => {
+    expect(sdk.units(1n, 18)).toBe('0.000000000000000001')
+    expect(sdk.units(123456789n, 18)).toBe('0.0000000001234')
+    expect(sdk.units(2_000_000_000_000_000n, 18)).toBe('0.002')
   })
 })

@@ -1,6 +1,7 @@
 // The whole story against a local copy of BNB Chain with the live OpenFour:
 // open a round, three wallets buy tickets, one buy through OpenFour, private
-// claims through a relayer, a backer pass, and the public audit.
+// claims through a relayer, a backer pass, a failed round paid back to its
+// wallets, and the public audit.
 //   anvil --fork-url <bsc rpc>   (in another terminal, or let scripts/e2e.sh start it)
 //   RPC=http://127.0.0.1:8545 TOKEN=0x... npx tsx scripts/e2e.ts
 import { createPublicClient, createTestClient, createWalletClient, erc20Abi, formatEther, formatUnits, http, parseEther, type Address } from 'viem'
@@ -114,7 +115,7 @@ const withGift = await sdk.quoteSpend({ ...relayCtx, relayer: me }, round, 'clai
 const plain = await sdk.quoteSpend({ ...relayCtx, relayer: me }, round, 'claim', false)
 check(
   'The relayer quotes a gift and a fee that covers it',
-  withGift.gift === GIFT && withGift.fee > base && withGift.fee <= sdk.maxFee(round, 'claim'),
+  withGift.gift === GIFT && withGift.fee > base && withGift.fee <= sdk.maxFee(round),
   `${formatUnits(withGift.fee - base, 18)} tokens for ${formatEther(withGift.gift)} BNB`,
 )
 check('Without a gift the fee is the plain one', plain.gift === 0n && plain.fee === base)
@@ -123,6 +124,24 @@ const gifted: Address[] = []
 const plainTo: Address[] = []
 const spent = await publicClient.getBalance({ address: me })
 const fresh: Address[] = []
+{
+  // A recipient that burns gas when it is paid must not cost the relayer more than its limit.
+  const a = artifact('Burner', 'Mocks')
+  const hash = await creator.deployContract({ abi: a.abi, bytecode: a.bytecode.object as `0x${string}`, account: creator.account, chain: creator.chain } as never)
+  const burner = (await publicClient.waitForTransactionReceipt({ hash })).contractAddress!
+  const t = sdk.findTickets(vaults[2]!, id, tickets)[0]!
+  const p = await sdk.proveSpend(t.identity, tickets, { chainId, shoal, round: id, action: sdk.ACTION_CLAIM, to: burner, relayer: me, ...withGift }, ARTIFACTS)
+  const before = await publicClient.getBalance({ address: me })
+  const err = await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, id, 'claim', burner, me, withGift, p)).then(
+    () => null,
+    (e: Error) => e,
+  )
+  check(
+    'The relayer refuses a recipient that burns gas, and spends nothing on it',
+    err instanceof sdk.RelayRefused && /more gas/.test(err.message) && (await publicClient.getBalance({ address: me })) === before,
+    err?.message ?? 'it was sent',
+  )
+}
 for (let i = 0; i < 3; i++) {
   const mine = sdk.findTickets(vaults[i]!, id, tickets)
   check(`Buyer ${i + 1} finds its tickets`, mine.length === (i === 0 ? 4 : counts[i]!))
@@ -195,7 +214,7 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
     )
     check('The relayer refuses a gift above its limit', big instanceof sdk.RelayRefused && /more than/.test(big.message), big?.message ?? 'it was sent')
   }
-  await refused('a refund of a bought round', (r) => ({ ...r, action: 'refund' }))
+  await refused('a refund, which is not its to send', (r) => ({ ...r, action: 'refund' }) as unknown as sdk.RelayRequest)
 
   // A relayer whose fee must pay for its gas.
   const paid = await sdk.quoteSpend({ ...paidCtx, relayer: me }, round, 'claim', false)
@@ -228,11 +247,6 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
     (e: Error) => e,
   )
   check('It does not serve a round whose tickets cannot pay for the gas', tooSmall instanceof sdk.RelayRefused, tooSmall?.message ?? 'it quoted')
-  const dustRefund = await sdk.quoteSpend({ ...paidCtx, relayer: me }, { ...round, ticketSize: 100n }, 'refund', false).then(
-    () => null,
-    (e: Error) => e,
-  )
-  check('Nor a refund of a ticket smaller than the gas', dustRefund instanceof sdk.RelayRefused)
 }
 
 // A disclosure: buyer 1 opens one ticket to an auditor, and only that one.
@@ -240,10 +254,7 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   const mine = sdk.findTickets(vaults[0]!, id, tickets)
   const d = await sdk.disclose(publicClient, chainId, shoal, vaults[0]!, id, mine[1]!.n, 'for the auditor')
   const r = await sdk.checkDisclosure(publicClient, chainId, shoal, sdk.parseDisclosure(JSON.stringify(d)))
-  check(
-    'A disclosure shows who paid for the ticket and where its payout went',
-    r.payer === buyers[0]!.account.address && r.index === mine[1]!.index && fresh.includes(r.paidTo) && r.paidAs === 'claim',
-  )
+  check('A disclosure shows who paid for the ticket and where its payout went', r.payer === buyers[0]!.account.address && r.index === mine[1]!.index && fresh.includes(r.paidTo))
   const other = sdk.spendNullifier(mine[0]!.identity, chainId, shoal, id)
   check('It opens that ticket only', !JSON.stringify(d).includes(other.toString()) && d.ticketSecret !== sdk.ticketSeed(vaults[0]!, id, mine[0]!.n))
   const fake = await sdk.checkDisclosure(publicClient, chainId, shoal, { ...d, ticketSecret: `0x${'ab'.repeat(32)}` }).then(
@@ -287,7 +298,7 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   check('A round that too few wallets paid into fails, however many tickets it sold', r.state === 'Failed' && r.tickets === 5 && r.wallets === 2 && r.minWallets === 3)
 }
 
-// A second round that fails: too few tickets. Refund through the relayer.
+// A second round that fails: too few tickets. Each wallet is paid back to itself, by a call anyone may send.
 {
   const t0 = (await publicClient.getBlock()).timestamp
   const r2 = await sdk.createRound(
@@ -303,70 +314,208 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
     },
   )
   await sdk.buyTickets({ publicClient, wallet: buyers[2]!, shoal }, r2.id, sdk.nextCommitments(vaults[2]!, r2.id, [], 1), SIZE)
+  await sdk.buyTickets({ publicClient, wallet: buyers[1]!, shoal }, r2.id, sdk.nextCommitments(vaults[1]!, r2.id, [], 2), SIZE)
+  const refusedBy = (p: Promise<unknown>) =>
+    p.then(
+      () => null,
+      (e: Error) => e,
+    )
+  const tooEarly = await refusedBy(sdk.refund({ publicClient, wallet: buyers[2]!, shoal }, r2.id))
+  check('Nothing is paid back while tickets are still sold', tooEarly !== null && /WrongState/.test(tooEarly.message), tooEarly?.message.split('\n')[0] ?? 'it was sent')
   await test.increaseTime({ seconds: 61 })
   await test.mine({ blocks: 1 })
   const state = (await sdk.readRound(publicClient, shoal, r2.id)).state
   check('A round with too few tickets fails', state === 'Failed')
+  const payer = buyers[2]!.account.address
+  const other = buyers[1]!.account.address
+  const stranger = await wallet()
+  check(
+    'The contract tells what each wallet can take back',
+    (await sdk.ticketsBoughtBy(publicClient, shoal, r2.id, payer)) === 1 && (await sdk.ticketsBoughtBy(publicClient, shoal, r2.id, other)) === 2,
+  )
+
+  // A stranger sends the refund of a wallet that paid: the money goes to that wallet, not to the sender.
+  const heldBefore = await publicClient.getBalance({ address: shoal })
+  const payerBefore = await publicClient.getBalance({ address: payer })
+  const strangerBefore = await publicClient.getBalance({ address: stranger.account.address })
+  await sdk.refund({ publicClient, wallet: stranger, shoal }, r2.id, payer)
+  check(
+    'A refund sent by anyone pays the wallet that bought the ticket, in full',
+    (await publicClient.getBalance({ address: payer })) === payerBefore + SIZE &&
+      (await publicClient.getBalance({ address: stranger.account.address })) < strangerBefore &&
+      (await publicClient.getBalance({ address: shoal })) === heldBefore - SIZE,
+  )
+  check('The wallet has nothing left to take back', (await sdk.ticketsBoughtBy(publicClient, shoal, r2.id, payer)) === 0)
+  const twice = await refusedBy(sdk.refund({ publicClient, wallet: buyers[2]!, shoal }, r2.id))
+  check('A wallet is not paid back twice', twice !== null && /NothingToRefund/.test(twice.message), twice?.message.split('\n')[0] ?? 'it was sent')
+  const nothing = await refusedBy(sdk.refund({ publicClient, wallet: stranger, shoal }, r2.id))
+  check('A wallet that bought nothing is paid nothing', nothing !== null && /NothingToRefund/.test(nothing.message), nothing?.message.split('\n')[0] ?? 'it was sent')
+
+  // The other wallet takes its own two tickets back, and the round holds nothing more.
+  const otherBefore = await publicClient.getBalance({ address: other })
+  const hash = await sdk.refund({ publicClient, wallet: buyers[1]!, shoal }, r2.id)
+  const receipt = await publicClient.getTransactionReceipt({ hash })
+  check(
+    'A wallet takes its own tickets back, all at once',
+    (await publicClient.getBalance({ address: other })) === otherBefore + 2n * SIZE - receipt.gasUsed * receipt.effectiveGasPrice &&
+      (await publicClient.getBalance({ address: shoal })) === heldBefore - 3n * SIZE,
+  )
+  const after = await sdk.readRound(publicClient, shoal, r2.id)
+  check('Every ticket of the failed round is paid back', after.spent === after.tickets && after.tickets === 3)
+
+  // A refund is not a relayer's business, and a failed round has nothing to disclose.
   const t2 = await sdk.readTickets(publicClient, shoal, r2.id)
   const mine = sdk.findTickets(vaults[2]!, r2.id, t2)
-  const to = privateKeyToAccount(generatePrivateKey()).address
-  const rfee = sdk.relayFee(100, SIZE)
-  {
-    // A recipient that burns gas when it is paid must not cost the relayer more than its limit.
-    const a = artifact('Burner', 'Mocks')
-    const hash = await creator.deployContract({ abi: a.abi, bytecode: a.bytecode.object as `0x${string}`, account: creator.account, chain: creator.chain } as never)
-    const burner = (await publicClient.waitForTransactionReceipt({ hash })).contractAddress!
-    const p = await sdk.proveSpend(
-      mine[0]!.identity,
-      t2,
-      { chainId, shoal, round: r2.id, action: sdk.ACTION_REFUND, to: burner, relayer: relayerWallet.account.address, fee: rfee },
-      ARTIFACTS,
-    )
-    const before = await publicClient.getBalance({ address: relayerWallet.account.address })
-    const err = await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, r2.id, 'refund', burner, relayerWallet.account.address, { fee: rfee, gift: 0n }, p)).then(
+  const noProof = { merkleTreeDepth: 1n, merkleTreeRoot: 1n, nullifier: 1n, message: 1n, scope: 1n, points: [0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n] } as sdk.Proof
+  const asRefund = { ...sdk.relayRequest(chainId, shoal, r2.id, 'claim', payer, me, { fee: 0n, gift: 0n }, noProof), action: 'refund' } as unknown as sdk.RelayRequest
+  const relayed = await refusedBy(sdk.relay(relayCtx, asRefund))
+  check('The relayer sends no refunds', relayed instanceof sdk.RelayRefused && /claims only/.test(relayed.message), relayed?.message ?? 'it was sent')
+  const early = await refusedBy(sdk.disclose(publicClient, chainId, shoal, vaults[2]!, r2.id, mine[0]!.n))
+  check('A ticket that was never claimed cannot be disclosed', early !== null && /not claimed/.test(early.message))
+  const opened = await refusedBy(
+    sdk.checkDisclosure(publicClient, chainId, shoal, {
+      kind: 'shoal-disclosure',
+      version: 1,
+      chainId,
+      shoal,
+      round: r2.id.toString(),
+      ticketSecret: sdk.ticketSeed(vaults[2]!, r2.id, mine[0]!.n),
+      note: '',
+    }),
+  )
+  check('A disclosure of a failed round is refused: who was paid back is public', opened !== null && /failed/.test(opened.message))
+}
+
+// A round for invited wallets only, which keeps its shares back for ten minutes after its buy.
+{
+  const refusedBy = (p: Promise<unknown>) =>
+    p.then(
       () => null,
       (e: Error) => e,
     )
-    check(
-      'The relayer refuses a recipient that burns gas, and spends nothing on it',
-      err instanceof sdk.RelayRefused && /more gas/.test(err.message) && (await publicClient.getBalance({ address: relayerWallet.account.address })) === before,
-      err?.message ?? 'it was sent',
-    )
-  }
-  const early = await sdk.disclose(publicClient, chainId, shoal, vaults[2]!, r2.id, mine[0]!.n).then(
-    () => null,
-    (e: Error) => e,
+  const first = (e: Error | null) => e?.message.split('\n')[0] ?? 'it went through'
+  const DELAY = 600
+  const t0 = (await publicClient.getBlock()).timestamp
+  const terms = { token: TOKEN, ticketSize: SIZE, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 50, commitEnd: t0 + 120n, executeEnd: t0 + 120n + 3600n }
+  const [a, b, c] = buyers.map((w) => w.account.address) as [Address, Address, Address]
+  const tooLong = await refusedBy(sdk.createRound({ publicClient, wallet: creator, shoal }, { ...terms, claimDelay: sdk.MAX_CLAIM_DELAY + 1 }))
+  check('A claim delay over thirty days is refused', tooLong !== null && /BadTimes/.test(tooLong.message), first(tooLong))
+  const tooFew = await refusedBy(sdk.createRound({ publicClient, wallet: creator, shoal }, { ...terms, maxPerWallet: 2, minWallets: 3, invited: [a, b] }))
+  check('A list shorter than the fewest wallets the round needs is refused', tooFew !== null && /TooFewInvited/.test(tooFew.message), first(tooFew))
+
+  const r4 = await sdk.createRound({ publicClient, wallet: creator, shoal }, { ...terms, claimDelay: DELAY, invited: [a, b, a] })
+  let r = await sdk.readRound(publicClient, shoal, r4.id)
+  check('A round opens with a list and a claim delay', r.invited === 2 && r.claimDelay === DELAY && r.claimsOpenAt === 0n)
+  const named = (
+    await publicClient.getContractEvents({
+      address: shoal,
+      abi: sdk.shoalAbi,
+      eventName: 'Invited',
+      args: { id: r4.id },
+      fromBlock: (await publicClient.getTransactionReceipt({ hash: r4.hash })).blockNumber,
+    })
+  ).flatMap((l) => l.args.wallets ?? [])
+  check('The list can be read from the events', named.includes(a) && named.includes(b) && !named.includes(c))
+  check(
+    'The contract tells who is invited',
+    (await sdk.isInvited(publicClient, shoal, r4.id, a)) && (await sdk.isInvited(publicClient, shoal, r4.id, b)) && !(await sdk.isInvited(publicClient, shoal, r4.id, c)),
   )
-  check('A ticket that is not paid out cannot be disclosed', early !== null && /not paid out/.test(early.message))
-  const proof = await sdk.proveSpend(
-    mine[0]!.identity,
-    t2,
-    { chainId, shoal, round: r2.id, action: sdk.ACTION_REFUND, to, relayer: relayerWallet.account.address, fee: rfee },
+  await sdk.buyTickets({ publicClient, wallet: buyers[0]!, shoal }, r4.id, sdk.nextCommitments(vaults[0]!, r4.id, [], 2), SIZE)
+  const out = await refusedBy(
+    sdk.buyTickets({ publicClient, wallet: buyers[2]!, shoal }, r4.id, sdk.nextCommitments(vaults[2]!, r4.id, await sdk.readTickets(publicClient, shoal, r4.id), 1), SIZE),
+  )
+  check('A wallet that is not invited cannot buy a ticket', out !== null && /NotInvited/.test(out.message), first(out))
+  const meddle = await refusedBy(sdk.invite({ publicClient, wallet: buyers[2]!, shoal }, r4.id, [c]))
+  check('Only the opener adds to the list', meddle !== null && /NotTheOpener/.test(meddle.message), first(meddle))
+  const closeIt = await refusedBy(sdk.invite({ publicClient, wallet: creator, shoal }, 1n, [c]))
+  check('A round that is not selling tickets takes no list', closeIt !== null && /WrongState/.test(closeIt.message), first(closeIt))
+  await sdk.invite({ publicClient, wallet: creator, shoal }, r4.id, [c])
+  await sdk.buyTickets({ publicClient, wallet: buyers[2]!, shoal }, r4.id, sdk.nextCommitments(vaults[2]!, r4.id, await sdk.readTickets(publicClient, shoal, r4.id), 1), SIZE)
+  r = await sdk.readRound(publicClient, shoal, r4.id)
+  check('The opener invites one more wallet, and it buys', r.invited === 3 && r.tickets === 3 && r.wallets === 2)
+
+  await test.increaseTime({ seconds: 121 })
+  await test.mine({ blocks: 1 })
+  await sdk.execute({ publicClient, wallet: anyone, shoal }, r4.id)
+  r = await sdk.readRound(publicClient, shoal, r4.id)
+  check('After the buy the round says when its claims open', r.state === 'Bought' && r.claimsOpenAt === r.boughtAt + BigInt(DELAY) && r.boughtAt > 0n)
+
+  const all = await sdk.readTickets(publicClient, shoal, r4.id)
+  const mine = sdk.findTickets(vaults[0]!, r4.id, all)
+  const to = privateKeyToAccount(generatePrivateKey()).address
+  const direct = await sdk.proveSpend(mine[0]!.identity, all, { chainId, shoal, round: r4.id, action: sdk.ACTION_CLAIM, to }, ARTIFACTS)
+  const zero = '0x0000000000000000000000000000000000000000' as Address
+  const early = await refusedBy(sdk.claim({ publicClient, wallet: buyers[0]!, shoal }, { id: r4.id, proof: direct, to, relayer: zero, fee: 0n }))
+  check('A claim sent from a wallet is refused before claims open', early !== null && /ClaimsNotOpen/.test(early.message), first(early))
+  const q = await sdk.quoteSpend({ ...relayCtx, relayer: me }, r, 'claim', false)
+  check('The relayer names the time in its quote', q.opensAt === Number(r.claimsOpenAt))
+  const to2 = privateKeyToAccount(generatePrivateKey()).address
+  const relayed = await sdk.proveSpend(
+    mine[1]!.identity,
+    all,
+    { chainId, shoal, round: r4.id, action: sdk.ACTION_CLAIM, to: to2, relayer: me, fee: q.fee, gift: q.gift },
     ARTIFACTS,
   )
-  await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, r2.id, 'refund', to, relayerWallet.account.address, { fee: rfee, gift: 0n }, proof))
-  check('Its single ticket is paid back', (await publicClient.getBalance({ address: to })) === SIZE - rfee)
-  const back = await sdk.checkDisclosure(publicClient, chainId, shoal, await sdk.disclose(publicClient, chainId, shoal, vaults[2]!, r2.id, mine[0]!.n))
-  check('A disclosure of a refunded ticket shows the refund', back.paidAs === 'refund' && back.paidTo === to && back.payer === buyers[2]!.account.address)
+  const req = sdk.relayRequest(chainId, shoal, r4.id, 'claim', to2, me, q, relayed)
+  const held = await refusedBy(sdk.relay(relayCtx, req))
+  check('The relayer does not send a claim before claims open', held instanceof sdk.ClaimsNotOpen && held.opensIn > 0 && held.opensIn <= DELAY, held?.message ?? 'it was sent')
+  check('It takes the same claim to hold until then', (await sdk.relay(relayCtx, req, true)) === '0x')
+  const forged = await refusedBy(sdk.relay(relayCtx, { ...req, to }, true))
+  check('It does not take one the proof does not sign', forged instanceof sdk.RelayRefused && /does not sign/.test(forged.message), forged?.message ?? 'it was taken')
+  const pass = await sdk.provePass(mine[0]!.identity, all, { chainId, shoal, round: r4.id, label: 'early', holder: to }, ARTIFACTS)
+  check(
+    'A backer pass does not wait for claims to open',
+    (await publicClient.readContract({ address: shoal, abi: sdk.shoalAbi, functionName: 'isBacker', args: [r4.id, sdk.proofFromJson(pass.proof)] })) === true,
+  )
+
+  // One second before the time, and then at it.
+  const now = (await publicClient.getBlock()).timestamp
+  await test.setNextBlockTimestamp({ timestamp: r.claimsOpenAt - 1n })
+  await test.mine({ blocks: 1 })
+  const still = await refusedBy(sdk.relay(relayCtx, req))
+  check('One second before the time the relayer still waits', still instanceof sdk.ClaimsNotOpen && now < r.claimsOpenAt, still?.message ?? 'it was sent')
+  await test.setNextBlockTimestamp({ timestamp: r.claimsOpenAt })
+  await test.mine({ blocks: 1 })
+  await sdk.claim({ publicClient, wallet: buyers[0]!, shoal }, { id: r4.id, proof: direct, to, relayer: zero, fee: 0n })
+  await sdk.relay(relayCtx, req)
+  check('Once claims open, the direct claim and the relayed one both pay', (await balanceOf(to)) === r.tokensPerTicket && (await balanceOf(to2)) === r.tokensPerTicket - q.fee)
+
+  // The observer measures a claim of such a round from the time its claims opened, not from its buy.
+  await test.increaseTime({ seconds: 7200 })
+  await test.mine({ blocks: 1 })
+  const theirs = sdk.findTickets(vaults[2]!, r4.id, all)
+  const to3 = privateKeyToAccount(generatePrivateKey()).address
+  const late = await sdk.proveSpend(theirs[0]!.identity, all, { chainId, shoal, round: r4.id, action: sdk.ACTION_CLAIM, to: to3 }, ARTIFACTS)
+  await sdk.claim({ publicClient, wallet: anyone, shoal }, { id: r4.id, proof: late, to: to3, relayer: zero, fee: 0n })
+  const seen = await sdk.observe(publicClient, shoal, r4.id)
+  const soon = (addr: Address) => seen.receivers.find((x) => x.address.toLowerCase() === addr.toLowerCase())?.clues.find((cl) => cl.kind === 'soon-after-the-buy')
+  const s1 = soon(to)
+  const s2 = soon(to2)
+  check(
+    'The observer marks the claims made as claims opened, and says it is the opening they follow',
+    s1?.kind === 'soon-after-the-buy' && s1.held === true && s1.seconds < 60 && s2?.kind === 'soon-after-the-buy' && s2.held === true,
+  )
+  check('A claim two hours after the opening is not marked by its time', seen.receivers.length === 3 && soon(to3) === undefined)
 }
 
 // The audit anyone can run.
-for (const rid of [1n, 2n]) {
+for (const rid of [1n, 2n, 4n]) {
   const { checks } = await sdk.auditRound(publicClient, shoal, rid)
   for (const c of checks) check(`Audit of round ${rid}: ${c.name}`, c.ok, c.detail)
 }
 
-// What a holder's page reads to learn which tickets are paid out: the round's public events, not one question per ticket.
-for (const rid of [1n, 2n]) {
+// What a holder's page reads to learn which tickets are claimed: the round's public events, not one question per ticket.
+// A failed round has no claims, whatever was paid back.
+for (const rid of [1n, 2n, 3n]) {
   const r = await sdk.readRound(publicClient, shoal, rid)
   const paid = await sdk.readPayouts(publicClient, shoal, r)
   const same = await Promise.all(
     [...paid].map(async ([n, to]) => (await publicClient.readContract({ address: shoal, abi: sdk.shoalAbi, functionName: 'paidTo', args: [rid, n] })) === to),
   )
   check(
-    `Round ${rid}: its events name every paid-out ticket and where it went`,
-    paid.size === r.spent && (rid !== 1n || r.spent > 0) && same.every(Boolean),
-    `${paid.size} of ${r.spent}`,
+    `Round ${rid}: its events name every claimed ticket and where it went`,
+    paid.size === (r.state === 'Bought' ? r.spent : 0) && (rid !== 1n || r.spent > 0) && same.every(Boolean),
+    `${paid.size} of ${r.state === 'Bought' ? r.spent : 0}`,
   )
 }
 

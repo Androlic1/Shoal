@@ -18,7 +18,7 @@
 # The random-sequence test draws new sequences on every run, so its column can
 # differ between runs for a fault it only sometimes reaches.
 #
-# Takes about 25 minutes on 4 cores (one build and up to two test runs per
+# Takes about an hour on 4 cores (one build and up to two test runs per
 # fault). Needs forge, node (the tests make real proofs) and python3.
 #
 #   scripts/faults.sh                 every fault

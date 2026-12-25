@@ -53,7 +53,9 @@ contract ForkTest is ProofMaker {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
 
         uint256[] memory c = _commitments(_seeds(n));
@@ -110,7 +112,9 @@ contract ForkTest is ProofMaker {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         uint256[] memory c = _commitments(_seeds(2));
         address payer = makeAddr("payer");
@@ -121,10 +125,72 @@ contract ForkTest is ProofMaker {
         vm.expectRevert();
         shoal.execute(id);
         vm.warp(shoal.roundOf(id).executeEnd);
-        address to = makeAddr("back");
-        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(2, to, address(0), 0, 0), shoal.spendScope(id), c);
-        shoal.refund(id, p, to, address(0), 0);
-        assertEq(to.balance, size);
+        uint256 before = payer.balance;
+        shoal.refund(id, payer);
+        assertEq(payer.balance, before + 2 * size);
+        assertEq(shoal.boughtBy(id, payer), 0);
+    }
+
+    /// The two optional terms against the live OpenFour: only invited wallets
+    /// buy, and no share leaves before the round's claim delay has passed.
+    function test_fork_an_invited_round_with_a_claim_delay_buys_and_pays_after_the_wait() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        uint256 size = 0.002 ether;
+        address a = makeAddr("invited-a");
+        address b = makeAddr("invited-b");
+        address stranger = makeAddr("stranger");
+        vm.deal(a, 1 ether);
+        vm.deal(b, 1 ether);
+        vm.deal(stranger, 1 ether);
+        address[] memory list = new address[](1);
+        list[0] = a;
+        uint256 start = vm.getBlockTimestamp();
+        uint256 id = shoal.createRound(
+            token, size, 1, 2, 100, uint64(start + 1 hours), uint64(start + 2 hours), 0, 0, address(0), 1 days, list
+        );
+        assertEq(shoal.invitedCount(id), 1);
+
+        uint256[] memory c = _commitments(_seeds(3));
+        uint256[] memory two = new uint256[](2);
+        two[0] = c[0];
+        two[1] = c[1];
+        uint256[] memory one = new uint256[](1);
+        one[0] = c[2];
+        vm.prank(a);
+        shoal.buyTickets{value: 2 * size}(id, two);
+        vm.prank(stranger);
+        vm.expectRevert(Shoal.NotInvited.selector);
+        shoal.buyTickets{value: size}(id, one);
+        vm.prank(b);
+        vm.expectRevert(Shoal.NotInvited.selector);
+        shoal.buyTickets{value: size}(id, one);
+        list[0] = b;
+        shoal.invite(id, list);
+        vm.prank(b);
+        shoal.buyTickets{value: size}(id, one);
+        assertEq(address(shoal).balance, 3 * size);
+
+        vm.warp(start + 1 hours);
+        shoal.execute(id);
+        Shoal.Round memory r = shoal.roundOf(id);
+        assertTrue(r.bought);
+        uint256 openAt = shoal.claimsOpenAt(id);
+        assertEq(openAt, start + 1 hours + 1 days);
+
+        address to = makeAddr("fresh");
+        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, to, address(0), 0, 0), shoal.spendScope(id), c);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, openAt));
+        shoal.claim(id, p, to, address(0), 0, 0);
+        vm.warp(openAt - 1);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.ClaimsNotOpen.selector, openAt));
+        shoal.claim(id, p, to, address(0), 0, 0);
+        vm.warp(openAt);
+        shoal.claim(id, p, to, address(0), 0, 0);
+        assertEq(IERC20Like(token).balanceOf(to), r.tokensPerTicket);
+        assertEq(to.balance, r.backPerTicket);
     }
 
     function test_fork_a_token_openfour_does_not_know_is_refused() public {
@@ -135,7 +201,18 @@ contract ForkTest is ProofMaker {
         address wbnb = IOpenFourCore(IOpenFourRegistry(REGISTRY).openFourCore()).wrappedNative();
         vm.expectRevert(Shoal.NotAnOpenFourToken.selector);
         shoal.createRound(
-            wbnb, 1, 1, 2, 10, uint64(block.timestamp + 1 hours), uint64(block.timestamp + 2 hours), 0, 0, address(0)
+            wbnb,
+            1,
+            1,
+            2,
+            10,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours),
+            0,
+            0,
+            address(0),
+            0,
+            new address[](0)
         );
     }
 }

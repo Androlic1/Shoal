@@ -3,7 +3,7 @@ import type { Identity } from '@semaphore-protocol/identity'
 import { generateProof, verifyProof } from '@semaphore-protocol/proof'
 import { poseidon2 } from 'poseidon-lite/poseidon2'
 import { encodeAbiParameters, keccak256, zeroAddress, type Address } from 'viem'
-import { ACTION_CLAIM, ACTION_REFUND, EMPTY_LEAF, MAX_DEPTH } from './constants.js'
+import { ACTION_CLAIM, EMPTY_LEAF, MAX_DEPTH } from './constants.js'
 
 /// A proof in the shape the contract takes.
 export type Proof = {
@@ -71,21 +71,22 @@ export type SpendRequest = {
   chainId: number
   shoal: Address
   round: bigint
-  action: typeof ACTION_CLAIM | typeof ACTION_REFUND
+  action: typeof ACTION_CLAIM
   to: Address
   relayer?: Address
   fee?: bigint
-  /// Native coin the sender of a claim adds for `to`. Zero for a refund.
+  /// Native coin the sender of a claim adds for `to`.
   gift?: bigint
 }
 
-/// A proof that spends one ticket: a claim of its share, or its refund.
+/// A proof that spends one ticket: a claim of its share. A failed round pays
+/// tickets back to the wallet that bought them and needs no proof.
 export async function proveSpend(identity: Identity, tickets: readonly bigint[], req: SpendRequest, artifacts: Artifacts): Promise<Proof> {
   const relayer = req.relayer ?? zeroAddress
   const fee = req.fee ?? 0n
   const gift = req.gift ?? 0n
   if (relayer === zeroAddress && fee !== 0n) throw new Error('A fee needs a relayer.')
-  if (req.action === ACTION_REFUND && gift !== 0n) throw new Error('A refund carries no gift.')
+  if (req.action !== ACTION_CLAIM) throw new Error('A proof spends a ticket only as a claim.')
   return prove(identity, tickets, messageFor(req.action, req.to, relayer, fee, gift), spendScope(req.chainId, req.shoal, req.round), artifacts)
 }
 

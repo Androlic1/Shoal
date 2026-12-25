@@ -79,7 +79,9 @@ contract ProofsTest is ProofMaker {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         c = _commitments(_seeds(n));
         vm.prank(alice);
@@ -185,7 +187,9 @@ contract ProofsTest is ProofMaker {
             uint64(block.timestamp + 2 hours),
             0,
             0,
-            address(0)
+            address(0),
+            0,
+            new address[](0)
         );
         vm.prank(alice);
         shoal.buyTickets{value: 3 * SIZE}(b, c);
@@ -202,13 +206,20 @@ contract ProofsTest is ProofMaker {
         shoal.claim(b, q, fresh, address(0), 0, 0);
     }
 
-    function test_a_real_proof_refunds_a_failed_round_even_with_one_ticket() public {
+    /// A failed round pays the wallet back with no proof at all, even with one
+    /// ticket, and a real proof made for a claim takes nothing from it.
+    function test_a_failed_round_pays_the_payer_back_without_a_proof() public {
         (uint256 id, uint256[] memory c) = _round(1, 2);
         vm.warp(block.timestamp + 1 hours);
         assertEq(uint8(shoal.stateOf(id)), uint8(Shoal.State.Failed));
-        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(2, fresh, address(0), 0, 0), shoal.spendScope(id), c);
-        shoal.refund(id, p, fresh, address(0), 0);
-        assertEq(fresh.balance, SIZE);
+        Shoal.Proof memory p = _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(id), c);
+        vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
+        shoal.claim(id, p, fresh, address(0), 0, 0);
+        uint256 before = alice.balance;
+        vm.prank(fresh);
+        shoal.refund(id, alice);
+        assertEq(alice.balance, before + SIZE);
+        assertEq(fresh.balance, 0);
         assertEq(address(shoal).balance, 0);
     }
 

@@ -1,63 +1,63 @@
 {
-  "round": "15",
-  "shoal": "0x3df0037379314d2722f25da77d269f43872d44f2",
-  "readAt": "2026-12-24T00:40:07.620Z",
+  "round": "5",
+  "shoal": "0xf5fc56233feb8cc5036d77f58ae2a7809dcfbb4f",
+  "readAt": "2026-12-25T03:08:12.323Z",
   "mainnetGasPriceGwei": "0.05",
-  "bnbUsd": 453.36417,
+  "bnbUsd": 463.906,
   "steps": [
     {
       "step": "Open a round",
       "who": "whoever starts it",
-      "gas": "340622",
+      "gas": "930921",
       "sample": 1,
-      "usd": 0.00772
+      "usd": 0.02159
     },
     {
       "step": "Take 1 ticket",
       "who": "each wallet",
-      "gas": "235396",
+      "gas": "237985",
       "sample": 8,
-      "least": "222459",
-      "most": "264481",
-      "usd": 0.00534
+      "least": "225048",
+      "most": "267070",
+      "usd": 0.00552
     },
     {
       "step": "Take 2 tickets",
       "who": "each wallet",
-      "gas": "360596",
+      "gas": "363185",
       "sample": 8,
-      "least": "315091",
-      "most": "386058",
-      "usd": 0.00817
+      "least": "317680",
+      "most": "388647",
+      "usd": 0.00842
     },
     {
       "step": "Take 3 tickets",
       "who": "each wallet",
-      "gas": "472837",
+      "gas": "475432",
       "sample": 8,
-      "least": "430293",
-      "most": "539620",
-      "usd": 0.01072
+      "least": "432882",
+      "most": "542221",
+      "usd": 0.01103
     },
     {
       "step": "Buy on OpenFour for all 48 tickets",
       "who": "anyone, once",
-      "gas": "1003496",
+      "gas": "1126705",
       "sample": 1,
-      "usd": 0.02275
+      "usd": 0.02613
     },
     {
       "step": "Claim one ticket to a new address",
       "who": "a relayer, repaid from the claim",
-      "gas": "397957",
-      "sample": 12,
-      "least": "397933",
-      "most": "415069",
-      "usd": 0.00902
+      "gas": "398153",
+      "sample": 24,
+      "least": "398117",
+      "most": "415241",
+      "usd": 0.00924
     }
   ],
   "proof": {
     "tickets": 49,
-    "seconds": 0.6
+    "seconds": 0.7
   }
 }

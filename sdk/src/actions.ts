@@ -1,5 +1,6 @@
 import { encodeFunctionData, erc20Abi, zeroAddress, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from 'viem'
 import { shoalAbi } from './abi.js'
+import { MAX_INVITES_PER_CALL } from './constants.js'
 import type { Proof } from './proof.js'
 
 type Ctx = { publicClient: PublicClient; wallet: WalletClient; shoal: Address }
@@ -36,10 +37,22 @@ export type NewRound = {
   minWallets?: number
   /// Who alone may make the buy for the first five minutes after the sale closes; anyone at once if left out.
   runner?: Address
+  /// Seconds after the buy before a share can be claimed; at once if left out.
+  claimDelay?: number
+  /// The only wallets that may buy tickets; open to all if left out or empty.
+  invited?: readonly Address[]
 }
 
-/// Opens a round and returns its id.
+/// Opens a round and returns its id. A list of invited wallets longer than one
+/// call takes is finished with `invite` right after, before this returns.
 export async function createRound(ctx: Ctx, r: NewRound): Promise<{ hash: Hash; id: bigint }> {
+  const invited = r.invited ?? []
+  const made = await openRound(ctx, r, invited.slice(0, MAX_INVITES_PER_CALL))
+  if (invited.length > MAX_INVITES_PER_CALL) await invite(ctx, made.id, invited.slice(MAX_INVITES_PER_CALL))
+  return made
+}
+
+async function openRound(ctx: Ctx, r: NewRound, invited: readonly Address[]): Promise<{ hash: Hash; id: bigint }> {
   const args = [
     r.token,
     r.ticketSize,
@@ -51,6 +64,8 @@ export async function createRound(ctx: Ctx, r: NewRound): Promise<{ hash: Hash; 
     r.maxPerWallet ?? 0,
     r.minWallets ?? 0,
     r.runner ?? zeroAddress,
+    r.claimDelay ?? 0,
+    invited,
   ] as const
   const { request, result } = await ctx.publicClient.simulateContract({
     address: ctx.shoal,
@@ -68,6 +83,25 @@ export async function createRound(ctx: Ctx, r: NewRound): Promise<{ hash: Hash; 
     }
   }
   return { hash, id: result }
+}
+
+/// Adds invited wallets to a round that was opened with a list, while its
+/// tickets are sold. Only the round's opener can; a wallet is never taken off.
+/// Sent in as many transactions as the list needs; returns the last one.
+export async function invite(ctx: Ctx, id: bigint, wallets: readonly Address[]): Promise<Hash> {
+  if (wallets.length === 0) throw new Error('Name at least one wallet to invite.')
+  let hash: Hash = '0x'
+  for (let i = 0; i < wallets.length; i += MAX_INVITES_PER_CALL) {
+    const { request } = await ctx.publicClient.simulateContract({
+      address: ctx.shoal,
+      abi: shoalAbi,
+      functionName: 'invite',
+      args: [id, wallets.slice(i, i + MAX_INVITES_PER_CALL)],
+      account: account(ctx),
+    })
+    hash = await send(ctx, request)
+  }
+  return hash
 }
 
 /// Buys one ticket per commitment. For a round paid in a quote asset, pass
@@ -161,12 +195,15 @@ export async function claim(ctx: Ctx, s: Spend): Promise<Hash> {
   return send(ctx, request)
 }
 
-export async function refund(ctx: Ctx, s: Spend): Promise<Hash> {
+/// Pays back every ticket `payer` bought in a failed round, to `payer` itself.
+/// Anyone may send it for any wallet that paid; it needs no proof and no
+/// ticket key. Without `payer` it is the sending wallet's own refund.
+export async function refund(ctx: Ctx, id: bigint, payer?: Address): Promise<Hash> {
   const { request } = await ctx.publicClient.simulateContract({
     address: ctx.shoal,
     abi: shoalAbi,
     functionName: 'refund',
-    args: [s.id, s.proof, s.to, s.relayer, s.fee],
+    args: [id, payer ?? account(ctx).address],
     account: account(ctx),
   })
   return send(ctx, request)

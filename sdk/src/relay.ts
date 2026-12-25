@@ -1,17 +1,20 @@
 import { isAddress, type Address, type Hash, type PublicClient, type WalletClient } from 'viem'
 import { shoalAbi } from './abi.js'
-import { ACTION_CLAIM, ACTION_REFUND, MAX_FEE_BPS } from './constants.js'
+import { ACTION_CLAIM, MAX_FEE_BPS } from './constants.js'
 import { estimateSell } from './openfour.js'
 import { messageFor, proofFromJson, proofToJson, spendScope, type Pass, type Proof } from './proof.js'
 import { readRound, type Round } from './round.js'
 
 /// What a ticket holder hands to a relayer. It holds nothing secret: the proof
 /// is about to be public anyway, and it names where the money goes.
+///
+/// Only claims are relayed. A failed round pays each wallet back to itself,
+/// by a call anyone may send, so a refund has nothing for a relayer to hide.
 export type RelayRequest = {
   chainId: number
   shoal: Address
   round: string
-  action: 'claim' | 'refund'
+  action: 'claim'
   to: Address
   relayer: Address
   fee: string
@@ -47,8 +50,10 @@ export function randomDelay(within: number): number {
   return Math.round((least + r * (within - least)) * 1000)
 }
 
-/// What a relayer asks for one spend, and the gift it will add.
-export type RelayQuote = { fee: bigint; gift: bigint }
+/// What a relayer asks for one spend, and the gift it will add. `opensAt` is
+/// there for a round that keeps its shares back after the buy: the time, in
+/// seconds, from which its claims can be sent.
+export type RelayQuote = { fee: bigint; gift: bigint; opensAt?: number }
 
 export type RelayContext = {
   publicClient: PublicClient
@@ -73,7 +78,7 @@ export type RelayContext = {
 
 const DEFAULT_MARGIN_BPS = 2_500
 const DEFAULT_GAS_LIMIT = 700_000n
-/// What a claim or refund with a real proof uses, rounded up; used to price gas before the proof exists.
+/// What a claim with a real proof uses, rounded up; used to price gas before the proof exists.
 const SPEND_GAS = 420_000n
 /// How far the price may move between a quote and the request that uses it.
 const DRIFT_BPS = 1_000n
@@ -85,20 +90,12 @@ async function gasCost(ctx: Pick<RelayContext, 'publicClient' | 'coverGas' | 'ga
 }
 
 const OTHER_ASSET = 'This round is paid in another asset, which this relayer cannot weigh against its costs in the native coin. Send the transaction from a wallet instead.'
+const ONLY_CLAIMS = 'This relayer sends claims only. A failed round pays each wallet back to itself: anyone may send that call from a wallet.'
 const TOO_SMALL = 'The tickets of this round are too small for this relayer to cover its costs. Send the transaction from a wallet instead.'
 /// A gift smaller than this pays for nothing and is left out.
 const SMALLEST_GIFT = 10n ** 12n
 
-export function relayRequest(
-  chainId: number,
-  shoal: Address,
-  round: bigint,
-  action: 'claim' | 'refund',
-  to: Address,
-  relayer: Address,
-  quote: RelayQuote,
-  proof: Proof,
-): RelayRequest {
+export function relayRequest(chainId: number, shoal: Address, round: bigint, action: 'claim', to: Address, relayer: Address, quote: RelayQuote, proof: Proof): RelayRequest {
   return { chainId, shoal, round: round.toString(), action, to, relayer, fee: quote.fee.toString(), gift: quote.gift.toString(), proof: proofToJson(proof) }
 }
 
@@ -116,20 +113,17 @@ export function relayFee(feeBps: number, base: bigint): bigint {
 export async function quoteSpend(
   ctx: Pick<RelayContext, 'publicClient' | 'registry' | 'feeBps' | 'gift' | 'giftMarginBps' | 'coverGas' | 'gasPrice'> & { relayer: Address },
   round: Round,
-  action: 'claim' | 'refund',
+  action: 'claim',
   wantGift: boolean,
 ): Promise<RelayQuote> {
+  if (action !== 'claim') throw new RelayRefused(ONLY_CLAIMS)
   const gas = await gasCost(ctx)
   // A sale on OpenFour pays in the round's own asset. For another asset than
   // the native coin that says nothing about gas or a gift, so such a round is
   // served only by a relayer that does not charge for gas, and without a gift.
   if (round.quote && gas > 0n) throw new RelayRefused(OTHER_ASSET)
-  if (round.quote) return { fee: relayFee(ctx.feeBps, action === 'claim' ? round.tokensPerTicket : round.ticketSize), gift: 0n }
-  if (action === 'refund') {
-    const fee = relayFee(ctx.feeBps, round.ticketSize) + gas
-    if (fee > (round.ticketSize * MAX_FEE_BPS) / 10_000n) throw new RelayRefused(TOO_SMALL)
-    return { fee, gift: 0n }
-  }
+  const opens = round.claimDelay > 0 && round.claimsOpenAt > 0n ? { opensAt: Number(round.claimsOpenAt) } : {}
+  if (round.quote) return { fee: relayFee(ctx.feeBps, round.tokensPerTicket), gift: 0n, ...opens }
   const share = round.tokensPerTicket
   const base = relayFee(ctx.feeBps, share)
   const limit = (share * MAX_FEE_BPS) / 10_000n
@@ -141,23 +135,53 @@ export async function quoteSpend(
   const gasTokens = gas > 0n && worth !== null ? (gas * share + worth - 1n) / worth : 0n
   const plain = base + gasTokens
   if (plain > limit) throw new RelayRefused(TOO_SMALL)
-  if (!wantGift || ctx.gift === 0n || worth === null) return { fee: plain, gift: 0n }
+  if (!wantGift || ctx.gift === 0n || worth === null) return { fee: plain, gift: 0n, ...opens }
   const room = limit - plain
   const margin = BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))
   // Tokens that sell for the gift plus the margin, rounded up.
   const cost = (ctx.gift * margin * share + (worth * 10_000n - 1n)) / (worth * 10_000n)
-  if (cost <= room) return { fee: plain + cost, gift: ctx.gift }
+  if (cost <= room) return { fee: plain + cost, gift: ctx.gift, ...opens }
   const gift = (room * worth * 10_000n) / (share * margin)
-  return gift < SMALLEST_GIFT ? { fee: plain, gift: 0n } : { fee: plain + room, gift }
+  return gift < SMALLEST_GIFT ? { fee: plain, gift: 0n, ...opens } : { fee: plain + room, gift, ...opens }
 }
 
 export class RelayRefused extends Error {}
+
+/// The round keeps its shares back and the time has not come. A request
+/// handed over to be sent later is kept until then; one to be sent at once is
+/// refused.
+export class ClaimsNotOpen extends RelayRefused {
+  constructor(
+    readonly opensIn: number,
+    opensAt: bigint,
+  ) {
+    super(`Claims of this round open at ${new Date(Number(opensAt) * 1000).toISOString().replace('.000Z', 'Z')}. Ask for the claim to be sent later, or send it then.`)
+  }
+}
+
+/// Seconds until a round's claims open, by the chain's own clock: zero for a
+/// round with no delay, and once the time has come.
+export async function claimsOpenIn(client: PublicClient, round: Pick<Round, 'claimDelay' | 'claimsOpenAt'>): Promise<number> {
+  if (round.claimDelay === 0 || round.claimsOpenAt === 0n) return 0
+  const now = (await client.getBlock()).timestamp
+  return now >= round.claimsOpenAt ? 0 : Number(round.claimsOpenAt - now)
+}
+
+/// The same for the round a request names; zero for a request that names no round that can be read.
+export async function requestOpensIn(ctx: Pick<RelayContext, 'publicClient' | 'shoal'>, req: RelayRequest): Promise<number> {
+  if (req === null || typeof req !== 'object' || typeof req.round !== 'string' || !/^\d{1,30}$/.test(req.round)) return 0
+  return claimsOpenIn(ctx.publicClient, await readRound(ctx.publicClient, ctx.shoal, BigInt(req.round)))
+}
 
 /// Checks a request and sends it. Used by the relayer service and by the
 /// relayer built into the test-network demo; both pay gas and take the fee the
 /// proof names. A relayer cannot change where the money goes: the proof would
 /// stop verifying.
 /// With `checkOnly` everything is checked and simulated and nothing is sent.
+/// For a round whose claims are not open yet, a request to send is refused
+/// with `ClaimsNotOpen`; with `checkOnly` it is checked as far as can be
+/// before the time (the chain would refuse a simulation), and in full when it
+/// is sent.
 export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = false): Promise<Hash> {
   const account = ctx.wallet.account
   const me = account?.address
@@ -165,7 +189,8 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   if (req === null || typeof req !== 'object') throw new RelayRefused('Bad request.')
   if (req.chainId !== ctx.chainId) throw new RelayRefused('Wrong chain.')
   if (typeof req.shoal !== 'string' || req.shoal.toLowerCase() !== ctx.shoal.toLowerCase()) throw new RelayRefused('Wrong contract.')
-  if (req.action !== 'claim' && req.action !== 'refund') throw new RelayRefused('Unknown action.')
+  if ((req.action as string) === 'refund') throw new RelayRefused(ONLY_CLAIMS)
+  if (req.action !== 'claim') throw new RelayRefused('Unknown action.')
   if (typeof req.to !== 'string' || !isAddress(req.to)) throw new RelayRefused('Bad recipient.')
   if (typeof req.relayer !== 'string' || req.relayer.toLowerCase() !== me.toLowerCase()) throw new RelayRefused('The proof names another relayer.')
   if (typeof req.round !== 'string' || !/^\d{1,30}$/.test(req.round)) throw new RelayRefused('Bad round.')
@@ -182,11 +207,11 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   const fee = BigInt(req.fee)
   const gift = BigInt(req.gift)
   const round = await readRound(ctx.publicClient, ctx.shoal, id)
-  const wanted = req.action === 'claim' ? 'Bought' : 'Failed'
-  if (round.state !== wanted) throw new RelayRefused(`The round is ${round.state}; a ${req.action} needs ${wanted}.`)
-  const base = relayFee(ctx.feeBps, req.action === 'claim' ? round.tokensPerTicket : round.ticketSize)
+  if (round.state !== 'Bought') throw new RelayRefused(`The round is ${round.state}; a claim needs Bought.`)
+  const opensIn = await claimsOpenIn(ctx.publicClient, round)
+  if (opensIn > 0 && !checkOnly) throw new ClaimsNotOpen(opensIn, round.claimsOpenAt)
+  const base = relayFee(ctx.feeBps, round.tokensPerTicket)
   if (fee < base) throw new RelayRefused('The fee is below what this relayer asks.')
-  if (gift !== 0n && req.action === 'refund') throw new RelayRefused('A refund carries no gift.')
   if (gift > ctx.gift) throw new RelayRefused('The gift is more than this relayer adds.')
   if (gift !== 0n && gift < SMALLEST_GIFT) throw new RelayRefused('The gift is too small to be worth sending.')
   // What is paid on top of the relayer's own part must be worth the gift, with
@@ -195,25 +220,34 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   const costs = (((gift * BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))) / 10_000n + gas) * (10_000n - DRIFT_BPS)) / 10_000n
   if (costs > 0n) {
     if (round.quote) throw new RelayRefused(OTHER_ASSET)
-    if (req.action === 'refund') {
-      if (fee - base < costs) throw new RelayRefused('The fee does not cover the cost of sending this.')
-    } else {
-      const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, round.tokensPerTicket, me)
-      if (worth === null) throw new RelayRefused('This token cannot be priced now, so the relayer cannot tell whether the fee covers its costs.')
-      if ((fee - base) * worth < costs * round.tokensPerTicket)
-        throw new RelayRefused(gift !== 0n ? 'The fee does not cover the gift.' : 'The fee does not cover the cost of sending this.')
-    }
+    const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, round.tokensPerTicket, me)
+    if (worth === null) throw new RelayRefused('This token cannot be priced now, so the relayer cannot tell whether the fee covers its costs.')
+    if ((fee - base) * worth < costs * round.tokensPerTicket)
+      throw new RelayRefused(gift !== 0n ? 'The fee does not cover the gift.' : 'The fee does not cover the cost of sending this.')
   }
-  const action = req.action === 'claim' ? ACTION_CLAIM : ACTION_REFUND
-  if (proof.message !== messageFor(action, req.to, me, fee, gift)) throw new RelayRefused('The proof does not sign this request.')
+  if (proof.message !== messageFor(ACTION_CLAIM, req.to, me, fee, gift)) throw new RelayRefused('The proof does not sign this request.')
   if (proof.scope !== spendScope(ctx.chainId, ctx.shoal, id)) throw new RelayRefused('The proof is for another round.')
+  if (opensIn > 0) {
+    // Before the time the contract refuses every claim, so the rest is read from it piece by piece.
+    const [tree, paidTo] = await Promise.all([
+      ctx.publicClient.readContract({ address: ctx.shoal, abi: shoalAbi, functionName: 'treeOf', args: [id] }),
+      ctx.publicClient.readContract({ address: ctx.shoal, abi: shoalAbi, functionName: 'paidTo', args: [id, proof.nullifier] }),
+    ])
+    if (proof.merkleTreeRoot !== tree[0] || proof.merkleTreeDepth !== tree[1]) throw new RelayRefused('The contract refuses: WrongRoot.')
+    if (BigInt(paidTo) !== 0n) throw new RelayRefused('The contract refuses: TicketAlreadySpent.')
+    return '0x'
+  }
 
   let request
   try {
-    ;({ request } =
-      req.action === 'claim'
-        ? await ctx.publicClient.simulateContract({ address: ctx.shoal, abi: shoalAbi, functionName: 'claim', args: [id, proof, req.to, me, fee, gift], value: gift, account })
-        : await ctx.publicClient.simulateContract({ address: ctx.shoal, abi: shoalAbi, functionName: 'refund', args: [id, proof, req.to, me, fee], account }))
+    ;({ request } = await ctx.publicClient.simulateContract({
+      address: ctx.shoal,
+      abi: shoalAbi,
+      functionName: 'claim',
+      args: [id, proof, req.to, me, fee, gift],
+      value: gift,
+      account,
+    }))
   } catch (e) {
     const cause = (e as { cause?: { data?: { errorName?: string }; message?: string } }).cause
     const name = cause?.data?.errorName
@@ -226,10 +260,14 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   const limit = ctx.gasLimit ?? DEFAULT_GAS_LIMIT
   let estimate: bigint
   try {
-    estimate =
-      req.action === 'claim'
-        ? await ctx.publicClient.estimateContractGas({ address: ctx.shoal, abi: shoalAbi, functionName: 'claim', args: [id, proof, req.to, me, fee, gift], value: gift, account })
-        : await ctx.publicClient.estimateContractGas({ address: ctx.shoal, abi: shoalAbi, functionName: 'refund', args: [id, proof, req.to, me, fee], account })
+    estimate = await ctx.publicClient.estimateContractGas({
+      address: ctx.shoal,
+      abi: shoalAbi,
+      functionName: 'claim',
+      args: [id, proof, req.to, me, fee, gift],
+      value: gift,
+      account,
+    })
   } catch {
     throw new RelayRefused('The contract refuses this request.')
   }
@@ -255,11 +293,11 @@ export class RelayerClient {
     return (await r.json()) as RelayInfo
   }
 
-  async quote(round: bigint, action: 'claim' | 'refund', wantGift: boolean): Promise<RelayQuote> {
+  async quote(round: bigint, action: 'claim', wantGift: boolean): Promise<RelayQuote> {
     const r = await fetch(`${this.base}/quote?round=${round}&action=${action}&gift=${wantGift ? 1 : 0}`)
-    const body = (await r.json().catch(() => ({}))) as { fee?: string; gift?: string; error?: string }
+    const body = (await r.json().catch(() => ({}))) as { fee?: string; gift?: string; claimsOpenAt?: number; error?: string }
     if (!r.ok || typeof body.fee !== 'string' || typeof body.gift !== 'string') throw new Error(body.error ?? `The relayer answered ${r.status}.`)
-    return { fee: BigInt(body.fee), gift: BigInt(body.gift) }
+    return { fee: BigInt(body.fee), gift: BigInt(body.gift), ...(typeof body.claimsOpenAt === 'number' ? { opensAt: body.claimsOpenAt } : {}) }
   }
 
   /// Asks the relayer to make a round's buy. Anyone may make it; a relayer with

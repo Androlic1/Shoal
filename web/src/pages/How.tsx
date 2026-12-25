@@ -7,8 +7,41 @@ export function How() {
         <h2>How Shoal works</h2>
         <p className="muted" style={{ marginTop: 8 }}>
           Buying a memecoin in public tells everyone two things you may not want told: that you are about to buy, and which wallet now holds what. Shoal takes away both. It is one
-          small contract on BNB Chain that buys through OpenFour, and it has no owner.
+          small contract on BNB Chain that buys through OpenFour, and it has no owner. Designs that seal or encrypt the bid hide how much you put in and leave your wallet as the
+          public holder; Shoal hides the holder.
         </p>
+      </div>
+
+      <div className="card stack">
+        <h3>The sealed launch</h3>
+        <p className="muted">
+          The main use is a token launch whose first buy is one round. The creator launches on OpenFour with Shoal's module, <code>SealedOpening</code>, and from then on:
+        </p>
+        <ul className="stack muted" style={{ margin: 0, paddingLeft: 20 }}>
+          <li>
+            <b style={{ color: 'var(--text)' }}>Nobody buys before the round.</b> OpenFour refuses every buy of the token, by a bot or by its own creator, until the creator's round
+            here has made its one buy.
+          </li>
+          <li>
+            <b style={{ color: 'var(--text)' }}>Only invited wallets take tickets.</b> The round names its wallets, caps the tickets of each and needs a least number of them.
+          </li>
+          <li>
+            <b style={{ color: 'var(--text)' }}>One price for all.</b> The pot buys once. Every ticket gets the same number of tokens.
+          </li>
+          <li>
+            <b style={{ color: 'var(--text)' }}>Claims open later.</b> The round keeps the shares back for a set time, and a relayer sends each claim at a moment of its own
+            choosing after that.
+          </li>
+          <li>
+            <b style={{ color: 'var(--text)' }}>Holders end at addresses nobody can tie to them.</b> The proof never says which ticket it spends.
+          </li>
+        </ul>
+        {network.launchRound !== undefined && (
+          <p className="small muted">
+            <a href={`#/round/${network.launchRound}`}>Round {network.launchRound}</a> on {network.name} was run this way from start to finish, with the author's own test wallets.
+            Its page shows what an observer with public data can and cannot tie.
+          </p>
+        )}
       </div>
 
       <div className="card stack">
@@ -79,9 +112,9 @@ export function How() {
               </tr>
               <tr>
                 <td>Which paying wallet is behind a receiving address</td>
-                <td className="no">Cannot</td>
-                <td className="no">Cannot</td>
-                <td className="no">Cannot</td>
+                <td className="no">A guess among the round's tickets</td>
+                <td className="no">A guess, unless it also learns the internet address the wallet paid from</td>
+                <td className="no">A guess; by elimination if it holds the other tickets</td>
               </tr>
               <tr>
                 <td>The internet address a claim was sent from</td>
@@ -137,11 +170,12 @@ export function How() {
         <ul className="stack muted" style={{ margin: 0, paddingLeft: 20 }}>
           <li>
             <b style={{ color: 'var(--text)' }}>A small round.</b> You hide among the round's tickets. If one wallet bought nine of ten tickets, nine of ten claims are that
-            wallet's.
+            wallet's. Wallets are not people: wallets that got their first coin from one source are likely one owner, and the observer on each finished round groups them.
           </li>
           <li>
             <b style={{ color: 'var(--text)' }}>Timing.</b> A claim sent a minute after the buy, while nobody else has claimed, stands out. There is no deadline for claiming, and a
-            relayer can hold your claim and send it at a random moment within a span you name.
+            relayer can hold your claim and send it at a random moment within a span you name. A round can also keep its shares back for a set time after the buy, so that nobody
+            claims in the first minutes; a claim handed to the relayer before then is sent at a random moment after claims open.
           </li>
           <li>
             <b style={{ color: 'var(--text)' }}>What you do next.</b> If the new address sends the tokens straight to the wallet that paid, or is funded from it, the link is back.
@@ -190,6 +224,17 @@ export function How() {
           OpenFour prices some tokens in another asset than {network.currency}, as Stock Meme tokens are. A round for such a token takes its tickets in that asset, buys with it and
           pays back in it; your wallet first allows Shoal to take exactly the price of your tickets. A round can also cap how many tickets one wallet may take, so that a launch is
           not mostly one buyer. The cap counts paying wallets, not people: it makes taking a round cost more, and each further wallet is seen buying.
+        </p>
+        <h3>Invited wallets</h3>
+        <p>
+          A round can be opened for a list of wallets. Only they can take tickets, and anyone else is refused. The opener can add wallets while tickets are sold and cannot remove
+          one. The list is public and names addresses, not people. With the cap per wallet it decides who is in a launch's first buy, where otherwise it would be whoever pays
+          first.
+        </p>
+        <h3>Claims that open later</h3>
+        <p>
+          A round can keep its shares back for a set time after its buy, up to thirty days. Nobody can claim before that, with or without a relayer. It sets the earliest time of a
+          claim and no latest; a round that fails pays back at once.
         </p>
         <h3>The smallest crowd</h3>
         <p>

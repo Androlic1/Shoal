@@ -193,7 +193,7 @@ contract HookCore {
 
 // ------------------------------------------------------------------- re-entry
 
-/// Every way back into Shoal while it is paying: a recipient or a relayer that
+/// Every way back into Shoal while it is paying: a recipient or a payer that
 /// runs code when paid coin, a token or a quote asset with a transfer hook, a
 /// quote asset that calls back while tickets are paid for, and a Core that
 /// calls back in the middle of the buy. Each tries the four calls that move
@@ -250,7 +250,18 @@ contract ReentryTest is Test {
 
     function _round(address token, uint32 minT, uint256 commitIn) internal returns (uint256) {
         return shoal.createRound(
-            token, SIZE, MIN_OUT, minT, 100, uint64(t0 + commitIn), uint64(t0 + commitIn + 1 hours), 0, 0, address(0)
+            token,
+            SIZE,
+            MIN_OUT,
+            minT,
+            100,
+            uint64(t0 + commitIn),
+            uint64(t0 + commitIn + 1 hours),
+            0,
+            0,
+            address(0),
+            0,
+            new address[](0)
         );
     }
 
@@ -271,6 +282,13 @@ contract ReentryTest is Test {
         uint256[] memory c = _commitments(n);
         vm.prank(alice);
         shoal.buyTickets(id, c);
+    }
+
+    /// The attacker itself buys tickets, so that a failed round pays it back.
+    function _buyAsAttacker(uint256 id, uint256 n) internal {
+        attacker.arm(address(shoal), abi.encodeCall(Shoal.buyTickets, (id, _commitments(n))), n * SIZE);
+        attacker.fireNow();
+        assertTrue(attacker.ok(), "the attacker could not buy tickets");
     }
 
     /// A round whose tickets are paid in the token with the hook.
@@ -306,8 +324,7 @@ contract ReentryTest is Test {
             return (abi.encodeCall(Shoal.claim, (rBought, p, sink, address(0), 0, 0)), 0);
         }
         if (kind == 1) {
-            Shoal.Proof memory p = _proof(rFailed, 9002, shoal.messageFor(2, sink, address(0), 0, 0));
-            return (abi.encodeCall(Shoal.refund, (rFailed, p, sink, address(0), 0)), 0);
+            return (abi.encodeCall(Shoal.refund, (rFailed, alice)), 0);
         }
         if (kind == 2) {
             uint256[] memory c = new uint256[](1);
@@ -329,7 +346,7 @@ contract ReentryTest is Test {
         assertEq(attacker.ret(), abi.encodeWithSelector(Shoal.Reentered.selector), "refused, but not by the guard");
         // Nothing the inner call would have done has happened.
         if (kind == 0) assertFalse(shoal.nullifierUsed(rBought, 9001));
-        if (kind == 1) assertFalse(shoal.nullifierUsed(rFailed, 9002));
+        if (kind == 1) assertEq(shoal.boughtBy(rFailed, alice), 2);
         if (kind == 2) assertEq(shoal.roundOf(rOpen).tickets, 0);
         if (kind == 3) assertFalse(shoal.roundOf(rReady[0]).bought);
     }
@@ -344,7 +361,7 @@ contract ReentryTest is Test {
             assertTrue(attacker.ok(), "a call that should be in order was refused");
         }
         assertEq(shoal.paidTo(rBought, 9001), sink);
-        assertEq(shoal.paidTo(rFailed, 9002), sink);
+        assertEq(shoal.boughtBy(rFailed, alice), 0);
         assertEq(shoal.roundOf(rOpen).tickets, 1);
         assertTrue(shoal.roundOf(rReady[0]).bought);
     }
@@ -409,50 +426,126 @@ contract ReentryTest is Test {
 
     // ----------------------------------------------------------- during refund
 
-    /// The recipient of a refund runs code when the coin arrives.
-    function test_a_recipient_paid_coin_by_a_refund_cannot_reenter() public {
-        uint256 id = _round(address(plain), 5, 1 hours);
-        _buy(id, KINDS);
+    /// The wallet a refund pays is a contract, which runs code when the coin arrives.
+    function test_a_payer_paid_coin_by_a_refund_cannot_reenter() public {
+        uint256[KINDS] memory ids;
+        for (uint256 kind; kind < KINDS; ++kind) {
+            ids[kind] = _round(address(plain), 5, 1 hours);
+            _buyAsAttacker(ids[kind], 2);
+        }
         _close();
-        address to = address(attacker);
-        uint256 before = to.balance;
+        address payer = address(attacker);
+        uint256 before = payer.balance;
         for (uint256 kind; kind < KINDS; ++kind) {
             _arm(kind);
-            shoal.refund(id, _proof(id, kind + 1, shoal.messageFor(2, to, address(0), 0, 0)), to, address(0), 0);
+            shoal.refund(ids[kind], payer);
             _assertRefused(kind);
-            assertEq(to.balance, before + (kind + 1) * SIZE);
+            // The refund itself was paid in full, once.
+            assertEq(payer.balance, before + (kind + 1) * 2 * SIZE);
+            assertEq(shoal.boughtBy(ids[kind], payer), 0);
         }
         _assertTheSameCallsGoThroughOutside();
     }
 
-    /// The relayer of a refund runs code when its fee arrives.
-    function test_a_relayer_paid_coin_by_a_refund_cannot_reenter() public {
-        uint256 id = _round(address(plain), 5, 1 hours);
-        _buy(id, KINDS);
+    /// A payer contract asks for its own refund again, and for another
+    /// wallet's, while it is being paid. It gets what it paid and no more.
+    function test_a_payer_cannot_take_more_than_it_paid_by_reentering_its_refund() public {
+        uint256 id = _round(address(plain), 50, 1 hours);
+        _buyAsAttacker(id, 2);
+        _buy(id, 3);
         _close();
-        address rel = address(attacker);
-        uint256 fee = SIZE / 100;
-        for (uint256 kind; kind < KINDS; ++kind) {
-            _arm(kind);
-            shoal.refund(id, _proof(id, kind + 1, shoal.messageFor(2, fresh, rel, fee, 0)), fresh, rel, fee);
-            _assertRefused(kind);
-            assertEq(fresh.balance, (kind + 1) * (SIZE - fee));
-        }
-        _assertTheSameCallsGoThroughOutside();
+        address payer = address(attacker);
+        uint256 before = payer.balance;
+        uint256 held = address(shoal).balance;
+
+        // Its own refund, asked for again from inside: refused by the guard.
+        bytes memory again = abi.encodeCall(Shoal.refund, (id, payer));
+        attacker.arm(address(shoal), again, 0);
+        shoal.refund(id, payer);
+        assertTrue(attacker.fired(), "the attacker was never given control");
+        assertFalse(attacker.ok(), "the call from inside went through");
+        assertEq(attacker.ret(), abi.encodeWithSelector(Shoal.Reentered.selector));
+        assertEq(payer.balance, before + 2 * SIZE);
+        assertEq(address(shoal).balance, held - 2 * SIZE);
+        assertEq(shoal.boughtBy(id, payer), 0);
+        assertEq(shoal.boughtBy(id, alice), 3);
+
+        // Asked for again afterwards, there is nothing left for it: its count
+        // was set to zero before it was paid.
+        attacker.arm(address(shoal), again, 0);
+        attacker.fireNow();
+        assertFalse(attacker.ok());
+        assertEq(attacker.ret(), abi.encodeWithSelector(Shoal.NothingToRefund.selector));
+        vm.expectRevert(Shoal.NothingToRefund.selector);
+        shoal.refund(id, payer);
+        assertEq(payer.balance, before + 2 * SIZE);
+
+        // The other wallet's refund, sent by the attacker, pays that wallet.
+        uint256 aliceBefore = alice.balance;
+        attacker.arm(address(shoal), abi.encodeCall(Shoal.refund, (id, alice)), 0);
+        attacker.fireNow();
+        assertTrue(attacker.ok());
+        assertEq(alice.balance, aliceBefore + 3 * SIZE);
+        assertEq(payer.balance, before + 2 * SIZE);
+        // Only the other rounds' money is left.
+        assertEq(address(shoal).balance, held - 5 * SIZE);
     }
 
     /// The asset the tickets were paid in has a hook, which runs when a refund pays it back.
     function test_a_quote_asset_with_a_hook_cannot_reenter_during_a_refund() public {
-        uint256 id = _quotedRound(5, 1 hours);
-        _buyQuoted(id, KINDS);
+        uint256 id = _quotedRound(50, 1 hours);
+        address[KINDS] memory payers;
+        for (uint256 kind; kind < KINDS; ++kind) {
+            payers[kind] = address(uint160(0xA000 + kind));
+            hooked.mint(payers[kind], 2 * SIZE);
+            uint256[] memory c = _commitments(2);
+            vm.startPrank(payers[kind]);
+            hooked.approve(address(shoal), 2 * SIZE);
+            shoal.buyTickets(id, c);
+            vm.stopPrank();
+        }
         _close();
         for (uint256 kind; kind < KINDS; ++kind) {
             _arm(kind);
-            shoal.refund(id, _proof(id, kind + 1, shoal.messageFor(2, fresh, address(0), 0, 0)), fresh, address(0), 0);
+            shoal.refund(id, payers[kind]);
             _assertRefused(kind);
-            assertEq(hooked.balanceOf(fresh), (kind + 1) * SIZE);
+            assertEq(hooked.balanceOf(payers[kind]), 2 * SIZE);
         }
+        assertEq(hooked.balanceOf(address(shoal)), 0);
         _assertTheSameCallsGoThroughOutside();
+    }
+
+    /// A hostile quote asset asks for the same refund again while it is being
+    /// paid. The wallet gets what it paid and the round ends empty.
+    function test_a_hostile_quote_asset_cannot_make_a_refund_pay_twice() public {
+        uint256 id = _quotedRound(50, 1 hours);
+        _buyQuoted(id, 3);
+        address other = address(0xA100);
+        hooked.mint(other, 2 * SIZE);
+        uint256[] memory c = _commitments(2);
+        vm.startPrank(other);
+        hooked.approve(address(shoal), 2 * SIZE);
+        shoal.buyTickets(id, c);
+        vm.stopPrank();
+        _close();
+        uint256 before = hooked.balanceOf(alice);
+
+        attacker.arm(address(shoal), abi.encodeCall(Shoal.refund, (id, alice)), 0);
+        shoal.refund(id, alice);
+        assertTrue(attacker.fired(), "the attacker was never given control");
+        assertFalse(attacker.ok(), "the call from inside went through");
+        assertEq(attacker.ret(), abi.encodeWithSelector(Shoal.Reentered.selector));
+        assertEq(hooked.balanceOf(alice), before + 3 * SIZE);
+        assertEq(hooked.balanceOf(address(shoal)), 2 * SIZE);
+
+        // The same for the other wallet's refund, asked for from inside this one's.
+        attacker.arm(address(shoal), abi.encodeCall(Shoal.refund, (id, alice)), 0);
+        shoal.refund(id, other);
+        assertFalse(attacker.ok());
+        assertEq(attacker.ret(), abi.encodeWithSelector(Shoal.Reentered.selector));
+        assertEq(hooked.balanceOf(other), 2 * SIZE);
+        assertEq(hooked.balanceOf(alice), before + 3 * SIZE);
+        assertEq(hooked.balanceOf(address(shoal)), 0);
     }
 
     // ------------------------------------------- while buying tickets, and the buy
@@ -533,7 +626,18 @@ contract EdgesTest is Test {
         returns (uint256)
     {
         return shoal.createRound(
-            address(token), SIZE, MIN_OUT, minT, maxT, commitEnd, executeEnd, perWallet, minWallets, runner_
+            address(token),
+            SIZE,
+            MIN_OUT,
+            minT,
+            maxT,
+            commitEnd,
+            executeEnd,
+            perWallet,
+            minWallets,
+            runner_,
+            0,
+            new address[](0)
         );
     }
 
@@ -593,8 +697,9 @@ contract EdgesTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
         shoal.buyTickets{value: SIZE}(id, c);
         // And the one ticket is paid back at once.
-        shoal.refund(id, _proof(id, 1, shoal.messageFor(2, fresh, address(0), 0, 0)), fresh, address(0), 0);
-        assertEq(fresh.balance, SIZE);
+        uint256 before = alice.balance;
+        shoal.refund(id, alice);
+        assertEq(alice.balance, before + SIZE);
     }
 
     // ------------------------------------------------------- the buy's window
@@ -607,9 +712,8 @@ contract EdgesTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
         shoal.execute(id);
         // Nor is a ticket paid back while it can still be bought with.
-        Shoal.Proof memory p = _proof(id, 1, shoal.messageFor(2, fresh, address(0), 0, 0));
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Open));
-        shoal.refund(id, p, fresh, address(0), 0);
+        shoal.refund(id, alice);
 
         vm.warp(commitEnd);
         shoal.execute(id);
@@ -623,9 +727,8 @@ contract EdgesTest is Test {
         vm.warp(executeEnd - 1);
         assertEq(_state(id), uint8(Shoal.State.Ready));
         // Still not refundable: the buy can be made.
-        Shoal.Proof memory p = _proof(id, 1, shoal.messageFor(2, fresh, address(0), 0, 0));
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Ready));
-        shoal.refund(id, p, fresh, address(0), 0);
+        shoal.refund(id, alice);
         shoal.execute(id);
         assertTrue(shoal.roundOf(id).bought);
         // A bought round stays bought after the window.
@@ -642,10 +745,9 @@ contract EdgesTest is Test {
         assertEq(_state(id), uint8(Shoal.State.Failed));
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
         shoal.execute(id);
-        for (uint256 n = 1; n <= 3; ++n) {
-            shoal.refund(id, _proof(id, n, shoal.messageFor(2, fresh, address(0), 0, 0)), fresh, address(0), 0);
-        }
-        assertEq(fresh.balance, 3 * SIZE);
+        uint256 before = alice.balance;
+        shoal.refund(id, alice);
+        assertEq(alice.balance, before + 3 * SIZE);
         assertEq(address(shoal).balance, 0);
         assertEq(token.balanceOf(address(shoal)), 0);
     }
@@ -693,8 +795,9 @@ contract EdgesTest is Test {
     /// With the shortest window a round may have, the runner's time leaves
     /// everyone else exactly the other five minutes, to the second.
     function test_the_shortest_window_still_leaves_time_after_the_runner() public {
-        uint256 id =
-            shoal.createRound(address(token), SIZE, MIN_OUT, 2, 100, commitEnd, commitEnd + 10 minutes, 0, 0, runner);
+        uint256 id = shoal.createRound(
+            address(token), SIZE, MIN_OUT, 2, 100, commitEnd, commitEnd + 10 minutes, 0, 0, runner, 0, new address[](0)
+        );
         _buy(alice, id, 2);
         vm.warp(commitEnd + 10 minutes - 1);
         vm.prank(bob);
@@ -709,18 +812,28 @@ contract EdgesTest is Test {
         uint64 nowT = t0;
         // The sale: from the next second to thirty days from now.
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, nowT, nowT + 1 hours, 0, 0, address(0));
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, nowT + 1, nowT + 1 hours, 0, 0, address(0));
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, nowT + 30 days, nowT + 31 days, 0, 0, address(0));
+        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, nowT, nowT + 1 hours, 0, 0, address(0), 0, new address[](0));
+        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, nowT + 1, nowT + 1 hours, 0, 0, address(0), 0, new address[](0));
+        shoal.createRound(
+            t, SIZE, MIN_OUT, 2, 10, nowT + 30 days, nowT + 31 days, 0, 0, address(0), 0, new address[](0)
+        );
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, nowT + 30 days + 1, nowT + 31 days, 0, 0, address(0));
+        shoal.createRound(
+            t, SIZE, MIN_OUT, 2, 10, nowT + 30 days + 1, nowT + 31 days, 0, 0, address(0), 0, new address[](0)
+        );
         // The buy's window: ten minutes to seven days.
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 10 minutes - 1, 0, 0, address(0));
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 10 minutes, 0, 0, address(0));
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 7 days, 0, 0, address(0));
+        shoal.createRound(
+            t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 10 minutes - 1, 0, 0, address(0), 0, new address[](0)
+        );
+        shoal.createRound(
+            t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 10 minutes, 0, 0, address(0), 0, new address[](0)
+        );
+        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 7 days, 0, 0, address(0), 0, new address[](0));
         vm.expectRevert(Shoal.BadTimes.selector);
-        shoal.createRound(t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 7 days + 1, 0, 0, address(0));
+        shoal.createRound(
+            t, SIZE, MIN_OUT, 2, 10, commitEnd, commitEnd + 7 days + 1, 0, 0, address(0), 0, new address[](0)
+        );
         assertEq(shoal.roundCount(), 4);
     }
 
@@ -799,10 +912,10 @@ contract EdgesTest is Test {
         }
         vm.warp(executeEnd);
         assertEq(_state(id), uint8(Shoal.State.Failed));
-        for (uint256 n = 1; n <= max; ++n) {
-            shoal.refund(id, _proof(id, n, shoal.messageFor(2, fresh, address(0), 0, 0)), fresh, address(0), 0);
-        }
-        assertEq(fresh.balance, uint256(max) * SIZE);
+        uint256 before = alice.balance;
+        shoal.refund(id, alice);
+        assertEq(alice.balance, before + uint256(max) * SIZE);
+        assertEq(shoal.roundOf(id).spent, max);
         assertEq(address(shoal).balance, 0);
     }
 
@@ -890,10 +1003,12 @@ contract EdgesTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Shoal.WrongState.selector, Shoal.State.Failed));
         shoal.buyTickets{value: SIZE}(id, c);
 
-        for (uint256 n = 1; n <= 6; ++n) {
-            shoal.refund(id, _proof(id, n, shoal.messageFor(2, fresh, address(0), 0, 0)), fresh, address(0), 0);
-        }
-        assertEq(fresh.balance, 6 * SIZE);
+        uint256 aliceBefore = alice.balance;
+        uint256 bobBefore = bob.balance;
+        shoal.refund(id, alice);
+        shoal.refund(id, bob);
+        assertEq(alice.balance, aliceBefore + 3 * SIZE);
+        assertEq(bob.balance, bobBefore + 3 * SIZE);
         assertEq(address(shoal).balance, 0);
         assertEq(token.balanceOf(address(shoal)), 0);
         assertFalse(shoal.roundOf(id).bought);
