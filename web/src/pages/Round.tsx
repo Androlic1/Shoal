@@ -1467,7 +1467,7 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                   ) : (
                     <div className="card flat stack">
                       <ul className="list" data-testid="separate-list">
-                        {separate.slice(0, n).map((f, i) => (
+                        {separate.slice(0, Math.min(n, unspent.length)).map((f, i) => (
                           <li key={f.address}>
                             <span className="muted small">{round.parts > 1 ? `Part ${unspent[i]!.part + 1}` : `Ticket ${i + 1}`}</span>
                             <b className="mono grow small">{f.address}</b>
