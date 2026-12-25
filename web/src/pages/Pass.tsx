@@ -14,29 +14,28 @@ import { useWallet } from '../lib/wallet'
 
 type Verdict = { ok: boolean; lines: string[] }
 
-export function PassPage() {
+export function PassPage({ round = '' }: { round?: string }) {
   return (
     <div className="stack-l">
       <div>
         <h2>Backer pass</h2>
         <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
-          A pass proves "the holder of this address backed that round" without saying which wallet paid or which address claimed. A community can let backers in with it. Each
-          ticket gives one pass per label, so a pass cannot be handed around.
+          A pass proves "the holder of this address backed that round" without saying which wallet paid or which address claimed. One ticket gives one pass per label.
         </p>
       </div>
       <div className="grid-2">
-        <MakePass />
+        <MakePass round={round} />
         <CheckPass />
       </div>
     </div>
   )
 }
 
-function MakePass() {
+function MakePass({ round: asked }: { round: string }) {
   const { session } = useWallet()
   const toast = useToast()
   const [connect, setConnect] = useState(false)
-  const [roundText, setRoundText] = useState('')
+  const [roundText, setRoundText] = useState(asked)
   const [label, setLabel] = useState('holders-chat')
   const [holderText, setHolderText] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
@@ -93,7 +92,7 @@ function MakePass() {
           <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={64} data-testid="pass-label" />
         </label>
       </div>
-      <p className="hint">The label is what the pass is for, as the community names it. One ticket makes one pass per label.</p>
+      <p className="hint">The label is what the pass is for, as whoever checks it names it.</p>
       <label className="field">
         <span>Address the pass is for</span>
         <input
@@ -106,7 +105,7 @@ function MakePass() {
           data-testid="pass-holder"
         />
         {typedHolder.error && <div className="hint bad">{typedHolder.error}</div>}
-        <div className="hint">Use the address you want to be known by there, not the wallet that paid. Nobody else can present this pass.</div>
+        <div className="hint">The address you want to be known by there, not the wallet that paid.</div>
       </label>
       {session ? (
         <button type="button" className="btn primary wide" onClick={() => void make()} disabled={!ready || busy !== null} data-testid="pass-make">
@@ -183,7 +182,7 @@ function CheckPass() {
   return (
     <div className="card stack" data-testid="check-pass">
       <h3>Check a pass</h3>
-      <p className="muted small">Paste a pass. The contract itself checks the proof; this page only asks it.</p>
+      <p className="muted small">Paste a pass. The contract itself checks the proof.</p>
       <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder='{"kind":"shoal-pass", …}' spellCheck={false} data-testid="check-text" />
       {parsed && 'error' in parsed && <div className="hint bad">{parsed.error}</div>}
       <button type="button" className="btn wide" onClick={() => void check()} disabled={busy || !parsed || !('pass' in parsed)} data-testid="check">

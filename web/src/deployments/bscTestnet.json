@@ -24,6 +24,12 @@
     }
   ],
   "launchRound": 5,
+  "sealed": {
+    "presetId": "475484303159",
+    "maxSupply": "10000000000000000000000000000",
+    "saleAmount": "8000000000000000000000000000",
+    "raiseAmount": "30000000000000000000"
+  },
   "relayerUrl": "https://shoal-relayer.shoal.workers.dev",
   "demo": {
     "relayerKey": "0xf599f80c41bcd293c151f3a96c5baf1c3c2bdd01db51e12f581c397854764faf",

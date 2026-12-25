@@ -24,54 +24,22 @@ export function Home() {
       <section className="hero">
         <ShoalCanvas />
         <div className="hero-in">
-          <div className="eyebrow">Private moves, public memes</div>
           <h1>
             Buy together. <span>Hold privately.</span>
           </h1>
-          <p className="lead">
-            A launch on OpenFour whose first buy is one round: equal tickets, one buy for everyone, one price. Then each ticket takes its share to any address, with a
-            zero-knowledge proof that says "one of the tickets" and never which. Sealed bids hide your bid and leave your wallet as the holder. Shoal hides the holder.
+          <p className="lead" data-testid="lead">
+            A round buys a token on OpenFour once, at one price for every ticket; each ticket then takes its share to an address nobody can tie to the wallet that paid.
           </p>
           <div className="row">
-            <a className="btn primary big" href={network.test && network.demo ? '#/demo' : '#/new'}>
-              {network.test && network.demo ? 'Watch it run' : 'Open a round'}
-            </a>
-            <a className="btn big" href="#/how">
-              How it works
+            {network.test && network.demo && (
+              <a className="btn primary big" href="#/demo" data-testid="hero-demo">
+                Watch the live demo
+              </a>
+            )}
+            <a className={network.test && network.demo ? 'btn big' : 'btn primary big'} href="#/new" data-testid="hero-new">
+              Open a round
             </a>
           </div>
-        </div>
-      </section>
-
-      <section className="card stack" style={{ marginTop: 26 }} data-testid="launch-card">
-        <h3>The sealed launch</h3>
-        <p className="muted">
-          A token launched with Shoal's OpenFour module cannot be bought by anyone until its opening round has made the first buy. The creator names that round once, before anyone
-          pays in, and no other round can take its place. Only invited wallets take tickets, by address or by an invitation that names no wallet; every ticket gets the same price;
-          claims open some time after the buy and can come in parts; and the holders end at addresses nobody can tie to the wallets that paid.
-        </p>
-        {network.launchRound !== undefined && (
-          <p className="small muted">
-            <a href={`#/round/${network.launchRound}`} data-testid="launch-link">
-              Round {network.launchRound}
-            </a>{' '}
-            was run this way on {network.name}, with test wallets. Open it and press "Try to join the two lists" to see what an observer can and cannot tie.
-          </p>
-        )}
-      </section>
-
-      <section className="grid-3 steps" style={{ marginTop: 26 }}>
-        <div className="card flat step">
-          <h3>Take tickets</h3>
-          <p>Every ticket costs the same. Your wallet pays; the ticket itself belongs to a key only you hold.</p>
-        </div>
-        <div className="card flat step">
-          <h3>One buy for all</h3>
-          <p>When the round closes, the whole pot goes into OpenFour once, so nobody gets in ahead of anybody. In a sealed launch it is the token's first buy.</p>
-        </div>
-        <div className="card flat step">
-          <h3>Claim anywhere</h3>
-          <p>Prove you hold a ticket without showing which, and the tokens land on an address nobody can tie to the wallet that paid.</p>
         </div>
       </section>
 
@@ -80,9 +48,6 @@ export function Home() {
           <h2>Rounds</h2>
           <p>Read live from the contract on {network.name}.</p>
         </div>
-        <a className="btn" href="#/new">
-          Open a round
-        </a>
       </div>
 
       {error && !data && <div className="note bad">The network did not answer: {error}</div>}
@@ -112,6 +77,36 @@ export function Home() {
           )}
         </>
       )}
+
+      <section className="grid-3 steps" style={{ marginTop: 44 }}>
+        <div className="card flat step">
+          <h3>Take tickets</h3>
+          <p>Every ticket costs the same. Your wallet pays; the ticket belongs to a key only you hold.</p>
+        </div>
+        <div className="card flat step">
+          <h3>One buy for all</h3>
+          <p>When the sale closes, the whole pot buys once. Nobody gets in ahead of anybody.</p>
+        </div>
+        <div className="card flat step">
+          <h3>Claim anywhere</h3>
+          <p>Prove you hold a ticket without showing which, and the tokens land on a new address.</p>
+        </div>
+      </section>
+      <p className="small muted" style={{ marginTop: 16 }} data-testid="launch-card">
+        <b style={{ color: 'var(--text)' }}>Sealed launch.</b> A token can be launched so that nobody buys it before its opening round does.{' '}
+        {network.launchRound !== undefined && (
+          <>
+            <a href={`#/round/${network.launchRound}`} data-testid="launch-link">
+              Round {network.launchRound}
+            </a>{' '}
+            ran this way.{' '}
+          </>
+        )}
+        <a href="#/launch" data-testid="launch-guide-link">
+          Start one
+        </a>{' '}
+        or read <a href="#/how">how it works</a>.
+      </p>
     </>
   )
 }

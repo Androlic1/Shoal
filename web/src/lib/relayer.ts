@@ -54,13 +54,12 @@ export function getRelayer(): Relayer | null {
       sendLater: async (req, within) => {
         // Checked now, sent later. This relayer is the page itself: the tab has to stay open until then.
         await relay(ctx, req, true)
-        // Where the round keeps its shares back, the moment is picked after claims open.
         const opensIn = await requestOpensIn(ctx, req)
         if (opensIn > MAX_HOLD_AHEAD) throw new Error(TOO_FAR_AHEAD)
         const id = crypto.randomUUID()
         const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + opensIn + Math.ceil(within) }
         heldHere.set(id, entry)
-        after(opensIn * 1000 + randomDelay(within), () => {
+        const send = () => {
           const job = () => relay(ctx, req)
           const next = queue.then(job, job)
           queue = next.catch(() => undefined)
@@ -68,7 +67,14 @@ export function getRelayer(): Relayer | null {
             (hash) => Object.assign(entry, { state: 'sent', hash }),
             (e: unknown) => Object.assign(entry, { state: 'dropped', error: (e as Error).message }),
           )
-        })
+        }
+        // Where the round keeps its shares back, the moment is picked once claims are open, by the chain's own clock.
+        const wait = (left: number): void => {
+          if (left > 0) return after(Math.min(left, 15) * 1000, () => void requestOpensIn(ctx, req).then(wait, () => wait(15)))
+          entry.by = Math.ceil(Date.now() / 1000) + Math.ceil(within)
+          after(randomDelay(within), send)
+        }
+        wait(opensIn)
         return { id, by: entry.by }
       },
       held: async (id) => {

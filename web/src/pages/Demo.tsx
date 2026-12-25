@@ -272,8 +272,7 @@ export function DemoPage() {
       <div>
         <h2>Watch a whole round, live</h2>
         <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
-          One button runs a real round on {network.name} with three demo wallets: tickets, the one buy through OpenFour, private claims, and the check. Every step is a real
-          transaction you can open. It takes about a minute and a half.
+          One button runs a real round on {network.name} with three demo wallets: tickets, one buy through OpenFour, private claims, the check. About a minute and a half.
         </p>
       </div>
       <div className="grid-2">
@@ -285,11 +284,11 @@ export function DemoPage() {
           {terms && (
             <p className="hint" data-testid="demo-fee">
               {fee ??
-                `Before you run it: each claim goes through the relayer, which keeps part of it. Its own fee is ${terms.feeBps / 100}% of the claim${
+                `Each claim goes through the relayer. Its own fee is ${terms.feeBps / 100}% of the claim${
                   terms.gift > 0n
-                    ? `. It also adds ${amount(terms.gift)} ${network.currency} to each new address so that the address can pay network fees, and is paid for that in tokens at their price plus a quarter. At this demo's ticket size of ${amount(SIZE)} ${network.currency} that is about ${percent((terms.gift * 125n) / 100n, SIZE)} more, so about ${percent((terms.gift * 125n) / 100n + (SIZE * BigInt(terms.feeBps)) / 10_000n, SIZE)} of each claim in all; on larger tickets the same coin weighs less.`
+                    ? `, and it adds ${amount(terms.gift)} ${network.currency} to each new address for network fees, paid for in tokens: about ${percent((terms.gift * 125n) / 100n + (SIZE * BigInt(terms.feeBps)) / 10_000n, SIZE)} of each claim in all at this demo's small ticket size.`
                     : '.'
-                } The exact figure is shown at the claim step, before the first claim is sent. The contract never lets a relayer take more than 10%.`}
+                } The contract never lets a relayer take more than 10%.`}
             </p>
           )}
           <ol className="timeline" data-testid="demo-steps">
@@ -350,8 +349,8 @@ export function DemoPage() {
                 {TOTAL} tickets".
               </div>
               <p className="muted small" style={{ margin: 0 }}>
-                A demo this small hides little: with three wallets and {TOTAL} tickets, a guess from the public ticket counts alone is right two times in five. The same guess on a
-                round of 24 wallets is right about one time in sixteen; open such a round and press "Try to join the two lists" to see what an observer gets.
+                A demo this small hides little: with three wallets and {TOTAL} tickets, a guess from the ticket counts alone is right two times in five. On a round of 24 wallets it
+                is right about one time in sixteen.
               </p>
               <a className="btn" href={`#/round/${result.round}`}>
                 Open round {result.round.toString()}
@@ -360,20 +359,18 @@ export function DemoPage() {
           ) : (
             <div className="card stack">
               <h3>What you will see</h3>
-              <p className="muted">
-                At the end the page puts two lists side by side: the wallets that paid, and the addresses that hold the tokens. The point of Shoal is that nothing joins them.
-              </p>
+              <p className="muted">At the end, two lists side by side: the wallets that paid, and the addresses that hold the tokens. Nothing joins them.</p>
             </div>
           )}
           <div className="card stack">
             <h3>What is real here and what is not</h3>
             <ul className="stack muted small" style={{ margin: 0, paddingLeft: 18 }}>
-              <li>The contract, the proofs, the transactions and the OpenFour buy are real, on a test network whose coin has no value.</li>
-              <li>The three paying wallets use keys published in this page, so that no wallet or coin is needed to watch.</li>
+              <li>Real: the contract, the proofs, the transactions and the OpenFour buy, on a test network whose coin has no value.</li>
+              <li>Not real: the three paying wallets, whose keys are published in this page so that nobody needs a wallet to watch.</li>
               <li>
                 {network.relayerUrl
-                  ? 'The relayer is a separate service on a test key that is not in this page; its code is in the repository.'
-                  : 'The relayer runs inside this page here, with a published test key. On a network with real coin it is a separate service; its code is in the repository.'}
+                  ? 'The relayer is a separate service, on a test key that is not in this page.'
+                  : 'The relayer runs inside this page here, with a published test key; on a network with real coin it is a separate service.'}
               </li>
             </ul>
           </div>

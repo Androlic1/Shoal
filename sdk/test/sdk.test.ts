@@ -678,3 +678,20 @@ describe('amounts in the audit', () => {
     expect(sdk.units(2_000_000_000_000_000n, 18)).toBe('0.002')
   })
 })
+
+describe('a sealed launch', () => {
+  it('names the opener and the sealed time for the module, and refuses more than 14 days', () => {
+    expect(sdk.sealedTradeParams(TO, 86_400)).toBe(encodeAbiParameters([{ type: 'address' }, { type: 'uint64' }], [TO, 86_400n]))
+    expect(() => sdk.sealedTradeParams(TO, sdk.MAX_SEALED_TIME + 1)).toThrow('14 days')
+    expect(() => sdk.sealedTradeParams(TO, 0)).toThrow('14 days')
+  })
+
+  it('binds the signature for a creation to the chain, the creator and the arguments', () => {
+    const l = { presetId: 7n, name: 'Tide', symbol: 'TIDE', maxSupply: 10n, saleAmount: 8n, raiseAmount: 3n, quoteAsset: zeroAddress, tradeParams: sdk.sealedTradeParams(TO, 3600) }
+    const args = sdk.encodeCreateArgs(l, 1n, 2n)
+    const digest = sdk.creationDigest(56, TO, args)
+    expect(digest).toBe(sdk.creationDigest(56, TO, args))
+    const others = [sdk.creationDigest(97, TO, args), sdk.creationDigest(56, RELAYER, args), sdk.creationDigest(56, TO, sdk.encodeCreateArgs({ ...l, symbol: 'EBB' }, 1n, 2n))]
+    expect(new Set([digest, ...others]).size).toBe(4)
+  })
+})

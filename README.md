@@ -35,6 +35,7 @@ All wallets in this round are the author's own test wallets, funded through four
 1. **[The live demo](https://androlic1.github.io/Shoal/#/demo).** One button: three demo wallets take tickets, the round buys once on OpenFour, and the shares are claimed to new addresses through a relayer. It ends with two lists side by side, the wallets that paid and the addresses that hold. No wallet extension is needed.
 2. **[Round 5](https://androlic1.github.io/Shoal/#/round/5), the sealed launch.** Press **Try to join the two lists**: the page plays the observer against the round and shows what it could and could not tie. Press **Run the checks**: the browser rebuilds the round from the contract and reckons what the contract owes against what it holds.
 3. **[Round 3](https://androlic1.github.io/Shoal/#/round/3), an open round.** Connect a demo wallet and take a ticket.
+4. **[The sealed-launch guide](https://androlic1.github.io/Shoal/#/launch).** Three steps, one transaction each: create the token, open its round, name it as the opening round.
 
 ## Where to look, by judging criterion
 
@@ -43,7 +44,7 @@ All wallets in this round are the author's own test wallets, funded through four
 | Privacy and threat model (30%) | Who sees what; a threat model by attacker; an observer program that tries to join payers to holders from public data and reports owner groups, receivers that never acted and choices that set a claim apart; every threat with its test; five reviews                                                                  | [What is hidden](#what-is-hidden-and-from-whom), [THREAT_MODEL.md](THREAT_MODEL.md), [docs/THREAT_TESTS.md](docs/THREAT_TESTS.md), [LIMITS.md](LIMITS.md), [SECURITY_REVIEW.md](SECURITY_REVIEW.md) |
 | Ecosystem fit (25%)            | Every buy goes through OpenFour's Core; an OpenFour trade module of our own, registered on a developer-owned Registry and used in a launch; whole rounds with a live token of 9 of OpenFour's 15 presets; a page written for OpenFour's reviewer                                                                        | [docs/OPENFOUR.md](docs/OPENFOUR.md), [docs/OPENFOUR_REVIEW.md](docs/OPENFOUR_REVIEW.md), `contracts/test/Fork.t.sol`, `contracts/test/SealedFork.t.sol`                                            |
 | Innovation (20%)               | Paying into a launch separated from holding its token; a launch whose first buy is a pooled round for invited wallets; invitations that name no wallet; vesting whose parts go to unlinked addresses; proofs that bind relayer, fee and a gift of fee coin; a count of who really buys first on Four.meme over 72 hours | [What is new](#prior-work-and-what-is-new), [docs/WHY.md](docs/WHY.md)                                                                                                                              |
-| Execution (15%)                | Deployed on BNB Chain testnet with source verified on Sourcify; 204 contract tests, 11 against live OpenFour, 61 library tests, end-to-end, relayer, observer and browser runs; 33 planted faults all caught                                                                                                            | [Checks](#checks), [docs/TESTS.md](docs/TESTS.md), [docs/TESTNET.md](docs/TESTNET.md)                                                                                                               |
+| Execution (15%)                | Deployed on BNB Chain testnet with source verified on Sourcify; 204 contract tests, 11 against live OpenFour, 63 library tests, end-to-end, relayer, observer and browser runs; 33 planted faults all caught                                                                                                            | [Checks](#checks), [docs/TESTS.md](docs/TESTS.md), [docs/TESTNET.md](docs/TESTNET.md)                                                                                                               |
 | UX (10%)                       | A live site that needs no wallet: demo wallets, one button that runs a whole round on chain, an observer button and a check button on every finished round                                                                                                                                                              | [The live site](https://androlic1.github.io/Shoal/)                                                                                                                                                 |
 
 ## How a round works
@@ -120,13 +121,13 @@ BSC_RPC_URL=https://bsc-rpc.publicnode.com TOKEN=0xbaa810e59a711160cdfe55656efd0
 1. formatting (`prettier --check`);
 2. types of the library, the site and the relayer;
 3. the 204 contract tests that need no network;
-4. the 61 library tests;
+4. the 63 library tests;
 5. the site build;
 6. the 11 contract tests against the live OpenFour, on a copy of BNB Chain;
 7. a whole round end to end against the live OpenFour (147 checks);
 8. the relayer service over HTTP (58 checks);
 9. the observer against a local round of 30 wallets (38 checks);
-10. every flow of the site in a real browser (156 checks).
+10. every flow of the site in a real browser (207 checks).
 
 Steps 6 to 10 need `BSC_RPC_URL` and `TOKEN` and are skipped without them. Each of them talks to a public node and is tried a second time before it counts as failed. A step that fails prints the end of its output, the steps after it still run, and the command ends with a list of what failed and a non-zero status.
 

@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { erc20Abi, type Address } from 'viem'
 import { auditRound, type Check } from '../../../sdk/src/audit'
 import { shoalAbi } from '../../../sdk/src/abi'
 import * as actions from '../../../sdk/src/actions'
 import { ACTION_CLAIM, MAX_TICKETS_PER_CALL, RUNNER_TIME } from '../../../sdk/src/constants'
 import { findTickets, identityFromSeed, invitationCode, invitationIdentity, nextCommitments, parseInvitationCodes, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
+import { estimateOpeningBuy } from '../../../sdk/src/launch'
 import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
 import { invitationNullifier, proveInvitation, proveSpend, spendNullifier } from '../../../sdk/src/proof'
-import { relayRequest, type Held, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
+import { MAX_HOLD_AHEAD, relayRequest, type Held, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
 import { claimsInAll, invitationUsedBy, isInvited, partOpensAt, partShare, parseWallets, readInvitations, readPayouts, ticketsBoughtBy } from '../../../sdk/src/round'
 import { clueText, observe, type Clue, type Observation } from '../../../sdk/src/observer'
 import { WalletModal } from '../components/Header'
@@ -132,16 +133,14 @@ export function RoundPage({ id }: { id: bigint }) {
         )}
         {round.invited > 0 && round.invitations === 0 && (
           <p className="small muted" data-testid="invited-line">
-            Invited wallets only: {round.invited} invited. No other wallet can buy a ticket in this round
-            {state === 'Open' ? '; its opener can add wallets while tickets are sold, and cannot take one off.' : '.'}
+            Invited wallets only: {round.invited} invited{state === 'Open' ? '; the opener can add wallets, and cannot take one off.' : '.'}
           </p>
         )}
         {round.invitations > 0 && (
           <p className="small muted" data-testid="invitations-line">
             By invitation only: {round.invitations} private invitation{round.invitations === 1 ? '' : 's'}
-            {round.invited > 0 ? ` and ${round.invited} wallet${round.invited === 1 ? '' : 's'} named by address` : ''}. A private invitation names no wallet: whoever holds one
-            takes tickets from any wallet, and the chain shows that an invited person paid from that wallet, not which invitation it was
-            {state === 'Open' ? '. The opener can give out more while tickets are sold, and cannot take one back.' : '.'}
+            {round.invited > 0 ? ` and ${round.invited} wallet${round.invited === 1 ? '' : 's'} named by address` : ''}. A private invitation names no wallet; the chain shows that
+            an invited person paid, not which invitation it was.
           </p>
         )}
         {round.parts > 1 && (
@@ -150,7 +149,7 @@ export function RoundPage({ id }: { id: bigint }) {
             {round.bought
               ? `: the first ${now >= Number(round.claimsOpenAt) ? 'since' : 'from'} ${when(round.claimsOpenAt)}, the last from ${when(partOpensAt(round, round.parts - 1))}.`
               : `, the first ${round.claimDelay > 0 ? `${span(round.claimDelay)} after the buy` : 'right after the buy'}.`}{' '}
-            Nobody who backed this round can sell all of it at once, and each part can go to an address of its own.
+            Each part can go to an address of its own.
           </p>
         )}
         {round.claimDelay > 0 && (
@@ -158,16 +157,35 @@ export function RoundPage({ id }: { id: bigint }) {
             {round.bought
               ? now >= Number(round.claimsOpenAt)
                 ? `Claims opened ${when(round.claimsOpenAt)}, ${span(round.claimDelay)} after the buy.`
-                : `Claims open in ${duration(Number(round.claimsOpenAt) - now)}, at ${when(round.claimsOpenAt)}: this round keeps its shares for ${span(round.claimDelay)} after the buy.`
-              : `Claims open ${span(round.claimDelay)} after the buy: until then nobody who backed this round can sell, and no claim comes right after the buy.`}
+                : `Claims open in ${duration(Number(round.claimsOpenAt) - now)}, at ${when(round.claimsOpenAt)}.`
+              : `Claims open ${span(round.claimDelay)} after the buy.`}
           </p>
         )}
         {round.runner && (
           <p className="small muted" data-testid="runner-line">
-            The buy: for the first five minutes after the sale closes only this round's runner, <Addr address={round.runner} />, may make it; after that, anyone.
+            For five minutes after the sale closes only this round's runner, <Addr address={round.runner} />, may make the buy; after that, anyone.
           </p>
         )}
         <SealedNote round={round} state={state} />
+        {((state === 'Open' && round.invitations > 0) || state === 'Bought') && (
+          <div className="also" data-testid="also">
+            {state === 'Open' && round.invitations > 0 && (
+              <a href="#/invite" data-testid="also-invite">
+                Invited privately? Get your code
+              </a>
+            )}
+            {state === 'Bought' && (
+              <>
+                <a href={`#/pass/${id}`} data-testid="also-pass">
+                  Prove you backed this round
+                </a>
+                <a href={`#/disclose/${id}`} data-testid="also-disclose">
+                  Disclose a ticket
+                </a>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="grid-2">
@@ -226,19 +244,20 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
       setBusy(false)
     }
   }
+  const until = when(sealed.sealedUntil)
   const text = opening
     ? round.bought
-      ? `${symbol} was launched sealed, and this round made its first buy: nobody could buy it on OpenFour before these tickets did.`
+      ? `${symbol} was launched sealed, and this round made its first buy.`
       : !over && (state === 'Open' || state === 'Ready')
-        ? `${symbol} was launched sealed and this is its opening round, named on chain and not changeable. Until this round buys, or until ${when(sealed.sealedUntil)}, OpenFour refuses every other buy, any other round included, so nobody gets in ahead of these tickets.`
+        ? `This is the opening round of ${symbol}, named on chain for good. Until it buys, or until ${until}, OpenFour refuses every other buy.`
         : state === 'Failed'
-          ? `${symbol} was launched sealed with this round as its opening round. The round did not buy, and no other round can take its place: the token ${over ? `opened to everyone on ${when(sealed.sealedUntil)}` : `opens to everyone on ${when(sealed.sealedUntil)}`}.`
-          : `${symbol} was launched sealed with this round as its opening round. The seal ended on ${when(sealed.sealedUntil)}.`
+          ? `This was the opening round of ${symbol} and it did not buy. No other round takes its place: the token ${over ? 'opened' : 'opens'} to everyone on ${until}.`
+          : `This was the opening round of ${symbol}. The seal ended on ${until}.`
     : named
-      ? `${symbol} was launched sealed, and its first buy belongs to round ${sealed.openingRound} alone. This is not that round: ${sealed.opened || over ? 'it buys like any other now that trading is open' : `it cannot buy until round ${sealed.openingRound} has bought or ${when(sealed.sealedUntil)} has passed`}.`
+      ? `The first buy of ${symbol} belongs to round ${sealed.openingRound} alone. This round ${sealed.opened || over ? 'buys like any other now that trading is open' : `cannot buy until that one has, or until ${until}`}.`
       : over
-        ? `${symbol} was launched sealed and no opening round was named. The seal ended on ${when(sealed.sealedUntil)}.`
-        : `${symbol} was launched sealed, and its launcher has not named an opening round yet. Until one is named no round can buy, this one included; the token opens to everyone on ${when(sealed.sealedUntil)}. Do not count on this round making the first buy before it is named here.`
+        ? `${symbol} was launched sealed and no opening round was named. The seal ended on ${until}.`
+        : `${symbol} was launched sealed and no opening round is named yet. Until one is, no round can buy, this one included; the token opens to everyone on ${until}.`
   return (
     <div className="note" data-testid="sealed-launch">
       <b>Sealed launch.</b> {text}
@@ -255,7 +274,9 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
           <button type="button" className="btn small" onClick={() => void name()} disabled={busy} data-testid="name-opening-round">
             <Busy busy={busy}>{busy ? 'Sending…' : 'Name this round as the opening round'}</Busy>
           </button>{' '}
-          <span className="small muted">This can be done once and cannot be undone. Only the named round can make the token's first buy.</span>
+          <span className="small muted">
+            Once, and it cannot be undone. <a href={`#/launch/${round.token}`}>The launch guide</a>
+          </span>
         </div>
       )}
     </div>
@@ -355,7 +376,7 @@ function UnlockTickets({ unlock }: { unlock: () => Promise<unknown> }) {
   const [busy, setBusy] = useState(false)
   return (
     <div className="stack">
-      <p className="muted small">Your tickets are found with your ticket key. One signature brings it back; it costs nothing and sends nothing to the chain.</p>
+      <p className="muted small">One signature brings back your ticket key. It costs nothing and sends nothing to the chain.</p>
       <button
         type="button"
         className="btn"
@@ -403,10 +424,19 @@ function useQuote(round: RoundView, ticketCount: number): bigint | null | undefi
       return
     }
     let live = true
+    const budget = round.ticketSize * BigInt(ticketCount)
+    // A sealed token gives no price to anyone; its opening round is shown the price its own buy would get.
     const ask = () =>
-      void estimateBuy(publicClient, network.registry, round.token, round.ticketSize * BigInt(ticketCount), network.shoal).then((q) => {
-        if (live) setQuote(q === null ? null : q / BigInt(ticketCount))
-      })
+      void estimateBuy(publicClient, network.registry, round.token, budget, network.shoal)
+        .then(async (q) => {
+          if (q !== null) return q
+          const sealed = await readSealedLaunch(publicClient, network.registry, round.token, network.shoal)
+          return sealed && !sealed.opened ? estimateOpeningBuy(publicClient, network.registry, round.token, sealed, budget, network.shoal) : null
+        })
+        .then(
+          (q) => live && setQuote(q === null ? null : q / BigInt(ticketCount)),
+          () => live && setQuote(null),
+        )
     ask()
     const timer = window.setInterval(ask, 12_000)
     return () => {
@@ -568,7 +598,7 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
   return (
     <div className="card stack" data-testid="buy-panel">
       <h2>Take tickets</h2>
-      <p className="muted">Every ticket is the same size, so no ticket stands out. Take more tickets for a bigger share.</p>
+      <p className="muted">Every ticket is the same size. Take more for a bigger share.</p>
       {round.maxPerWallet > 0 && (
         <p className="hint" data-testid="wallet-limit">
           One wallet may take at most {round.maxPerWallet} ticket{round.maxPerWallet === 1 ? '' : 's'} in this round{session ? `; yours has ${taken}` : ''}.
@@ -576,17 +606,12 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
       )}
       {listed && session && onList !== null && !byInvitation && (
         <div className={onList ? 'note good' : 'note warn'} data-testid="invited-status">
-          {onList
-            ? 'This wallet is invited to this round.'
-            : 'This wallet is not invited to this round, so it cannot buy a ticket here. Only the round\u2019s opener can add a wallet to the list.'}
+          {onList ? 'This wallet is invited to this round.' : 'This wallet is not invited to this round. Only the round\u2019s opener can add it.'}
         </div>
       )}
       {byInvitation && session && (
         <div className="note stack" data-testid="invitation-status">
-          <div>
-            This round is by invitation. A private invitation names no wallet: if the opener has your invitation code on the round's list, this wallet can take tickets with it, and
-            the chain will show only that some invited person paid from this wallet.
-          </div>
+          <div>This round is by invitation. If your code is on its list, this wallet can take tickets; the chain shows only that an invited person paid.</div>
           {invitation === null ? (
             <button
               type="button"
@@ -626,8 +651,7 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
           <details>
             <summary className="small muted">Use an invitation made with another wallet</summary>
             <p className="small muted" style={{ margin: '6px 0' }}>
-              An invitation belongs to the ticket key it was made with. To pay from this wallet with an invitation made by another, paste that invitation's key here; the
-              Invitations page of the other wallet shows it.
+              Paste that invitation's key; the <a href="#/invite">Invitations</a> page of the other wallet shows it.
             </p>
             <input
               type="text"
@@ -753,14 +777,11 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
   return (
     <div className="card stack" data-testid="run-panel">
       <h2>Make the buy</h2>
-      <p className="muted">
-        The sale is closed. {round.runner ? 'The contract' : 'Anyone may press the button: the contract'} sends the whole pot to OpenFour in one buy and takes nothing for itself.
-        Whoever makes the buy cannot change the price limit or where the tokens go.
-      </p>
+      <p className="muted">The sale is closed. {round.runner ? 'The' : 'Anyone can press the button: the'} whole pot goes to OpenFour in one buy, inside the price limit.</p>
       {round.runner && (
         <p className="note" data-testid="runner-note">
           {runnersTime
-            ? `Until ${when(openToAll)} only this round's runner (${short(round.runner)}) may make the buy, so that nobody can wrap it in a trade of their own. After that, anyone may.`
+            ? `Until ${when(openToAll)} only this round's runner (${short(round.runner)}) may make the buy. After that, anyone may.`
             : `This round's runner (${short(round.runner)}) did not make the buy in its five minutes, so anyone may make it now.`}
         </p>
       )}
@@ -777,12 +798,7 @@ function RunPanel({ round, reload }: { round: RoundView; reload: () => void }) {
           <button type="button" className="btn wide" onClick={() => void viaRelayer()} disabled={busy} data-testid="run-relayer">
             {offer.private ? 'Let the relayer make it, out of the public mempool' : 'Let the relayer make it'}
           </button>
-          {offer.private && (
-            <p className="hint">
-              A buy that waits in the public mempool can be stepped in front of, up to the price limit. The relayer hands this one straight to block builders, so it is first seen
-              inside its block.
-            </p>
-          )}
+          {offer.private && <p className="hint">The relayer hands the buy straight to block builders, so nobody can step in front of it.</p>}
         </>
       )}
     </div>
@@ -828,10 +844,7 @@ function InvitePanel({ round, reload }: { round: RoundView; reload: () => void }
   return (
     <div className="card stack" data-testid="invite-panel">
       <h3>Invite more</h3>
-      <p className="muted small">
-        You opened this round, so you can add to its lists while tickets are sold. Nothing can be taken off again. A wallet named by address is public for good; a private
-        invitation is a code its holder sent you, and names no wallet.
-      </p>
+      <p className="muted small">Add to the lists while tickets are sold. Nothing can be taken off again, and a wallet named by address is public for good.</p>
       <label className="field">
         <span>Invitation codes</span>
         <textarea
@@ -891,6 +904,19 @@ type Done = { unit: string; to: Address; hash: string }
 /// A claim a relayer holds, to send at a moment it picks.
 type Waiting = { unit: string; to: Address; id: string; by: number }
 
+/// The controls for one claim at a time. Where the page offers every part at once, they are folded under it.
+function ByPart({ fold, children }: { fold: boolean; children: ReactNode }) {
+  if (!fold) return <>{children}</>
+  return (
+    <details className="more" data-testid="by-part">
+      <summary>Choose part by part</summary>
+      <div className="stack" style={{ marginTop: 14 }}>
+        {children}
+      </div>
+    </details>
+  )
+}
+
 /// A relayer's fee as a share of what the claim pays, in words: "1.2%".
 function percent(part: bigint, whole: bigint): string {
   if (whole === 0n) return '0%'
@@ -905,7 +931,13 @@ const DELAYS: [number, string][] = [
   [86400, 'a day'],
 ]
 
-function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: bigint[]; reload: () => void }) {
+/// The claim panel of the connected wallet. Another wallet gets a panel of its own: nothing chosen or made for one is carried to the next.
+function SpendPanel(props: { round: RoundView; tickets: bigint[]; reload: () => void }) {
+  const { session } = useWallet()
+  return <ClaimPanel key={session?.address ?? ''} {...props} />
+}
+
+function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: bigint[]; reload: () => void }) {
   const { session } = useWallet()
   const toast = useToast()
   const { vault, mine, spent, unknown, unlock, markSpent } = useMine(round, tickets, session)
@@ -926,6 +958,34 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   const [later, setLater] = useState(false)
   const [within, setWithin] = useState(0)
   const [waiting, setWaiting] = useState<Waiting[]>([])
+  // What a relayer service holds outlives this page, so the page remembers it; the relayer built into a test network is the page itself.
+  const heldKey = `shoal.held.${network.chainId}.${network.shoal.toLowerCase()}.${(session?.address ?? '').toLowerCase()}.${round.id}`
+  const remembers = relayer?.kind === 'service' && session !== null
+  useEffect(() => {
+    if (!remembers) return
+    try {
+      const kept = JSON.parse(localStorage.getItem(heldKey) ?? '[]') as Waiting[]
+      setWaiting(Array.isArray(kept) ? kept.filter((w) => typeof w?.id === 'string' && typeof w?.unit === 'string') : [])
+    } catch {
+      setWaiting([])
+    }
+  }, [heldKey, remembers])
+  const putWaiting = (change: (all: Waiting[]) => Waiting[]) =>
+    setWaiting((all) => {
+      const next = change(all)
+      if (remembers) {
+        try {
+          localStorage.setItem(heldKey, JSON.stringify(next))
+        } catch {
+          // Without storage the page still knows for as long as it is open.
+        }
+      }
+      return next
+    })
+  // Every part at once: the new addresses, shown to be saved before anything is sent.
+  const [plan, setPlan] = useState<{ unit: Unit; fresh: Fresh }[] | null>(null)
+  const [planSaved, setPlanSaved] = useState(false)
+  const [allWithin, setAllWithin] = useState(0)
   const [giftQuote, setGiftQuote] = useState<RelayQuote | null>(null)
   const [plainQuote, setPlainQuote] = useState<RelayQuote | null>(null)
   const [quoteError, setQuoteError] = useState<string | null>(null)
@@ -980,7 +1040,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   const settle = useRef<(w: Waiting, h: Held) => void>(() => undefined)
   settle.current = (w, h) => {
     if (h.state === 'waiting') return
-    setWaiting((all) => all.filter((x) => x.id !== w.id))
+    putWaiting((all) => all.filter((x) => x.id !== w.id))
     if (h.state === 'sent' && h.hash) {
       const hash = h.hash
       markSpent(w.unit)
@@ -991,6 +1051,8 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
       toast({ kind: 'bad', text: `The relayer did not send the request it was holding: ${h.error ?? 'no reason given'} The ticket is still yours.` })
     }
   }
+  const forget = useRef<(w: Waiting) => void>(() => undefined)
+  forget.current = (w) => putWaiting((all) => all.filter((x) => x.id !== w.id))
   const waitingNow = useRef(waiting)
   waitingNow.current = waiting
   const holding = waiting.length > 0
@@ -1001,7 +1063,8 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
       for (const w of waitingNow.current)
         void ask(w.id).then(
           (h) => settle.current(w, h),
-          () => undefined,
+          // A relayer that no longer knows the request does not hold it: the claim is offered again.
+          (e: unknown) => /No such/.test(String((e as Error)?.message)) && forget.current(w),
         )
     }, 3000)
     return () => clearInterval(timer)
@@ -1064,7 +1127,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
         if (useRelayer && delay && relayer.sendLater) {
           setBusy(`Handing ${i + 1} of ${n} to the relayer…`)
           const h = await relayer.sendLater(relayRequest(network.chainId, network.shoal, round.id, 'claim', to, info.relayer, quote, proof, u.part), delay[0])
-          setWaiting((all) => [...all, { unit: u.key, to, id: h.id, by: h.by }])
+          putWaiting((all) => [...all, { unit: u.key, to, id: h.id, by: h.by }])
           continue
         } else if (useRelayer) {
           hash = await relayer.send(relayRequest(network.chainId, network.shoal, round.id, 'claim', to, info.relayer, quote, proof, u.part))
@@ -1097,6 +1160,70 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
     }
   }
 
+  // ---- every part at once, each to a new address, handed to the relayer in one go
+  const canHold = useRelayer && relayer.sendLater !== undefined && delays.length > 0
+  // A relayer holds a claim only so far ahead; an hour is left for the time the proofs take.
+  const reach = (u: Unit) => Number(partOpensAt(round, u.part)) <= now + (canHold ? MAX_HOLD_AHEAD - 3600 : 0)
+  const handable = left.filter(reach)
+  const tooFar = left.filter((u) => !reach(u))
+  const allOffered = round.parts > 1 && useRelayer && handable.length > 0
+  const allDelay = canHold ? (delays.find(([sec]) => sec === allWithin) ?? delays.filter(([sec]) => sec <= 3600).at(-1) ?? delays[0]!) : null
+  const unitName = (u: Unit) => `Part ${u.part + 1}${mine.length > 1 ? `, ticket ${mine.findIndex((t) => t.index === u.index) + 1}` : ''}`
+  /// The relayer takes only so many requests a minute; wait and ask again.
+  const patient = async <T,>(ask: () => Promise<T>): Promise<T> => {
+    for (;;) {
+      try {
+        return await ask()
+      } catch (e) {
+        if (!/Too many/.test(String((e as Error).message))) throw e
+        setBusy('The relayer asks for a pause; going on in a minute…')
+        await new Promise((r) => setTimeout(r, 65_000))
+      }
+    }
+  }
+  const claimAll = async () => {
+    if (!session || !vault || !plan || !useRelayer) return
+    let handed = 0
+    try {
+      for (const [i, item] of plan.entries()) {
+        const u = item.unit
+        const to = item.fresh.address
+        setBusy(`Making proof ${i + 1} of ${plan.length}…`)
+        const quote = await patient(() => relayer.quote(round, 'claim', giftOn, u.part))
+        const proof = await proveSpend(
+          u.ticket.identity,
+          tickets,
+          { chainId: network.chainId, shoal: network.shoal, round: round.id, action: ACTION_CLAIM, part: u.part, to, relayer: info.relayer, ...quote },
+          ARTIFACTS,
+        )
+        const request = relayRequest(network.chainId, network.shoal, round.id, 'claim', to, info.relayer, quote, proof, u.part)
+        setBusy(`Handing ${i + 1} of ${plan.length} to the relayer…`)
+        const hold = relayer.sendLater
+        if (allDelay && hold) {
+          const h = await patient(() => hold(request, allDelay[0]))
+          putWaiting((all) => [...all, { unit: u.key, to, id: h.id, by: h.by }])
+        } else {
+          const hash = await patient(() => relayer.send(request))
+          markSpent(u.key)
+          setDone((d) => [...d, { unit: u.key, to, hash }])
+        }
+        handed++
+      }
+      toast({
+        kind: 'good',
+        text: allDelay ? `The relayer holds ${handed} claim${handed === 1 ? '' : 's'} and sends each at a moment of its own.` : `${handed} part${handed === 1 ? '' : 's'} claimed.`,
+      })
+    } catch (e) {
+      toast({ kind: 'bad', text: `${reason(e)}${handed > 0 ? ` ${handed} of ${plan.length} were handed over; the rest are still yours to claim.` : ''}` })
+    } finally {
+      // What was handed over leaves the list; what was not stays, with its addresses, to be tried again.
+      setPlan(handed >= plan.length ? null : plan.slice(handed))
+      if (handed >= plan.length) setPlanSaved(false)
+      setBusy(null)
+      reload()
+    }
+  }
+
   return (
     <div className="card stack" data-testid="spend-panel">
       <h2>Claim your share</h2>
@@ -1120,10 +1247,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
       </p>
       {round.parts > 1 && (
         <div data-testid="parts">
-          <p className="hint">
-            Each part is claimed on its own, with its own proof, and can go to an address of its own. Nothing on the chain says that two parts came from one ticket, or which wallet
-            paid for it.
-          </p>
+          <p className="hint">Each part has a proof of its own and can go to an address of its own. Nothing on the chain says that two parts came from one ticket.</p>
           <table className="see" data-testid="parts-table">
             <thead>
               <tr>
@@ -1158,13 +1282,12 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
       )}
       {roundOpensIn > 0 ? (
         <div className="note" data-testid="claims-closed">
-          <b>Claims open in {duration(roundOpensIn)}</b>, at {when(round.claimsOpenAt)}. This round keeps every share for {span(round.claimDelay)} after its buy, so nobody who
-          backed it can sell before then and no claim comes right after the buy. Your tickets lose nothing by waiting.
+          <b>Claims open in {duration(roundOpensIn)}</b>, at {when(round.claimsOpenAt)}. Your tickets lose nothing by waiting.
         </div>
       ) : (
         opensIn > 0 && (
           <div className="note" data-testid="next-part">
-            <b>The next part opens in {duration(opensIn)}</b>, at {when(nextOpens)}. What is open you have claimed; the rest of your share waits here and loses nothing by waiting.
+            <b>The next part opens in {duration(opensIn)}</b>, at {when(nextOpens)}. The rest of your share loses nothing by waiting.
           </div>
         )
       )}
@@ -1193,13 +1316,118 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
           </div>
           {unknown && round.spent > 0 && (
             <p className="hint" data-testid="spent-unknown">
-              This network node does not serve the round's history, so the page cannot tell which of your tickets were paid out from another device. It does not ask the node about
-              your tickets one by one: that question would show the node which tickets are yours. A ticket that is already paid out is refused when you try it.
+              This node does not serve the round's history, so the page cannot tell which of your tickets were paid out from another device. A ticket that is already paid out is
+              refused when you try it.
             </p>
           )}
 
-          {left.length > 0 && (
-            <>
+          {left.length > 0 && allOffered && (
+            <div className="card flat stack" data-testid="claim-all">
+              {!plan ? (
+                <>
+                  <p className="small muted" data-testid="claim-all-terms">
+                    A new address for each of your {handable.length} part{handable.length === 1 ? '' : 's'}.
+                    {allDelay && ' The relayer sends each claim at a moment of its own once its part is open, so neither address nor time ties two of them.'}
+                    {tooFar.length > 0 &&
+                      ` ${tooFar.length} more open${tooFar.length === 1 ? 's' : ''} too far ahead for a relayer to hold: claim ${tooFar.length === 1 ? 'it' : 'them'} later.`}
+                  </p>
+                  {allDelay && (
+                    <label className="row small">
+                      <span className="muted">Each is sent within</span>
+                      <select value={allDelay[0]} onChange={(e) => setAllWithin(Number(e.target.value))} style={{ width: 'auto' }} data-testid="claim-all-within">
+                        {delays.map(([sec, name]) => (
+                          <option key={sec} value={sec}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="muted">of its part opening</span>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className="btn primary big wide"
+                    disabled={busy !== null}
+                    data-testid="claim-all-make"
+                    onClick={() => {
+                      setPlan(handable.map((unit) => ({ unit, fresh: makeFresh() })))
+                      setPlanSaved(false)
+                    }}
+                  >
+                    Claim every part, each to a new address
+                  </button>
+                </>
+              ) : (
+                <>
+                  <h3>Save these keys first</h3>
+                  <ul className="list" data-testid="claim-all-list">
+                    {plan.map(({ unit, fresh }) => {
+                      const at = Number(partOpensAt(round, unit.part))
+                      return (
+                        <li key={unit.key}>
+                          <span className="muted small" style={{ flex: 'none' }}>
+                            {unitName(unit)}
+                          </span>
+                          <b className="mono grow small" style={{ wordBreak: 'break-all' }}>
+                            {fresh.address}
+                          </b>
+                          {at > now && <span className="muted small">opens in {duration(at - now)}</span>}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                  <div className="note warn">
+                    <b>Keep their keys.</b> A key is the only way to use what lands on its address. Nothing is sent until you have saved them.
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn small"
+                      data-testid="claim-all-download"
+                      onClick={() =>
+                        download(
+                          `shoal-wallets-round-${round.id}.json`,
+                          JSON.stringify(
+                            plan.map(({ unit, fresh }) => ({ part: unit.part + 1, address: fresh.address, privateKey: fresh.key })),
+                            null,
+                            2,
+                          ),
+                        )
+                      }
+                    >
+                      Download the keys
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      disabled={busy !== null}
+                      onClick={() => {
+                        setPlan(null)
+                        setPlanSaved(false)
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <label className="row small" style={{ cursor: 'pointer' }}>
+                    <input type="checkbox" checked={planSaved} onChange={(e) => setPlanSaved(e.target.checked)} data-testid="claim-all-saved" /> I have saved these keys
+                  </label>
+                  <p className="hint" data-testid="claim-all-fee">
+                    The relayer keeps about {percent(gifted ? gifted.fee : fee, share)} of each part
+                    {gifted ? `, which pays for the ${amount(gifted.gift)} ${network.currency} it adds to each new address for network fees` : ''}.
+                    {allDelay
+                      ? ` Each claim is sent within ${allDelay[1]} of its part opening.${relayer?.kind === 'built-in' ? ' On this test network the relayer is this page: keep it open until then.' : ' You can close the page once they are handed over.'}`
+                      : ''}
+                  </p>
+                  <button type="button" className="btn primary big wide" onClick={() => void claimAll()} disabled={!planSaved || busy !== null} data-testid="claim-all-send">
+                    <Busy busy={busy !== null}>{busy ?? `Hand ${plan.length} claim${plan.length === 1 ? '' : 's'} to the relayer`}</Busy>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {left.length > 0 && !plan && (
+            <ByPart fold={allOffered}>
               <div>
                 <div className="label">Where should it go?</div>
                 <div className="seg" role="tablist">
@@ -1222,10 +1450,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
 
               {dest === 'separate' && (
                 <div className="stack" data-testid="separate">
-                  <p className="muted small">
-                    Every claim goes to a wallet of its own, made here in your browser. Nothing ties those wallets to each other or to the wallet that paid, as long as you do not
-                    move their tokens together afterwards.
-                  </p>
+                  <p className="muted small">Each claim goes to a new wallet made in this browser. Do not move their tokens together afterwards: that would tie them.</p>
                   {separate.length < n ? (
                     <button
                       type="button"
@@ -1283,7 +1508,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                 <div className="stack">
                   {!fresh ? (
                     <>
-                      <p className="muted small">A new wallet is made here, in your browser. It has no history, so nothing ties it to the wallet that paid.</p>
+                      <p className="muted small">Made in this browser, with no history that ties it to the wallet that paid.</p>
                       <div className="row">
                         <button
                           type="button"
@@ -1380,8 +1605,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
 
               {(dest === 'self' || pastedIsPayer) && (
                 <div className="note warn" data-testid="self-warning">
-                  <b>This shows the link.</b> The tokens would land on the wallet that is connected now. If it is the wallet that paid for the tickets, anyone can see that the
-                  payer and the holder are the same.
+                  <b>This shows the link.</b> The tokens would land on the connected wallet. If it paid for the tickets, anyone can see that payer and holder are the same.
                 </div>
               )}
 
@@ -1403,14 +1627,12 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                       </span>
                     ) : (
                       <>
-                        The relayer sends the transaction and pays its network fee. For that it keeps{' '}
+                        The relayer sends the transaction and keeps{' '}
                         <b data-testid="fee-share">{plainQuote ? `${amount(plainQuote.fee, decimals)} ${sym}, ${percent(plainQuote.fee, share)}` : '…'}</b> of each{' '}
-                        {round.parts > 1 ? "claim's part" : "ticket's share"}
-                        {round.parts > 1 ? '; its network fee is the same for a part as for a whole share, so it weighs more against a part' : ''}. It cannot change where the rest
-                        goes: your proof names the address.
+                        {round.parts > 1 ? "claim's part" : "ticket's share"}. It cannot change where the rest goes.
                       </>
                     )}
-                    {relayer.kind === 'built-in' && ' On this test network the relayer runs inside this page, with a published test key.'}
+                    {relayer.kind === 'built-in' && ' On this test network the relayer runs inside this page.'}
                   </p>
                 )}
                 {via === 'relayer' && !relayer && <p className="hint">No relayer is set up for this network.</p>}
@@ -1421,9 +1643,9 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                       Add a little {network.currency} for network fees on that address
                       <span className="hint" style={{ display: 'block', marginTop: 2 }} data-testid="gift-terms">
                         {!wantGift
-                          ? `Without it the address holds tokens but no ${network.currency}, and sending ${network.currency} to it from your own wallet would tie the two together.`
+                          ? `Without it the address holds no ${network.currency}, and funding it from your own wallet would tie the two together.`
                           : gifted
-                            ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to ${dest === 'separate' ? 'each claim' : 'the first claim'} and takes ${amount(extra, decimals)} ${sym} more for it, ${percent(extra, share)} of the claim: ${percent(gifted.fee, share)} with its fee. The address can then move or sell its tokens without ever being funded by you.`
+                            ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to ${dest === 'separate' ? 'each claim' : 'the first claim'} and takes ${amount(extra, decimals)} ${sym} more for it, ${percent(extra, share)} of the claim: ${percent(gifted.fee, share)} with its fee.`
                             : giftQuote
                               ? `The relayer cannot price a gift for this token right now, so none will be added.`
                               : 'Asking the relayer for its price…'}
@@ -1445,16 +1667,15 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                       </select>
                       <span className="hint" style={{ display: 'block', marginTop: 2 }} data-testid="later-terms">
                         {later
-                          ? `The relayer checks the request now and sends it at a moment it picks at random, so the time of the transaction is not the time you were here. Each ticket gets its own moment.${relayer?.kind === 'built-in' ? ' On this test network the relayer is this page: keep it open until then.' : ' You can close the page.'}`
-                          : 'A transaction sent now tells a watcher when you were here; sent a minute after the buy, it stands out.'}
+                          ? `The relayer sends each claim at a moment it picks at random, so its time is not the time you were here.${relayer?.kind === 'built-in' ? ' On this test network the relayer is this page: keep it open until then.' : ' You can close the page.'}`
+                          : 'A claim sent now shows when you were here.'}
                       </span>
                     </span>
                   </label>
                 )}
                 {via === 'direct' && dest !== 'self' && (
                   <div className="note warn" style={{ marginTop: 8 }}>
-                    Your connected wallet will appear on chain as the sender of this claim, next to the address it pays. Use a relayer if that wallet is the one that paid for the
-                    tickets.
+                    Your connected wallet will appear on chain as the sender of this claim, next to the address it pays. Use a relayer if that wallet paid for the tickets.
                   </div>
                 )}
               </div>
@@ -1486,16 +1707,16 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
               </button>
               {n > 1 && (dest === 'fresh' || dest === 'paste') && (
                 <p className="hint" data-testid="together-hint">
-                  All {n} go to one address, so they can be seen to belong together. For the least to see, send each to an address of its own.
+                  All {n} go to one address, so they can be seen to belong together.
                 </p>
               )}
               {n > 1 && dest === 'separate' && !delay && (
                 <p className="hint" data-testid="burst-hint">
-                  Sent one after another now, these claims land within a minute of each other, which a watcher can read as one sitting.
-                  {delays.length > 0 ? ' Let the relayer send each at a random moment to pull them apart.' : ' Claim them at different times to pull them apart.'}
+                  Sent now, these claims land within a minute of each other, which reads as one sitting.
+                  {delays.length > 0 ? ' Let the relayer send each at a random moment.' : ' Claim them at different times.'}
                 </p>
               )}
-            </>
+            </ByPart>
           )}
         </>
       )}
@@ -1506,7 +1727,7 @@ function SpendPanel({ round, tickets, reload }: { round: RoundView; tickets: big
             <li key={w.id}>
               <span className="muted">…</span>
               <span className="grow small">
-                Held by the relayer for <Addr address={w.to} />, to be sent by {new Date(w.by * 1000).toLocaleTimeString()}
+                {round.parts > 1 ? `Part ${Number(w.unit.split(':')[1]) + 1}: held` : 'Held'} by the relayer for <Addr address={w.to} />, to be sent by {when(w.by)}
               </span>
             </li>
           ))}
@@ -1595,7 +1816,7 @@ function RefundPanel({ round, reload }: { round: RoundView; reload: () => void }
       ) : owed === 0 ? (
         !done && (
           <div className="note" data-testid="refund-none">
-            This wallet has nothing to take back here: it bought no tickets in this round, or it has already been paid back.
+            This wallet has nothing to take back here: it bought no tickets in this round, or was already paid back.
           </div>
         )
       ) : (
@@ -1623,8 +1844,7 @@ function RefundPanel({ round, reload }: { round: RoundView; reload: () => void }
         </ul>
       )}
       <p className="hint" data-testid="refund-anyone">
-        This needs no ticket key and no proof, only the wallet that paid. Anyone can send the same call for any wallet that bought tickets, and the money still goes to that wallet
-        and nowhere else.
+        No ticket key or proof is needed. Anyone can send this call for any wallet that paid, and the money still goes to that wallet.
       </p>
     </div>
   )
@@ -1707,7 +1927,7 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
       </div>
       {state === 'Failed' && (
         <div className="note" data-testid="failed-privacy">
-          This round bought nothing, so there are no claims. Each wallet is paid back what it paid, to itself: that shows nothing the ticket purchases did not show already.
+          This round bought nothing, so there are no claims. Each wallet is paid back to itself, which shows nothing new.
         </div>
       )}
       {state === 'Bought' && round.spent > 0 && <ObserverView round={round} seen={seen} setSeen={setSeen} />}
@@ -1789,10 +2009,7 @@ function ObserverView({ round, seen, setSeen }: { round: RoundView; seen: Observ
           Step {Math.min(step.done + 1, step.of)} of {step.of}: {step.text}…
         </p>
       )}
-      <p className="hint">
-        Plays the observer against this round, with public data only: who first funded each paying wallet, who sent each claim, how and when, whether a receiving address was new
-        and who funded it, whether it has done anything since, whether it shows up in other rounds, where it sent the token next, and how many tickets it took.
-      </p>
+      <p className="hint">Plays the observer against this round with public data only: funding, senders, timing, and what each receiving address did next.</p>
       {error && <p className="bad small">{error}</p>}
       {seen && (
         <div className="note" data-testid="observe-result">
@@ -1924,9 +2141,7 @@ function AuditPanel({ id }: { id: bigint }) {
   return (
     <div className="card stack" data-testid="audit-panel">
       <h3>Check the round yourself</h3>
-      <p className="muted small">
-        Your browser reads every ticket from the contract, rebuilds the round's tree, and sets what the contract owes against what it holds. No server is asked.
-      </p>
+      <p className="muted small">Your browser rebuilds the round from the contract and sets what the contract owes against what it holds. No server is asked.</p>
       <button type="button" className="btn" onClick={() => void run()} disabled={busy} data-testid="audit">
         <Busy busy={busy}>{checks ? 'Check again' : 'Run the checks'}</Busy>
       </button>

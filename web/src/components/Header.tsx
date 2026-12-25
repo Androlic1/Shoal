@@ -5,32 +5,25 @@ import { download, forgetVault, importVault, newRandomVault, obtainVault, useVau
 import { useWallet, type Found } from '../lib/wallet'
 import { Addr, Busy, Modal, useToast } from './ui'
 
-const links: [string, string][] = [
-  ['#/', 'Rounds'],
-  ['#/new', 'Open a round'],
-  ['#/invite', 'Invitations'],
-  ['#/pass', 'Backer pass'],
-  ['#/disclose', 'Disclose'],
-  ['#/how', 'How it works'],
+/// The menu: what a visitor does first. Invitations, the backer pass and disclosure are linked where they are used, and in the footer.
+const links: [string, string, (route: string) => boolean][] = [
+  ['#/', 'Rounds', (r) => r === '/' || r.startsWith('/round')],
+  ['#/new', 'Open a round', (r) => r.startsWith('/new') || r.startsWith('/launch')],
+  ...(network.test && network.demo ? ([['#/demo', 'Live demo', (r: string) => r.startsWith('/demo')]] as [string, string, (route: string) => boolean][]) : []),
+  ['#/how', 'How it works', (r) => r.startsWith('/how')],
 ]
 
 export function Header({ route }: { route: string }) {
   const { session } = useWallet()
   const [wallets, setWallets] = useState(false)
   const [account, setAccount] = useState(false)
-  const on = (href: string) => (href === '#/' ? route === '/' || route.startsWith('/round') : route.startsWith(href.slice(1)))
   const nav = (cls: string) => (
     <nav className={cls} aria-label="Main">
-      {links.map(([href, text]) => (
-        <a key={href} href={href} className={on(href) ? 'on' : ''}>
+      {links.map(([href, text, on]) => (
+        <a key={href} href={href} className={on(route) ? 'on' : ''}>
           {text}
         </a>
       ))}
-      {network.test && network.demo && (
-        <a href="#/demo" className={route.startsWith('/demo') ? 'on' : ''}>
-          Live demo
-        </a>
-      )}
     </nav>
   )
   return (
@@ -117,9 +110,7 @@ export function WalletModal({ onClose }: { onClose: () => void }) {
               </span>
             </button>
           ))}
-          <p className="hint">
-            Demo wallets hold test coin only. Their keys are published in this page so that anyone can try it; several people may be using one at the same time.
-          </p>
+          <p className="hint">Demo wallets hold test coin only. Their keys are public, so several people may be using one at once.</p>
         </>
       )}
     </Modal>
@@ -181,15 +172,13 @@ function AccountModal({ onClose }: { onClose: () => void }) {
       </div>
       <div className="card flat stack">
         <h3>Ticket key</h3>
-        <p className="muted small">
-          Tickets are not tied to your wallet on chain. They belong to whoever holds the ticket key, and the key is what lets you take your share to another address later.
-        </p>
+        <p className="muted small">Tickets belong to whoever holds this key, not to your wallet. It is what claims your share.</p>
         {vault ? (
           <>
             <div className="note good">
               {vault.source === 'signature' ? (
                 <>
-                  <b>From your wallet's signature.</b> Sign the same message again on any device and you have the same key. Nothing to keep, as private as your wallet.
+                  <b>From your wallet's signature.</b> The same signature on any device gives the same key. Nothing to keep.
                 </>
               ) : (
                 <>
@@ -236,10 +225,7 @@ function AccountModal({ onClose }: { onClose: () => void }) {
                 Read a key file
               </button>
             </div>
-            <p className="hint">
-              A signature is the easy way. A random key file does not depend on your wallet's key at all, so it stays private even if that key is ever broken; the price is that you
-              must keep the file.
-            </p>
+            <p className="hint">A signature is the easy way. A random key file does not depend on your wallet's key, but you must keep the file.</p>
           </>
         )}
       </div>

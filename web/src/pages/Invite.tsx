@@ -24,18 +24,14 @@ export function InvitePage() {
       <div>
         <h2>Private invitations</h2>
         <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
-          A round can be for invited people only. Naming them by wallet address puts every invited wallet on a public list for good. A private invitation does not: you send the
-          round's opener a code, the opener puts the code on the round's list, and you take tickets from any wallet with a proof that you hold one of the listed codes. The chain
-          shows that an invited person paid from that wallet. It does not show which invitation it was, and the list names no wallet.
+          Naming invited wallets by address puts them on a public list for good. A private invitation does not: you send the round's opener a code, and take tickets from any wallet
+          with a proof that you hold one of the listed codes.
         </p>
       </div>
       <div className="grid-2">
         <div className="card stack" data-testid="invitation-card">
           <h3>Your invitation code</h3>
-          <p className="muted small">
-            The code comes from your ticket key, which one signature brings back. Making it costs nothing and sends nothing to the chain. It is not an address and cannot be turned
-            into one.
-          </p>
+          <p className="muted small">The code comes from your ticket key. Making it costs nothing and sends nothing to the chain.</p>
           {!session ? (
             <button type="button" className="btn primary wide" onClick={() => setConnect(true)} data-testid="invitation-connect">
               Connect a wallet
@@ -63,14 +59,11 @@ export function InvitePage() {
               <div className="row">
                 <Copy text={code} label="Copy the code" />
               </div>
-              <div className="note">
-                Send this code to whoever opens the round, by any channel you like. Once it is on a round's list, open that round here with this wallet and take your tickets.
-              </div>
+              <div className="note">Send this code to whoever opens the round. Once it is on the round's list, open that round with this wallet and take your tickets.</div>
               <details>
                 <summary className="small muted">Pay from another wallet than this one</summary>
                 <p className="small muted" style={{ margin: '6px 0' }}>
-                  The invitation belongs to this wallet's ticket key. To use it from another wallet, paste the key below into the round's page while that other wallet is connected.
-                  Whoever holds this key can use your invitation, so give it to nobody.
+                  Paste the key below into the round's page while the other wallet is connected. Whoever holds this key can use your invitation, so give it to nobody.
                 </p>
                 <div className="row">
                   <button type="button" className="btn small" onClick={() => setShowKey((s) => !s)} data-testid="invitation-key-show">
@@ -92,23 +85,22 @@ export function InvitePage() {
           <h3>What each side learns</h3>
           <ul className="small" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
             <li>
-              <b>The opener</b> knows whom each code came from, because you sent it. The opener does not learn which wallet you pay from, or whether you used the invitation at all.
+              <b>The opener</b> knows whom each code came from, and not which wallet you pay from.
             </li>
             <li>
-              <b>Everyone else</b> sees a list of codes, and wallets that paid with a proof of holding one of them. Nothing ties a wallet to a code.
+              <b>Everyone else</b> sees the codes and the wallets that paid. Nothing ties a wallet to a code.
             </li>
             <li>
-              <b>An invitation serves one wallet in a round.</b> The first wallet that uses it is the only one that can use it again there, up to the round's limit for one wallet.
+              <b>An invitation serves one wallet in a round,</b> up to the round's limit for one wallet.
             </li>
             <li>
-              <b>It counts invitations, not people.</b> If you hand your key to someone else, they can use the invitation in your place. Nothing on the chain can tell.
+              <b>It counts invitations, not people.</b> Whoever holds your key can use the invitation in your place.
             </li>
             <li>
-              <b>The same code works in every round of this contract.</b> Two openers who compare their lists can see that the same person was invited to both.
+              <b>The same code works in every round.</b> Two openers who compare lists can see they invited the same person.
             </li>
             <li>
-              <b>The wallet that pays is public,</b> as for every ticket. What stays private is which address later holds the tokens, and here also which invited person the wallet
-              belongs to.
+              <b>The wallet that pays is public,</b> as for every ticket. Which address later holds the tokens is not.
             </li>
           </ul>
         </div>

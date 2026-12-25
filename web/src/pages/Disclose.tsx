@@ -15,19 +15,18 @@ import { useWallet } from '../lib/wallet'
 
 const ZERO = '0x0000000000000000000000000000000000000000'
 
-export function DisclosePage() {
+export function DisclosePage({ round = '' }: { round?: string }) {
   return (
     <div className="stack-l">
       <div>
         <h2>Disclose one ticket</h2>
         <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
-          Privacy that you cannot lift when you need to is a problem of its own: an accountant, an auditor or an exchange may ask where tokens came from. A disclosure opens exactly
-          one ticket of yours to whoever you give it to. They see which wallet paid for it and which address its payout went to, checked against the contract. Every other ticket
-          stays closed, including your own.
+          For an accountant, an auditor or an exchange: a disclosure opens exactly one of your tickets to whoever you give it to. They see which wallet paid for it and where its
+          payout went, checked against the contract. Every other ticket stays closed.
         </p>
       </div>
       <div className="grid-2">
-        <Make />
+        <Make round={round} />
         <Check />
       </div>
     </div>
@@ -37,11 +36,11 @@ export function DisclosePage() {
 /// `paidTo` is where the ticket's share went, part by part; null for a part that is not claimed yet.
 type Mine = OwnedTicket & { paidTo: (Address | null)[] }
 
-function Make() {
+function Make({ round: asked }: { round: string }) {
   const { session } = useWallet()
   const toast = useToast()
   const [connect, setConnect] = useState(false)
-  const [roundText, setRoundText] = useState('')
+  const [roundText, setRoundText] = useState(asked)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [mine, setMine] = useState<Mine[] | null>(null)
@@ -202,7 +201,7 @@ function Check() {
   return (
     <div className="card stack" data-testid="check-disclosure">
       <h3>Check a disclosure</h3>
-      <p className="muted small">Paste a disclosure. Everything shown below is read from the contract; the disclosure only says which ticket to look at.</p>
+      <p className="muted small">Paste a disclosure. What is shown is read from the contract.</p>
       <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder='{"kind":"shoal-disclosure", …}' spellCheck={false} data-testid="disclosure-check-text" />
       {parsed && 'error' in parsed && <div className="hint bad">{parsed.error}</div>}
       <button type="button" className="btn wide" onClick={() => void check()} disabled={busy || !parsed || !('d' in parsed)} data-testid="disclosure-check">

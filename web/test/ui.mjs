@@ -5,13 +5,29 @@
 //   URL=http://127.0.0.1:5173 node web/test/ui.mjs
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
+import { decodeFunctionResult, encodeFunctionData, parseAbi } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 const { chromium } = createRequire(import.meta.url)('playwright')
 // The demo wallets' addresses, from the keys the local chain was set up with.
-const demo = JSON.parse(readFileSync(new URL('../src/deployments/local.generated.json', import.meta.url), 'utf8')).demo.wallets.map((k) => privateKeyToAccount(k).address)
-const rpc = async (method, params = []) => {
+const local = JSON.parse(readFileSync(new URL('../src/deployments/local.generated.json', import.meta.url), 'utf8'))
+const demo = local.demo.wallets.map((k) => privateKeyToAccount(k).address)
+const rpcFull = async (method, params = []) => {
   const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
-  return (await r.json()).result
+  return await r.json()
+}
+const rpc = async (method, params = []) => (await rpcFull(method, params)).result
+// OpenFour's Core, and whether a plain buy of a token straight from it would go through now.
+const coreAbi = parseAbi([
+  'function openFourCore() view returns (address)',
+  'function buyByBudget(address token, uint256 maxPayAmount, uint256 minAmountOut, uint256 options, bytes proof) payable',
+])
+const directBuy = async (token) => {
+  const found = await rpc('eth_call', [{ to: local.registry, data: encodeFunctionData({ abi: coreAbi, functionName: 'openFourCore' }) }, 'latest'])
+  const core = decodeFunctionResult({ abi: coreAbi, functionName: 'openFourCore', data: found })
+  const value = 2_000_000_000_000_000n
+  const data = encodeFunctionData({ abi: coreAbi, functionName: 'buyByBudget', args: [token, value, 0n, 0n, '0x'] })
+  const answer = await rpcFull('eth_call', [{ from: demo[0], to: core, data, value: `0x${value.toString(16)}` }, 'latest'])
+  return answer.error === undefined
 }
 
 const URL_ = process.env.URL ?? 'http://127.0.0.1:5173'
@@ -45,6 +61,11 @@ const go = async (route) => {
 }
 const shot = async (name) => SHOTS && (await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }))
 const toast = (text) => page.locator('.toast', { hasText: text }).first().waitFor({ timeout: 120_000 })
+// The controls for one claim at a time are folded away where the page offers every part at once.
+const byPart = async () => {
+  const fold = page.locator('details[data-testid="by-part"]')
+  if ((await fold.count()) && !(await fold.evaluate((d) => d.open))) await fold.locator('summary').first().click()
+}
 const useDemo = async (i) => {
   if (await page.getByTestId('account').count()) {
     await page.getByTestId('account').click()
@@ -62,8 +83,22 @@ try {
   check('The home page lists the nine rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 9)
   check(
     'The home page presents the sealed launch',
-    (await page.getByTestId('launch-card').innerText()).includes('cannot be bought by anyone until its opening round has made the first buy'),
+    (await page.getByTestId('launch-card').innerText()).includes('nobody buys it before its opening round does') &&
+      (await page.getByTestId('launch-guide-link').getAttribute('href')) === '#/launch',
   )
+  check(
+    'The first screen says what Shoal is in one line and offers the live demo and a new round',
+    (await page.getByTestId('lead').innerText()).split('. ').length === 1 &&
+      (await page.getByTestId('hero-demo').innerText()) === 'Watch the live demo' &&
+      (await page.getByTestId('hero-demo').getAttribute('href')) === '#/demo' &&
+      (await page.getByTestId('hero-new').innerText()) === 'Open a round' &&
+      (await page.getByTestId('hero-new').getAttribute('href')) === '#/new',
+    await page.getByTestId('lead').innerText(),
+  )
+  {
+    const button = await page.getByTestId('hero-new').boundingBox()
+    check('Both buttons are on the first screen', button !== null && button.y + button.height < 900, `${Math.round(button?.y ?? 0)} px down`)
+  }
   check('The card of a round for invited wallets says so', (await page.getByTestId('invited-mark-6').innerText()).includes('invited wallets only'))
   check('The card of a round that keeps its shares back says for how long', (await page.getByTestId('delay-mark-7').innerText()).includes('1 hour after the buy'))
   check('The card of a round that pays in parts says in how many', (await page.getByTestId('parts-mark-8').innerText()).includes('paid in 3 parts'))
@@ -474,6 +509,90 @@ try {
   await go('/new')
   await page.getByTestId('token-status').waitFor()
   check('OpenFour confirms the suggested token', (await page.getByTestId('token-status').innerText()).includes('is trading on OpenFour'))
+  check(
+    'The form offers three kinds of round, the open one first',
+    (await page.getByTestId('presets').locator('button').count()) === 3 && (await page.getByTestId('preset-open').getAttribute('aria-selected')) === 'true',
+  )
+  {
+    const seen = async (id) => page.getByTestId(id).isVisible()
+    check(
+      'An open round asks for the token, the ticket size and how long tickets are sold, and nothing else',
+      (await seen('token')) &&
+        (await seen('size')) &&
+        (await seen('sale')) &&
+        !(await seen('min')) &&
+        !(await seen('per-wallet')) &&
+        !(await seen('invited')) &&
+        !(await seen('parts')),
+    )
+    await shot('new-open')
+    // Invited only: the list, the cap and the floor are on the form, already filled where a figure is needed.
+    await page.getByTestId('preset-invited').click()
+    await page.waitForFunction(() => document.querySelector('[data-testid="per-wallet"]')?.value === '3')
+    check(
+      'An invited round also shows the lists, the cap per wallet and the fewest wallets, filled in',
+      (await seen('invited')) &&
+        (await seen('invitation-codes')) &&
+        (await page.getByTestId('per-wallet').inputValue()) === '3' &&
+        (await page.getByTestId('min-wallets').inputValue()) === '2' &&
+        !(await seen('min')) &&
+        !(await seen('parts')),
+    )
+    await page.waitForFunction(() => document.querySelector('[data-testid="create-why"]')?.textContent?.includes('List at least one'))
+    check('It cannot be opened with nobody invited, and says why', await page.getByTestId('create').isDisabled())
+    await page.getByTestId('invited').fill(`${demo[1]}\n${demo[2]}`)
+    await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+    check('The terms are read back before the button', /2 wallets, up to 3 each/.test(await page.getByTestId('summary').innerText()), await page.getByTestId('summary').innerText())
+    await shot('new-invited')
+    await page.getByTestId('create').click()
+    await page.waitForURL(/#\/round\/\d+$/)
+    await page.getByTestId('buy-panel').waitFor()
+    check(
+      'The invited-only choice opens a round for the listed wallets, capped per wallet, with a fewest number of wallets',
+      (await page.getByTestId('invited-line').innerText()).includes('Invited wallets only: 2 invited') &&
+        (await page.getByTestId('wallet-limit').innerText()).includes('at most 3 tickets') &&
+        (await page.getByTestId('wallet-floor').innerText()).includes('at least 2 wallets (0 so far)'),
+    )
+    // Sealed launch: the form gives way to the guide.
+    await go('/new')
+    await page.getByTestId('preset-sealed').click()
+    check(
+      'The sealed-launch choice leads to the guide',
+      (await page.getByTestId('sealed-guide').getAttribute('href')) === '#/launch' && (await page.getByTestId('round-form').count()) === 0,
+    )
+    await shot('new-sealed')
+    // Open round: the defaults make a valid round as they stand.
+    await page.getByTestId('preset-open').click()
+    await page.getByTestId('token-status').waitFor()
+    await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+    await page.getByTestId('create').click()
+    await page.waitForURL(/#\/round\/\d+$/)
+    await page.getByTestId('buy-panel').waitFor()
+    check(
+      'The open choice opens a round anyone can take tickets in, as it stands',
+      (await page.getByTestId('invited-line').count()) === 0 &&
+        (await page.getByTestId('invitations-line').count()) === 0 &&
+        (await page.getByTestId('wallet-limit').count()) === 0 &&
+        !(await page.getByTestId('buy').isDisabled()),
+    )
+    await go('/new')
+    await page.getByTestId('token-status').waitFor()
+    // Everything else is under Advanced.
+    await page.getByTestId('advanced').click()
+    check(
+      'Advanced holds every other term: ticket counts, cap, floor, lists, wait, parts, runner, price limit',
+      (await seen('min')) &&
+        (await seen('max')) &&
+        (await seen('per-wallet')) &&
+        (await seen('min-wallets')) &&
+        (await seen('invited')) &&
+        (await seen('invitation-codes')) &&
+        (await seen('claim-delay')) &&
+        (await seen('parts')) &&
+        (await seen('use-runner')) &&
+        (await seen('limit')),
+    )
+  }
   await page.getByTestId('token').fill('0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c')
   await page.waitForFunction(() => document.querySelector('[data-testid="token-status"]')?.textContent?.includes('does not know'))
   check('A token OpenFour does not know is refused in the form', await page.getByTestId('create').isDisabled())
@@ -579,6 +698,119 @@ try {
   await toast('You hold 1 more ticket')
   check('And takes a ticket from a wallet that is on no list', true)
 
+  // ---- a sealed launch, in three steps: the token, its round, and the round named as the opening round
+  await useDemo(1)
+  await go('/launch')
+  await page.getByTestId('launch-create').waitFor()
+  {
+    const stateOf = (n) => page.getByTestId(`launch-step-${n}`).getAttribute('data-state')
+    check('The guide starts at the token; the other two steps wait', (await stateOf(1)) === 'now' && (await stateOf(2)) === 'wait' && (await stateOf(3)) === 'wait')
+    check('The token cannot be created without a name', await page.getByTestId('launch-create').isDisabled())
+    await page.getByTestId('launch-name').fill('Reef')
+    await page.getByTestId('launch-symbol').fill('REEF')
+    await shot('launch-start')
+    await page.getByTestId('launch-create').click()
+    await page.waitForURL(/#\/launch\/0x[0-9a-fA-F]{40}$/, { timeout: 120_000 })
+    const token = page.url().match(/launch\/(0x[0-9a-fA-F]{40})$/)[1]
+    await page.getByTestId('launch-token-line').waitFor()
+    check(
+      'Step 1 creates the token on OpenFour, shows its transaction and a tick, and step 2 is next',
+      (await stateOf(1)) === 'done' &&
+        (await stateOf(2)) === 'now' &&
+        (await stateOf(3)) === 'wait' &&
+        (await page.getByTestId('launch-tx-1').count()) === 1 &&
+        (await page.getByTestId('launch-token-line').innerText()).includes('REEF'),
+    )
+    check('Step 3 has no button until the round is open', (await page.getByTestId('launch-name-round').count()) === 0)
+    check('The new token cannot be bought directly', !(await directBuy(token)))
+    // Step 2: the round, with the wallets invited, the cap, the floor and the wait before claims on the form.
+    await page.getByTestId('round-form').waitFor()
+    check(
+      "The round's form is for this token, with the list, the cap, the floor, the wait and the parts in view",
+      (await page.getByTestId('token').count()) === 0 &&
+        (await page.getByTestId('invited').isVisible()) &&
+        (await page.getByTestId('per-wallet').inputValue()) === '3' &&
+        (await page.getByTestId('min-wallets').inputValue()) === '2' &&
+        (await page.getByTestId('claim-delay').isVisible()) &&
+        (await page.getByTestId('parts').isVisible()),
+    )
+    await page.getByTestId('invited').fill(`${demo[1]}\n${demo[2]}`)
+    await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
+    await page.getByTestId('claim-delay-0').click()
+    await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+    check('A sealed token still gets a price for its opening round', true)
+    await shot('launch-round')
+    await page.getByTestId('create').click()
+    await page.getByTestId('launch-name-round').waitFor({ timeout: 120_000 })
+    check(
+      'Step 2 opens the round, shows its transaction and a tick, and step 3 is next',
+      (await stateOf(2)) === 'done' && (await stateOf(3)) === 'now' && (await page.getByTestId('launch-tx-2').count()) === 1,
+    )
+    const roundId = (await page.getByTestId('launch-round-line').innerText()).match(/Round (\d+)/)[1]
+    // Loaded again, the guide is where it was: the steps are read from the chain.
+    await page.reload()
+    await page.waitForLoadState('domcontentloaded')
+    await useDemo(1)
+    await page.getByTestId('launch-name-round').waitFor()
+    check(
+      'Loaded again, the guide resumes at step 3 with the transactions of the first two',
+      (await stateOf(1)) === 'done' &&
+        (await stateOf(2)) === 'done' &&
+        (await stateOf(3)) === 'now' &&
+        (await page.getByTestId('launch-tx-1').count()) === 1 &&
+        (await page.getByTestId('launch-tx-2').count()) === 1,
+    )
+    await shot('launch-name')
+    await page.getByTestId('launch-name-round').click()
+    await page.getByTestId('launch-named-line').waitFor({ timeout: 120_000 })
+    check(
+      'Step 3 names the round as the opening round, with its transaction and a tick',
+      (await stateOf(3)) === 'done' &&
+        (await page.getByTestId('launch-tx-3').count()) === 1 &&
+        (await page.getByTestId('launch-named-line').innerText()).includes(`Round ${roundId}`),
+    )
+    await shot('launch-done')
+    check('With the round named, the token still cannot be bought directly', !(await directBuy(token)))
+    // Another wallet sees the launch and is offered nothing to press.
+    await useDemo(0)
+    await go(`/launch/${token}`)
+    await page.getByTestId('launch-named-line').waitFor()
+    check('Any wallet can read the launch from its link', (await stateOf(3)) === 'done')
+    // The round fills, closes and buys; from then on the token trades.
+    await useDemo(1)
+    await go(`/round/${roundId}`)
+    await page.getByTestId('buy-panel').waitFor()
+    check('The round says it is the opening round of the token', (await page.getByTestId('sealed-launch').innerText()).includes('This is the opening round of REEF'))
+    await page.getByRole('button', { name: 'One ticket more' }).click()
+    await page.getByTestId('buy').click()
+    await toast('You hold 2 more tickets')
+    await useDemo(2)
+    await go('/')
+    await go(`/round/${roundId}`)
+    await page.getByTestId('buy-panel').waitFor()
+    await page.getByTestId('quote').waitFor()
+    check('The opening round is shown the price its own buy would get', (await page.getByTestId('quote').innerText()).includes('each ticket would get about'))
+    await page.getByTestId('buy').click()
+    await toast('You hold 1 more ticket')
+    await rpc('evm_increaseTime', [130])
+    await rpc('evm_mine')
+    await page.reload()
+    await page.waitForLoadState('domcontentloaded')
+    await useDemo(2)
+    check('Until the round buys, nobody else can', !(await directBuy(token)))
+    await page.getByTestId('run-panel').waitFor()
+    await page.getByTestId('run').click()
+    await toast('The buy is made')
+    await page.getByTestId('spend-panel').waitFor()
+    check('The opening round makes the first buy of the token', (await page.getByTestId('share').innerText()).includes('REEF'))
+    check('After it, the token can be bought by anyone', await directBuy(token))
+    check('A finished round links the backer pass and the disclosure', (await page.getByTestId('also-pass').getAttribute('href')) === `#/pass/${roundId}`)
+    // A token that is not a sealed launch, and a network's own words where nothing was started.
+    await go(`/launch/${local.tokens[0].address}`)
+    await page.getByTestId('launch-not-sealed').waitFor()
+    check('A token that was not launched sealed is said not to be', true)
+  }
+
   // ---- the whole story on one button
   await go('/demo')
   check(
@@ -624,6 +856,11 @@ try {
     /2 tickets here, 3 parts each; 2 parts can be claimed now, 4 later/.test(await page.getByTestId('ticket-status').innerText()),
     await page.getByTestId('ticket-status').innerText(),
   )
+  check(
+    'A round paid in parts offers every part at once first, and one claim at a time folded under it',
+    (await page.getByTestId('claim-all-make').innerText()) === 'Claim every part, each to a new address' && !(await page.getByTestId('dest-separate').isVisible()),
+  )
+  await byPart()
   check('A wallet of its own for each claim is what the page offers first', (await page.getByTestId('dest-separate').getAttribute('class')).includes('on'))
   await page.getByTestId('make-separate').click()
   const apart = await page.getByTestId('separate-list').locator('b').allInnerTexts()
@@ -708,6 +945,7 @@ try {
     /2 parts can be claimed now, 2 later/.test(await page.getByTestId('ticket-status').innerText()) && /2 of 3\s+since/.test(await page.getByTestId('part-1').innerText()),
     await page.getByTestId('ticket-status').innerText(),
   )
+  await byPart()
   await page.getByTestId('dest-paste').click()
   await page.getByTestId('paste-address').fill('0x00000000000000000000000000000000000000cc')
   await page.getByTestId('via-direct').click()
@@ -716,6 +954,56 @@ try {
   await toast('2 parts claimed')
   await page.waitForFunction(() => /2 of 2 claimed/.test(document.querySelector('[data-testid="part-1-mine"]')?.textContent ?? ''))
   check('The second part is claimed, to one address this time', true)
+
+  // ---- every part on one button: a new address for each, all handed to the relayer, the part that is not open held until it is
+  await useDemo(2)
+  await go('/round/8')
+  await page.getByTestId('ticket-status').waitFor()
+  await page.getByTestId('claim-all-make').waitFor()
+  check(
+    'The third wallet has one ticket with all three parts to claim',
+    /2 parts can be claimed now, 1 later/.test(await page.getByTestId('ticket-status').innerText()),
+    await page.getByTestId('ticket-status').innerText(),
+  )
+  await page.getByTestId('claim-all-within').selectOption('120')
+  await page.getByTestId('claim-all-make').click()
+  const each = (await page.getByTestId('claim-all-list').locator('b').allInnerTexts()).map((a) => a.trim())
+  check(
+    'Three new addresses are shown before anything is sent, one for each part',
+    each.length === 3 && new Set(each).size === 3 && each.every((a) => /^0x[0-9a-fA-F]{40}$/.test(a)),
+    each.join(' '),
+  )
+  check('Nothing can be sent until their keys are saved', await page.getByTestId('claim-all-send').isDisabled())
+  check(
+    'And nothing was sent: no address holds anything yet',
+    (await Promise.all(each.map(coinOf))).every((c) => c === 0n),
+  )
+  {
+    const [file] = await Promise.all([page.waitForEvent('download'), page.getByTestId('claim-all-download').click()])
+    const kept = JSON.parse(readFileSync(await file.path(), 'utf8'))
+    check(
+      'The keys of all three are saved as one file',
+      kept.length === 3 && kept.every((k, i) => k.part === i + 1 && k.address === each[i] && privateKeyToAccount(k.privateKey).address === each[i]),
+    )
+  }
+  await page.getByTestId('claim-all-saved').check()
+  await shot('round-claim-all')
+  await page.getByTestId('claim-all-send').click()
+  await toast('The relayer holds 3 claims')
+  check('All three are handed to the relayer in one go', (await page.getByTestId('waiting').locator('li').count()) + (await page.getByTestId('done').locator('li').count()) === 3)
+  check('Nothing is left to claim by hand', (await page.getByTestId('claim-all-make').count()) === 0)
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="done"] li').length === 2, null, { timeout: 240_000 })
+  check('The two open parts arrive, each at its own address', (await coinOf(each[0])) > 0n && (await coinOf(each[1])) > 0n && (await coinOf(each[2])) === 0n)
+  check(
+    'The part that is not open yet is still held',
+    (await page.getByTestId('waiting').locator('li').count()) === 1 && /Part 3: held/.test(await page.getByTestId('waiting').innerText()),
+  )
+  await rpc('evm_increaseTime', [3600])
+  await rpc('evm_mine')
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="done"] li').length === 3, null, { timeout: 300_000 })
+  check('When its hour comes the relayer sends the third, to the third address', (await coinOf(each[2])) > 0n)
+  await page.waitForFunction(() => /1 of 1 claimed/.test(document.querySelector('[data-testid="part-2-mine"]')?.textContent ?? ''), null, { timeout: 60_000 })
+  check('Every part of the ticket is claimed', true)
   await go('/round/8')
   await page.getByTestId('audit').click()
   await page.getByTestId('audit-result').waitFor({ timeout: 120_000 })
@@ -737,38 +1025,103 @@ try {
   await page.getByRole('heading', { name: 'There is no page here' }).waitFor()
   check('An unknown page says so', true)
 
-  // ---- a wide window: the menu has its own row and every link of it is on the screen
-  await page.setViewportSize({ width: 1321, height: 800 })
-  await go('/')
-  await page.getByTestId('rounds').waitFor()
-  {
+  // ---- the menu: four links, in the top bar where there is room; the other pages are linked where they are used and in the footer
+  for (const width of [1280, 900]) {
+    await page.setViewportSize({ width, height: 800 })
+    await go('/')
+    await page.getByTestId('rounds').waitFor()
     const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
-    const last = await page.locator('nav.mobile a').last().boundingBox()
+    const links = await page
+      .locator('header nav a')
+      .evaluateAll((els) => els.map((e) => ({ text: e.textContent, right: e.getBoundingClientRect().right, shown: e.getBoundingClientRect().width > 0 })))
     check(
-      'At 1321 px every link of the menu is on the screen and nothing scrolls sideways',
-      wide.page <= wide.screen && last !== null && last.x + last.width <= wide.screen,
-      `${wide.page} px on ${wide.screen} px`,
+      `At ${width} px the menu is Rounds, Open a round, Live demo, How it works, all on the screen`,
+      links.map((l) => l.text).join(', ') === 'Rounds, Open a round, Live demo, How it works' && links.every((l) => l.shown && l.right <= wide.screen) && wide.page <= wide.screen,
+      `${links.map((l) => l.text).join(', ')}; ${wide.page} px on ${wide.screen} px`,
     )
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  {
+    const foot = await page.locator('footer nav a').evaluateAll((els) => els.map((e) => `${e.textContent} ${e.getAttribute('href')}`))
+    check(
+      'The footer links the sealed launch, invitations, the backer pass and disclosure',
+      foot.join(', ') === 'Sealed launch #/launch, Invitations #/invite, Backer pass #/pass, Disclose a ticket #/disclose',
+      foot.join(', '),
+    )
+    await page.locator('footer nav a', { hasText: 'Invitations' }).click()
+    await page.getByTestId('invitation-card').waitFor()
+    await page.locator('footer nav a', { hasText: 'Backer pass' }).click()
+    await page.getByTestId('pass-make').waitFor()
+    await page.locator('footer nav a', { hasText: 'Disclose a ticket' }).click()
+    await page.getByTestId('disclose-round').waitFor()
+    check('Each opens from the footer', true)
+    await go('/round/1')
+    await page.getByTestId('also').waitFor()
+    await page.getByTestId('also-pass').click()
+    await page.getByTestId('pass-make').waitFor()
+    check('A finished round links the backer pass, with the round filled in', (await page.getByTestId('pass-round').inputValue()) === '1')
+    await go('/round/1')
+    await page.getByTestId('also-disclose').click()
+    await page.getByTestId('disclose-round').waitFor()
+    check('And the disclosure, with the round filled in', (await page.getByTestId('disclose-round').inputValue()) === '1')
+    await go('/new')
+    await page.getByTestId('preset-invited').click()
+    check('The form for an invited round links the Invitations page', (await page.getByTestId('round-form').locator('a[href="#/invite"]').count()) === 1)
+  }
+  await shot('home-1280')
+  for (const [route, wait, name] of [
+    ['/', 'rounds', 'home'],
+    ['/new', 'round-form', 'new'],
+    ['/launch', 'launch-step-1', 'launch'],
+    ['/round/8', 'spend-panel', 'round-8'],
+    ['/how', null, 'how'],
+  ]) {
+    await go(route)
+    if (wait) await page.getByTestId(wait).waitFor()
+    await page.waitForTimeout(600)
+    await shot(`wide-${name}`)
   }
 
   // ---- a phone 390 px wide: nothing scrolls sideways, and every link of the menu can be reached
   await page.setViewportSize({ width: 390, height: 844 })
-  for (const route of ['/', '/round/1', '/round/6', '/round/8', '/round/9', '/new', '/invite', '/pass', '/disclose', '/how', '/demo']) {
+  const launched = await page.evaluate(() =>
+    Object.keys(localStorage)
+      .find((k) => /^shoal\.launch\.\d+\.0x[0-9a-f]{40}\.0x[0-9a-f]{40}$/.test(k))
+      ?.split('.')
+      .pop(),
+  )
+  for (const route of ['/', '/round/1', '/round/6', '/round/8', '/round/9', '/new', '/launch', `/launch/${launched}`, '/invite', '/pass', '/disclose', '/how', '/demo']) {
     await go(route)
     await page.locator('main, .wrap').first().waitFor()
     await page.waitForTimeout(400)
+    if (route === '/new') {
+      const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
+      check('On a 390 px phone /new with the open choice does not scroll sideways', wide.page <= wide.screen, `${wide.page} px of content on ${wide.screen} px`)
+      await shot('phone-new-open')
+      await page.getByTestId('preset-sealed').click()
+      await shot('phone-new-sealed')
+      await page.getByTestId('preset-invited').click()
+      await page.getByTestId('advanced').click()
+      await page.waitForTimeout(300)
+    }
+    if (route === '/round/8') {
+      await page.getByTestId('spend-panel').waitFor()
+      await page.waitForTimeout(1500)
+    }
     const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
     if (route === '/') await shot('phone')
-    check(`On a 390 px phone ${route} does not scroll sideways`, wide.page <= wide.screen, `${wide.page} px of content on ${wide.screen} px`)
+    else await shot(`phone-${route.split('/')[1]}${route.startsWith('/round') ? `-${route.split('/')[2]}` : route.includes('0x') ? '-token' : ''}`)
+    check(`On a 390 px phone ${route.replace(/0x.*/, '<token>')} does not scroll sideways`, wide.page <= wide.screen, `${wide.page} px of content on ${wide.screen} px`)
   }
   {
+    await go('/')
     const links = page.locator('nav.mobile a')
     const boxes = await links.evaluateAll((els) =>
       els.map((e) => ({ text: e.textContent, left: e.getBoundingClientRect().left, right: e.getBoundingClientRect().right, shown: e.getBoundingClientRect().width > 0 })),
     )
     check(
-      'Every link of the menu is on the screen, the live demo among them',
-      boxes.length === 7 && boxes.every((b) => b.shown && b.left >= 0 && b.right <= 390) && boxes.some((b) => b.text === 'Live demo'),
+      'On a phone the four links of the menu are on the screen, the live demo among them',
+      boxes.length === 4 && boxes.every((b) => b.shown && b.left >= 0 && b.right <= 390) && boxes.some((b) => b.text === 'Live demo'),
       boxes.map((b) => `${b.text} ${Math.round(b.left)}-${Math.round(b.right)}`).join(', '),
     )
     await links.filter({ hasText: 'Live demo' }).click()
