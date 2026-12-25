@@ -737,17 +737,16 @@ try {
   await page.getByRole('heading', { name: 'There is no page here' }).waitFor()
   check('An unknown page says so', true)
 
-  // ---- the narrowest window that still shows the menu in the top bar
+  // ---- a wide window: the menu has its own row and every link of it is on the screen
   await page.setViewportSize({ width: 1321, height: 800 })
   await go('/')
   await page.getByTestId('rounds').waitFor()
   {
     const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
-    const last = await page.locator('header nav a').last().boundingBox()
-    const right = await page.locator('.top-right').boundingBox()
+    const last = await page.locator('nav.mobile a').last().boundingBox()
     check(
-      'At 1321 px the menu fits beside the wallet button',
-      wide.page <= wide.screen && last !== null && right !== null && last.x + last.width <= right.x + 1,
+      'At 1321 px every link of the menu is on the screen and nothing scrolls sideways',
+      wide.page <= wide.screen && last !== null && last.x + last.width <= wide.screen,
       `${wide.page} px on ${wide.screen} px`,
     )
   }

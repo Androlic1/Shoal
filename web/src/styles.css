@@ -446,26 +446,19 @@ input.bad {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-/* The menu moves under the top bar before the bar is too narrow to hold every link beside the wallet button. */
-@media (max-width: 1320px) {
-  .nav {
-    display: none;
-  }
-  .nav.mobile {
-    display: flex;
-    /* Every link stays on the screen: a narrow phone gets a second row, not a row that scrolls sideways. */
-    flex-wrap: wrap;
-    row-gap: 2px;
-    margin: 0;
-    padding: 8px 20px;
-    border-bottom: 1px solid var(--line);
-    background: rgba(5, 12, 20, 0.9);
-  }
+/* The menu has a row of its own under the top bar at every width, so no font can push a link under the wallet button. */
+.nav {
+  display: none;
 }
-@media (min-width: 1321px) {
-  .nav.mobile {
-    display: none;
-  }
+.nav.mobile {
+  display: flex;
+  /* Every link stays on the screen: a narrow phone gets a second row, not a row that scrolls sideways. */
+  flex-wrap: wrap;
+  row-gap: 2px;
+  margin: 0;
+  padding: 8px max(20px, calc((100% - 1120px) / 2));
+  border-bottom: 1px solid var(--line);
+  background: rgba(5, 12, 20, 0.9);
 }
 
 .pill {
