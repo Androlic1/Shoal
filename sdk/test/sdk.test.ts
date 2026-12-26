@@ -1039,3 +1039,14 @@ describe('a held claim whose sending failed', () => {
     expect(calls).toEqual([])
   })
 })
+
+describe('the price a relayed transaction is sent at', () => {
+  it('is what the node asks when that is above the floor', () => {
+    expect(sdk.sendPrice(3_000_000_000n)).toBe(3_000_000_000n)
+  })
+  it('is the floor when the node answers nothing or less than the floor', () => {
+    expect(sdk.sendPrice(0n)).toBe(sdk.MIN_SEND_PRICE)
+    expect(sdk.sendPrice(1n)).toBe(sdk.MIN_SEND_PRICE)
+    expect(sdk.sendPrice(0n, 5n)).toBe(5n)
+  })
+})

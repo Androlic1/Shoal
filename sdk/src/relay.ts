@@ -100,12 +100,26 @@ export type RelayContext = {
   /// The most gas one relayed transaction may use. A recipient that runs code
   /// when it is paid cannot make the relayer pay for more than this.
   gasLimit?: bigint
+  /// The lowest gas price a transaction is sent at, in wei; MIN_SEND_PRICE if not given.
+  minSendPrice?: bigint
 }
 
 export const DEFAULT_MARGIN_BPS = 2_500
 const DEFAULT_GAS_LIMIT = 700_000n
 /// What a claim with a real proof uses, rounded up; used to price gas before the proof exists.
 export const SPEND_GAS = 420_000n
+/// The lowest gas price a relayed transaction is sent at: 0.1 gwei, what BNB Chain's validators take. A node now and
+/// then answers a gas price of nothing. A transaction priced at nothing is never included, and every later
+/// transaction of the relayer waits behind it; this happened on the test network, where two such transactions held
+/// back eleven claims.
+export const MIN_SEND_PRICE = 100_000_000n
+/// How long a sent transaction is waited for before it is sent again, at twice the price, in its own place.
+const RESEND_AFTER = 45_000
+
+/// The price to send at: what the node asks, and never less than the floor.
+export function sendPrice(asked: bigint, floor: bigint = MIN_SEND_PRICE): bigint {
+  return asked > floor ? asked : floor
+}
 
 /// What one relayed spend costs the relayer in gas, in wei; zero if the fee need not cover it.
 async function gasCost(ctx: Pick<RelayContext, 'publicClient' | 'coverGas' | 'gasPrice'>): Promise<bigint> {
@@ -403,8 +417,23 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   if (estimate > limit) throw new RelayRefused('Paying this recipient takes more gas than this relayer spends on one request.')
   if (checkOnly) return '0x'
   const padded = (estimate * 12n) / 10n
-  const hash = await ctx.wallet.writeContract({ ...(request as object), gas: padded > limit ? limit : padded } as never)
-  const receipt = await ctx.publicClient.waitForTransactionReceipt({ hash })
+  // The price and the place in the relayer's order are set here and not left to the wallet's defaults, so that a
+  // node's passing answer of nothing cannot price the transaction at nothing, and so that a transaction that is
+  // not included in time can be sent again in the same place instead of blocking those that follow.
+  const price = sendPrice(await ctx.publicClient.getGasPrice().catch(() => 0n), ctx.minSendPrice)
+  const nonce = await ctx.publicClient.getTransactionCount({ address: me, blockTag: 'pending' })
+  const { maxFeePerGas: _a, maxPriorityFeePerGas: _b, gasPrice: _c, type: _d, ...call } = request as Record<string, unknown>
+  const send = (gasPrice: bigint) => ctx.wallet.writeContract({ ...call, gas: padded > limit ? limit : padded, gasPrice, nonce, type: 'legacy' } as never)
+  let hash = await send(price)
+  let receipt
+  try {
+    receipt = await ctx.publicClient.waitForTransactionReceipt({ hash, timeout: RESEND_AFTER })
+  } catch (e) {
+    if (!/Timed out|WaitForTransactionReceiptTimeout/i.test(`${(e as Error).name} ${(e as Error).message}`)) throw e
+    // If the first went through meanwhile, the node refuses the second for its place and the first is waited for.
+    hash = await send(price * 2n).catch(() => hash)
+    receipt = await ctx.publicClient.waitForTransactionReceipt({ hash, timeout: RESEND_AFTER * 2 })
+  }
   if (receipt.status !== 'success') throw new Error(`Transaction ${hash} failed.`)
   return hash
 }

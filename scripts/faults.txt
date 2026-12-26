@@ -239,3 +239,9 @@ file: sdk/src/observer.ts
 what: the observer gives no lead to claims that carry the same rare fee and gift
 old: if (others < 1) return null
 new: return null
+
+fault: send-price-ignores-the-floor
+file: sdk/src/relay.ts
+what: a relayed transaction is sent at whatever the node answers, even nothing
+old: return asked > floor ? asked : floor
+new: return asked
