@@ -970,6 +970,7 @@ try {
   await go('/round/8')
   await page.getByTestId('spend-panel').waitFor()
   await page.getByTestId('ticket-status').waitFor()
+  await page.getByTestId('terms').locator('summary').click()
   check(
     'The round says its shares come in three parts an hour apart',
     (await page.getByTestId('parts-line').innerText()).includes('Shares are paid in 3 equal parts, one every 1 hour'),
