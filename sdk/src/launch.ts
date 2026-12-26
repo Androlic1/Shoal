@@ -19,7 +19,17 @@ import {
   type WalletClient,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { coreAbi, readSealedLaunch, registryAbi, sealedOpeningAbi, SEALED_OPENING_TAG, toolsAbi, type SealedLaunch } from './openfour.js'
+import {
+  coreAbi,
+  openingRuleBroken,
+  readSealedLaunch,
+  registryAbi,
+  sealedOpeningAbi,
+  SEALED_OPENING_TAG,
+  SEALED_OPENING_TAG_BEFORE_RULES,
+  toolsAbi,
+  type SealedLaunch,
+} from './openfour.js'
 import { readRounds, type Round } from './round.js'
 
 /// The longest a token may stay sealed, as the module has it.
@@ -257,6 +267,8 @@ export type LaunchState = {
   opening: Round | null
   /// A round of the opener's that still sells tickets and so can still be named; the newest one.
   candidate: Round | null
+  /// A round of the opener's that still sells tickets but whose terms the module would refuse, with the rule it does not meet.
+  unfit: { round: Round; why: string } | null
 }
 
 /// How far a sealed launch has come, read from the chain alone: the token's
@@ -267,11 +279,15 @@ export async function readLaunch(client: PublicClient, registry: Address, shoal:
   if (!sealed) return null
   const now = (await client.getBlock()).timestamp
   const rounds = (await readRounds(client, shoal)).filter((r) => r.token.toLowerCase() === token.toLowerCase() && r.creator.toLowerCase() === sealed.opener.toLowerCase())
+  const selling = rounds.filter((r) => r.state === 'Open' && r.commitEnd > now)
+  const broken = (r: Round) => (sealed.rules ? openingRuleBroken(r) : null)
+  const unfit = selling.find((r) => broken(r) !== null)
   return {
     sealed,
     rounds,
     opening: rounds.find((r) => r.id === sealed.openingRound) ?? null,
-    candidate: rounds.find((r) => r.state === 'Open' && r.commitEnd > now) ?? null,
+    candidate: selling.find((r) => broken(r) === null) ?? null,
+    unfit: unfit ? { round: unfit, why: broken(unfit)! } : null,
   }
 }
 
@@ -347,7 +363,7 @@ export async function openLaunchDesk(client: PublicClient, registry: Address, sh
     client.readContract({ address: module, abi: sealedOpeningAbi, functionName: 'descriptor' }),
     client.readContract({ address: module, abi: sealedOpeningAbi, functionName: 'shoal' }),
   ]).catch(() => [null, null] as const)
-  if (!d || !bound || d[1] !== SEALED_OPENING_TAG || bound.toLowerCase() !== shoal.toLowerCase())
+  if (!d || !bound || (d[1] !== SEALED_OPENING_TAG && d[1] !== SEALED_OPENING_TAG_BEFORE_RULES) || bound.toLowerCase() !== shoal.toLowerCase())
     throw new LaunchRefused("The preset's trade module is not the sealed-opening module of this Shoal contract.")
   if (coreSigner.toLowerCase() !== signer.toLowerCase()) throw new LaunchRefused("OpenFour's Core does not take this signer's signature.")
   return { chainId, core, wrappedNative, signer }

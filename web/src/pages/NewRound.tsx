@@ -4,7 +4,7 @@ import * as actions from '../../../sdk/src/actions'
 import { MAX_INVITATIONS_PER_CALL, MAX_INVITES_PER_CALL, MAX_RELEASE_TIME, MAX_TICKETS } from '../../../sdk/src/constants'
 import { parseInvitationCodes } from '../../../sdk/src/keys'
 import { estimateOpeningBuy } from '../../../sdk/src/launch'
-import { estimateBuy, readOpenFourToken, readSealedLaunch, type OpenFourToken, type SealedLaunch } from '../../../sdk/src/openfour'
+import { estimateBuy, openingRuleBroken, OPENING_RULES, readOpenFourToken, readSealedLaunch, type OpenFourToken, type SealedLaunch } from '../../../sdk/src/openfour'
 import { parseWallets, readToken, type TokenInfo } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Busy, useToast } from '../components/ui'
@@ -63,6 +63,15 @@ const kinds: { kind: Kind; title: string; text: string }[] = [
   { kind: 'invited', title: 'Invited only', text: 'Only the wallets and private codes you list, with a cap per wallet.' },
   { kind: 'sealed', title: 'Sealed launch', text: 'A new token that nobody can buy before your round does.' },
 ]
+/// The terms a sealed launch's round starts from: ones that meet the rules for an opening round.
+const OPENING_CAP = 3
+const openingDefaults = {
+  cap: String(OPENING_CAP),
+  wallets: String(OPENING_RULES.minWallets),
+  min: String(OPENING_CAP * OPENING_RULES.shareDivisor),
+  parts: OPENING_RULES.minParts,
+  gap: 3600,
+}
 
 export function NewRound() {
   const toast = useToast()
@@ -94,7 +103,7 @@ export function NewRound() {
           <h3>A sealed launch takes three steps</h3>
           <ol className="plain-steps">
             <li>Create the token on OpenFour with the sealed-opening module.</li>
-            <li>Open the round for it: who is invited, the cap per wallet, when claims open.</li>
+            <li>Open the round for it. It must need at least {OPENING_RULES.minWallets} wallets, with no wallet holding more than a tenth.</li>
             <li>Name that round as the opening round. Until it buys, OpenFour refuses every other buy.</li>
           </ol>
           <div>
@@ -128,9 +137,14 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   const [info, setInfo] = useState<TokenInfo | null>(null)
   /// What tickets are paid in: the native coin, or the token's quote asset.
   const [pay, setPay] = useState<{ symbol: string; decimals: number }>({ symbol: network.currency, decimals: 18 })
-  const listed = kind !== 'open'
-  const [perWallet, setPerWallet] = useState(listed ? '3' : '')
-  const [walletsText, setWalletsText] = useState(listed ? '2' : '')
+  const opening = kind === 'sealed'
+  /// A sealed launch's round is open to any wallet unless its opener chooses a list.
+  const [byList, setByList] = useState(false)
+  const listed = kind === 'invited' || (opening && byList)
+  /// The cap and the floor are part of the form, not of Advanced.
+  const capped = kind !== 'open'
+  const [perWallet, setPerWallet] = useState(opening ? openingDefaults.cap : capped ? '3' : '')
+  const [walletsText, setWalletsText] = useState(opening ? openingDefaults.wallets : capped ? '2' : '')
   /// A relayer that makes buys, if there is one, and whether this round hands it the buy.
   const [runner, setRunner] = useState<{ address: Address; private: boolean } | null>(null)
   const [useRunner, setUseRunner] = useState(false)
@@ -148,7 +162,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   }, [])
   const [checking, setChecking] = useState(false)
   const [sizeText, setSizeText] = useState('0.002')
-  const [minTickets, setMinTickets] = useState('3')
+  const [minTickets, setMinTickets] = useState(opening ? openingDefaults.min : '3')
   const [maxTickets, setMaxTickets] = useState('100')
   const [commit, setCommit] = useState(900)
   const [slip, setSlip] = useState(10)
@@ -160,14 +174,17 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   const invited = useMemo(() => parseWallets(invitedText), [invitedText])
   const [codesText, setCodesText] = useState('')
   const codes = useMemo(() => parseInvitationCodes(codesText), [codesText])
-  const [parts, setParts] = useState(1)
-  const [gap, setGap] = useState(86400)
+  const [parts, setParts] = useState(opening ? openingDefaults.parts : 1)
+  const [gap, setGap] = useState(opening ? openingDefaults.gap : 86400)
   const [advanced, setAdvanced] = useState(false)
 
   // Each choice starts from its own terms; a round for everyone has no list, cap or floor left over from another choice.
   useEffect(() => {
-    setPerWallet(listed ? '3' : '')
-    setWalletsText(listed ? '2' : '')
+    if (opening) return
+    setPerWallet(capped ? '3' : '')
+    setWalletsText(capped ? '2' : '')
+  }, [capped, opening])
+  useEffect(() => {
     if (!listed) {
       setInvitedText('')
       setCodesText('')
@@ -202,6 +219,18 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   const listMissing = listed && listedCount === 0
   const invitedOk = invited.bad.length === 0 && codes.bad.length === 0 && !listShort && !firstShort && !listMissing && codes.commitments.length <= MAX_TICKETS
   const scheduleOk = parts === 1 || (parts - 1) * gap <= MAX_RELEASE_TIME
+  // In an opening round the fewest tickets follow the cap: ten wallets at the cap must not hold more than them.
+  useEffect(() => {
+    if (!opening || !(cap >= 1) || cap > MAX_TICKETS / OPENING_RULES.shareDivisor) return
+    const least = cap * OPENING_RULES.shareDivisor
+    setMinTickets((m) => (/^\d+$/.test(m) && Number(m) >= least ? m : String(least)))
+    setMaxTickets((m) => (/^\d+$/.test(m) && Number(m) >= least ? m : String(least)))
+  }, [opening, cap])
+  // What the token's module would refuse when the round is named, said before the round is opened.
+  const ruleBroken =
+    opening && Number.isFinite(min) && Number.isFinite(cap) && Number.isFinite(floor)
+      ? openingRuleBroken({ minTickets: min, maxPerWallet: cap, minWallets: floor, claimDelay, parts, partInterval: parts > 1 ? gap : 0 })
+      : null
 
   // What OpenFour says about the token, and whether it is still sealed for an opening round.
   const [sealedToken, setSealedToken] = useState<SealedLaunch | null>(launch?.sealed ?? null)
@@ -305,19 +334,23 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
                 ? 'The limit per wallet must be a number.'
                 : !floorOk
                   ? 'The fewest wallets need a limit per wallet small enough that fewer wallets cannot take every ticket.'
-                  : listMissing
-                    ? 'List at least one invited wallet or private code.'
-                    : !invitedOk
-                      ? 'Check the invited wallets and codes.'
-                      : !scheduleOk
-                        ? 'The last part must come within a year of the first.'
-                        : quote === undefined && limitText.trim() === ''
-                          ? "Asking OpenFour's price…"
-                          : !limit
-                            ? 'Set the price limit, under Advanced.'
-                            : notOpener
-                              ? 'Only the wallet that created the token can open its opening round.'
-                              : null
+                  : ruleBroken
+                    ? ruleBroken
+                    : listMissing
+                      ? floor > 1
+                        ? `List the invited wallets or private codes: at least ${floor}, the fewest wallets the round needs.`
+                        : 'List at least one invited wallet or private code.'
+                      : !invitedOk
+                        ? 'Check the invited wallets and codes.'
+                        : !scheduleOk
+                          ? 'The last part must come within a year of the first.'
+                          : quote === undefined && limitText.trim() === ''
+                            ? "Asking OpenFour's price…"
+                            : !limit
+                              ? 'Set the price limit, under Advanced.'
+                              : notOpener
+                                ? 'Only the wallet that created the token can open its opening round.'
+                                : null
   const ready = problem === null
 
   const create = async () => {
@@ -439,7 +472,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   const walletFields = (
     <>
       <label className="field">
-        <span>Most tickets per wallet{listed ? '' : ' (optional)'}</span>
+        <span>Most tickets per wallet{capped ? '' : ' (optional)'}</span>
         <input
           type="text"
           inputMode="numeric"
@@ -452,7 +485,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
         <div className="hint">Keeps one wallet from taking most of the round. It counts wallets, not people.</div>
       </label>
       <label className="field">
-        <span>Fewest wallets{listed ? '' : ' (optional)'}</span>
+        <span>Fewest wallets{capped ? '' : ' (optional)'}</span>
         <input
           type="text"
           inputMode="numeric"
@@ -475,7 +508,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   const listFields = (
     <>
       <label className="field">
-        <span>Invited wallets{listed ? '' : ' (optional)'}</span>
+        <span>Invited wallets{kind === 'open' ? ' (optional)' : ''}</span>
         <textarea
           rows={3}
           value={invitedText}
@@ -506,7 +539,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
         )}
       </label>
       <label className="field">
-        <span>Private invitations{listed ? '' : ' (optional)'}</span>
+        <span>Private invitations{kind === 'open' ? ' (optional)' : ''}</span>
         <textarea
           rows={3}
           value={codesText}
@@ -661,7 +694,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
           .filter(Boolean)
           .join(' and ')
   const summary: [string, ReactNode][] = [
-    ['Who can take tickets', `${who}${cap > 0 ? `, up to ${cap} each` : ''}`],
+    ['Who can take tickets', `${who}${cap > 0 ? `, up to ${cap} each` : ''}${floor > 0 ? `; at least ${floor} wallets` : ''}`],
     ['The one buy', size && countsOk ? `${amount(size * BigInt(min), pay.decimals)} to ${amount(size * BigInt(max), pay.decimals)} ${pay.symbol} (${min} to ${max} tickets)` : '—'],
     ['Price limit', limit && info ? `at least ${amount(limit, decimals)} ${info.symbol} per ticket` : '—'],
     ['Claims', `${claimDelay === 0 ? 'right after the buy' : `${span(claimDelay)} after the buy`}${parts > 1 ? `, in ${parts} parts` : ''}`],
@@ -672,19 +705,46 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
       {!launch && tokenField}
       {sizeField}
       {saleField}
-      {listed && <div className="grid-form">{walletFields}</div>}
+      {opening && (
+        <div className="note" data-testid="opening-rules">
+          <b>Rules for an opening round.</b> It needs at least {OPENING_RULES.minWallets} different wallets, no wallet may take more than a tenth of its tickets, and shares are
+          paid in two or more parts over at least an hour.{' '}
+          {launch && !launch.sealed.rules
+            ? 'This token was created before its module enforced them; this page holds the round to them all the same.'
+            : 'The token refuses to name a round that does not meet them.'}
+        </div>
+      )}
+      {capped && <div className="grid-form">{walletFields}</div>}
+      {opening && (
+        <div>
+          <span className="label">Who can take tickets</span>
+          <div className="seg" data-testid="who">
+            <button type="button" className={byList ? '' : 'on'} onClick={() => setByList(false)} data-testid="who-any">
+              Any wallet
+            </button>
+            <button type="button" className={byList ? 'on' : ''} onClick={() => setByList(true)} data-testid="who-listed">
+              Only wallets I invite
+            </button>
+          </div>
+          <div className="hint">
+            {byList
+              ? `Required: list at least ${Number.isFinite(floor) && floor > 0 ? floor : OPENING_RULES.minWallets} wallets or private codes below. Nobody else can take a ticket.`
+              : 'Any wallet can take tickets, up to the limit per wallet.'}
+          </div>
+        </div>
+      )}
       {listed && listFields}
-      {kind === 'sealed' && claimFields}
+      {opening && claimFields}
 
       <details className="more" open={advanced} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
         <summary data-testid="advanced">Advanced</summary>
         <div className="stack-l" style={{ marginTop: 16 }}>
           <div className="grid-form">
             {countFields}
-            {!listed && walletFields}
+            {!capped && walletFields}
           </div>
-          {!listed && listFields}
-          {kind !== 'sealed' && claimFields}
+          {kind === 'open' && listFields}
+          {!opening && claimFields}
           {runnerField}
           {limitField}
         </div>

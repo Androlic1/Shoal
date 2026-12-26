@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Address, Hex } from 'viem'
 import * as actions from '../../../sdk/src/actions'
+import { OPENING_RULES } from '../../../sdk/src/openfour'
 import { createSealedToken, isLaunchAskedFor, readCreationTerms, readLaunch, sendCreation, type CreationTerms, type LaunchState } from '../../../sdk/src/launch'
 import { readToken, type TokenInfo } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
-import { Addr, Busy, Tx, useToast } from '../components/ui'
+import { Addr, Busy, FullAddress, Tx, useToast } from '../components/ui'
 import { network } from '../config'
 import { publicClient } from '../lib/chain'
 import { duration, readAddress, reason, short, when } from '../lib/format'
@@ -87,6 +88,10 @@ export function LaunchPage({ token }: { token: Address | null }) {
         <ul className="small muted" style={{ margin: '10px 0 0', paddingLeft: 18, lineHeight: 1.6 }}>
           <li>The token carries Shoal's trade module. Until the round you name has bought, OpenFour refuses every other buy and every sell.</li>
           <li>Only your wallet can name the round, once, and only a round of yours for this token whose tickets are still sold.</li>
+          <li>
+            The round must need at least {OPENING_RULES.minWallets} different wallets, let no wallet take more than a tenth of its tickets, and pay shares in two or more parts over
+            at least an hour. These rules count wallets, not people; the wallets that pay for tickets are public.
+          </li>
           <li>If that round fails or none is named, the token opens to everyone when the sealed time runs out.</li>
         </ul>
         <p className="small" style={{ marginTop: 8 }}>
@@ -332,7 +337,7 @@ function Guide({ token }: { token: Address }) {
       </div>
     )
   }
-  const { sealed, opening, candidate } = launch
+  const { sealed, opening, candidate, unfit } = launch
   const symbol = info?.symbol ?? 'the token'
   const over = now >= Number(sealed.sealedUntil)
   const isOpener = session?.address.toLowerCase() === sealed.opener.toLowerCase()
@@ -371,9 +376,8 @@ function Guide({ token }: { token: Address }) {
     <>
       <Step n={1} title="Create the token" state="done" tx={sent.create}>
         <p data-testid="launch-token-line">
-          <b>{symbol}</b> <span className="muted">{info ? `(${info.name}) ` : ''}is created:</span> <Addr address={token} head={10} tail={8} />
+          <b>{symbol}</b> <span className="muted">{info ? `(${info.name}) ` : ''}is created.</span>{' '}
           <span className="muted">
-            .{' '}
             {sealed.opened
               ? 'Its opening round has bought, and it trades freely.'
               : over
@@ -381,6 +385,7 @@ function Guide({ token }: { token: Address }) {
                 : `Sealed until ${when(sealed.sealedUntil)} at the latest.`}
           </span>
         </p>
+        <FullAddress address={token} label="Token address" testid="launch-token-address" />
       </Step>
 
       <Step n={2} title="Open its round" state={round ? 'done' : 'now'} tx={round ? sent.round : undefined}>
@@ -400,7 +405,12 @@ function Guide({ token }: { token: Address }) {
           needOpener
         ) : (
           <>
-            {missed && (
+            {unfit && (
+              <div className="note warn" data-testid="launch-unfit">
+                Your round {unfit.round.id.toString()} cannot be the opening round. {unfit.why} Open another below.
+              </div>
+            )}
+            {missed && !unfit && (
               <div className="note warn" data-testid="launch-missed">
                 Your round {launch.rounds[0]!.id.toString()} closed before it was named, so it cannot be the opening round. Open another.
               </div>
@@ -433,7 +443,16 @@ function Guide({ token }: { token: Address }) {
             </p>
             {!sealed.opened && opening.state !== 'Failed' && (
               <>
-                <p className="small muted">Send the round's link to the people you invited. When the sale closes, anyone can press the buy on the round's page.</p>
+                <p className="small muted" data-testid="launch-needs">
+                  Send the round's link to the wallets that should take tickets. The round buys only if{' '}
+                  {opening.minWallets > 0 ? `at least ${opening.minWallets} different wallets take ` : 'it sells '}
+                  {opening.minTickets} tickets or more; otherwise every ticket is paid back. When the sale closes, anyone can press the buy on the round's page.
+                  {network.demo && opening.minWallets > network.demo.wallets.length
+                    ? ` The ${network.demo.wallets.length} demo wallets alone are too few to fill it${
+                        network.launchRound !== undefined && network.launchRound !== Number(opening.id) ? `; round ${network.launchRound} is a launch that was run in full` : ''
+                      }.`
+                    : ''}
+                </p>
                 <div>
                   <a className="btn primary" href={`#/round/${opening.id}`} data-testid="launch-open-round">
                     Open round {opening.id.toString()}

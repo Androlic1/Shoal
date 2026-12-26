@@ -4,7 +4,9 @@
 // developer-owned OpenFour Registry, creates a token with that preset, and
 // shows the whole mechanism against the real Core:
 //   - nobody can buy the new token directly;
-//   - the opener names one round as the opening round, once;
+//   - the opener names one round as the opening round, once, and only a
+//     round whose terms meet the module's rules: at least 10 wallets, no
+//     wallet above a tenth, shares in two or more parts over an hour or more;
 //   - a Shoal round opened by someone else cannot buy, and nor can a second
 //     round of the opener's own;
 //   - the named round buys, at one price for every ticket;
@@ -16,15 +18,19 @@
 //   [BASE_PRESET=...]  the bonding preset to start from; the first one on the Registry if not given
 //   [SALE_SECONDS=45]  how long each round sells tickets
 //   [OUT=file.json]    where to write the addresses
-//   [CROWD=24 CROWD_FILE=/path/outside/the/repo]  the opener's round is taken by this
-//                      many new wallets, one to three tickets each, and only they are
-//                      invited; their keys are test-network keys kept in CROWD_FILE
+//   CROWD_FILE=/path/outside/the/repo  where the keys of the round's wallets are kept;
+//                      they are test-network keys
+//   [CROWD=24]         the opener's round is taken by this many new wallets, one to CAP
+//                      tickets each, and only they are invited; at least 20, so that ten
+//                      wallets at the cap hold no more than the fewest tickets
+//   [CAP=3]            the most tickets one wallet may take
 //   [GROUPS=4]         the crowd's wallets get their coin from this many separate wallets
 //   [TICKET=0.0005]    the price of a ticket
 //   [CLAIM_DELAY=0]    seconds after the buy before a claim is accepted
-//   [PARTS=1 PART_INTERVAL=3600]  with CROWD: shares of the opening round are paid in
-//                      this many equal parts, one every PART_INTERVAL seconds
-//   [PRIVATE=0]        with CROWD: this many of the crowd's wallets are invited privately,
+//   [PARTS=2 PART_INTERVAL=3600]  shares of the opening round are paid in this many equal
+//                      parts, one every PART_INTERVAL seconds; the last must open an hour
+//                      or more after the buy
+//   [PRIVATE=0]        this many of the crowd's wallets are invited privately,
 //                      by a code and not by address, and take their tickets with a proof;
 //                      the rest are named by address
 //
@@ -68,14 +74,27 @@ const REGISTRY = need('REGISTRY') as Address
 if (!isAddress(REGISTRY)) throw new Error('REGISTRY must be an address.')
 const SALE = BigInt(process.env.SALE_SECONDS ?? 45)
 const TICKET = parseEther(process.env.TICKET ?? '0.0005')
-const CROWD = Number(process.env.CROWD ?? 0)
+const CROWD = Number(process.env.CROWD ?? 24)
+const CAP = Number(process.env.CAP ?? 3)
 const GROUPS = Math.max(1, Number(process.env.GROUPS ?? 4))
 const CLAIM_DELAY = Number(process.env.CLAIM_DELAY ?? 0)
-const PARTS = Number(process.env.PARTS ?? 1)
+const PARTS = Number(process.env.PARTS ?? 2)
 const PART_INTERVAL = PARTS > 1 ? Number(process.env.PART_INTERVAL ?? 3600) : 0
 const PRIVATE = Math.min(CROWD, Number(process.env.PRIVATE ?? 0))
 const ARTIFACTS = { base: new URL('../web/public/artifacts', import.meta.url).pathname }
-if (CROWD > 0 && !process.env.CROWD_FILE) throw new Error('Set CROWD_FILE with CROWD.')
+if (!process.env.CROWD_FILE) throw new Error('Set CROWD_FILE.')
+// The round the launch opens with, checked against the module's rules before anything is sent.
+const took = Array.from({ length: CROWD }, (_, i) => 1 + (i % CAP))
+const total = took.reduce((x, y) => x + y, 0)
+const MIN_TICKETS = CAP * sdk.OPENING_RULES.shareDivisor
+// As many wallets as the contract allows for this cap: fewer must not be able to take every ticket.
+const MIN_WALLETS = Math.max(sdk.OPENING_RULES.minWallets, Math.min(Math.floor(CROWD * 0.8), Math.ceil(total / CAP)))
+{
+  const broken = sdk.openingRuleBroken({ minTickets: MIN_TICKETS, maxPerWallet: CAP, minWallets: MIN_WALLETS, claimDelay: CLAIM_DELAY, parts: PARTS, partInterval: PART_INTERVAL })
+  if (broken) throw new Error(broken)
+  if (total < MIN_TICKETS || CROWD < MIN_WALLETS)
+    throw new Error(`CROWD=${CROWD} wallets take ${total} tickets; the round needs ${MIN_TICKETS} tickets from ${MIN_WALLETS} wallets. Raise CROWD.`)
+}
 
 const chainId = await createPublicClient({ transport: http(RPC) }).getChainId()
 if (chainId === 56) throw new Error('Not on BNB Chain itself: OpenFour registers modules there.')
@@ -167,7 +186,7 @@ if (!shoal) {
 const a = artifact('SealedOpening')
 const implementation = (await mined(await opener.deployContract({ abi: a.abi, bytecode: a.bytecode.object as Hex, args: [shoal], account: opener.account, chain } as never)))
   .contractAddress as Address
-const TAG = 'module.trade.shoal_sealed_opening_v2'
+const TAG = sdk.SEALED_OPENING_TAG
 const moduleKey = keccak256(toBytes(TAG))
 await mined(
   await opener.writeContract({
@@ -180,9 +199,9 @@ await mined(
       3,
       {
         moduleId: moduleKey,
-        version: '2.0.0',
+        version: '3.0.0',
         name: 'SealedOpening',
-        description: 'The first buy of the launch is a Shoal round; nobody buys before it.',
+        description: 'The first buy of the launch is a Shoal round that needs at least 10 wallets, none above a tenth; nobody buys before it.',
         author: me,
         feeShareBps: 0,
       },
@@ -194,7 +213,7 @@ const ids = await publicClient.readContract({ address: REGISTRY, abi: registryAb
 const baseId: bigint | undefined = process.env.BASE_PRESET ? BigInt(process.env.BASE_PRESET) : ids[0]
 if (baseId === undefined) throw new Error('The Registry has no preset to start from.')
 const base = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPreset', args: [baseId] })
-const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v2'))) % 10n ** 12n
+const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v3'))) % 10n ** 12n
 await mined(
   await opener.writeContract({
     address: REGISTRY,
@@ -206,7 +225,7 @@ await mined(
         id: presetId,
         name: 'Shoal sealed opening',
         description: 'A bonding-curve launch that stays shut until a Shoal round has made the first buy.',
-        version: '2.0.0',
+        version: '3.0.0',
         active: true,
         createEnabled: true,
         tradeModuleId: moduleKey,
@@ -293,18 +312,13 @@ const naming = (wallet: typeof opener, id: bigint) =>
 check('Nobody but the opener names the opening round', (await naming(stranger, sneak.id)) === 'NotTheOpener', await naming(stranger, sneak.id))
 check("The opener cannot name someone else's round", (await naming(opener, sneak.id)) === 'NotTheOpenersRoundForThisToken')
 let round: { id: bigint }
-if (CROWD === 0) {
-  round = await sdk.createRound(ours, terms)
-  await nameIt(round.id)
-  await sdk.buyTickets(ours, round.id, commitments(BigInt(chainId), round.id, 3), TICKET)
-} else {
+let second: { id: bigint }
+{
   // The opening round as a launch would run it: only invited wallets, a cap
   // per wallet, a least number of wallets, a price limit, and claims that
   // open some time after the buy.
   const keys = Array.from({ length: CROWD }, () => generatePrivateKey())
   const funders = Array.from({ length: GROUPS }, () => generatePrivateKey())
-  const took = keys.map((_, i) => 1 + (i % 3))
-  const total = took.reduce((x, y) => x + y, 0)
   // The token cannot be quoted while it is sealed. A second token made on the
   // base preset with the same supply and raise has the same curve and nothing
   // sold, so its price for the full pot is this token's opening price.
@@ -334,11 +348,10 @@ if (CROWD === 0) {
     token,
     ticketSize: TICKET,
     minTokensPerTicket: limit,
-    minTickets: CROWD,
+    minTickets: MIN_TICKETS,
     maxTickets: total,
-    maxPerWallet: 3,
-    // As many wallets as the contract allows for this cap: fewer must not be able to take every ticket.
-    minWallets: Math.max(2, Math.min(Math.floor(CROWD * 0.8), Math.ceil(total / 3))),
+    maxPerWallet: CAP,
+    minWallets: MIN_WALLETS,
     commitEnd: t0 + SALE_CROWD,
     executeEnd: t0 + SALE_CROWD + 3600n,
     claimDelay: CLAIM_DELAY,
@@ -348,8 +361,24 @@ if (CROWD === 0) {
     // As the opener receives them: codes, read back into the commitments the round lists.
     invitations: codes.map((c) => sdk.parseInvitationCode(c)),
   })
-  await nameIt(round.id)
   terms.commitEnd = t0 + SALE_CROWD
+  // A second round of the opener's own, small and open to all: the way an
+  // opener would try to buy ahead of the announced round, or to make the
+  // first buy with a few wallets. The module refuses to name it, because a
+  // round like it could be filled by two wallets.
+  second = await sdk.createRound(ours, { ...terms, executeEnd: terms.commitEnd + 3600n })
+  check(
+    'A round that a few wallets could fill cannot be named the opening round',
+    (await naming(opener, second.id)) === 'OpeningRoundNeedsMoreWallets' &&
+      !(await publicClient.readContract({ address: tradeModule, abi: sdk.sealedOpeningAbi, functionName: 'meetsOpeningRules', args: [second.id] })),
+    await naming(opener, second.id),
+  )
+  check(
+    'The round the launch opens with meets the rules for an opening round',
+    await publicClient.readContract({ address: tradeModule, abi: sdk.sealedOpeningAbi, functionName: 'meetsOpeningRules', args: [round.id] }),
+    `${MIN_WALLETS} wallets or more, ${CAP} tickets a wallet against ${MIN_TICKETS}, ${PARTS} parts`,
+  )
+  await nameIt(round.id)
   fs.writeFileSync(process.env.CROWD_FILE!, `${JSON.stringify({ round: round.id.toString(), keys, funders }, null, 2)}\n`, { mode: 0o600 })
   // Coin reaches the crowd through separate wallets, a few wallets each, the
   // way a handful of unrelated people would each fund their own.
@@ -426,10 +455,7 @@ if (CROWD === 0) {
     )
   if (PARTS > 1) check(`Shares are paid in ${PARTS} parts, one every ${PART_INTERVAL} seconds`, filled.parts === PARTS && filled.partInterval === PART_INTERVAL)
 }
-// A second round of the opener's own, small and open to all: the way an
-// opener would try to buy ahead of the announced round. It cannot be named,
-// and it cannot buy.
-const second = await sdk.createRound(ours, { ...terms, executeEnd: terms.commitEnd + 3600n })
+// The opener's second round cannot take the named round's place either, and it cannot buy.
 await sdk.buyTickets(ours, second.id, commitments(BigInt(chainId), second.id, 2), TICKET)
 check('The opening round cannot be changed to another round', (await naming(opener, second.id)) === 'OpeningRoundAlreadyNamed', await naming(opener, second.id))
 console.log(`rounds ${sneak.id} (a stranger's), ${round.id} (the opening round) and ${second.id} (the opener's second); waiting for the sale to close`)
@@ -456,7 +482,7 @@ check(
 const hash = await sdk.execute(ours, round.id)
 const bought = await sdk.readRound(publicClient, shoal, round.id)
 check(
-  CROWD > 0 ? 'The full round makes the first buy inside its price limit' : "The opener's round makes the first buy",
+  'The full round makes the first buy inside its price limit',
   bought.state === 'Bought' && bought.tokensPerTicket > 0n && bought.tokensPerTicket >= bought.minTokensPerTicket,
   `${formatUnits(bought.tokensPerTicket, 18)} per ticket, ${hash}`,
 )
@@ -479,7 +505,8 @@ const out = {
   round: round.id.toString(),
   strangerRound: sneak.id.toString(),
   secondRound: second.id.toString(),
-  ...(CROWD > 0 ? { parts: PARTS, partInterval: PART_INTERVAL, privateInvitations: PRIVATE } : {}),
+  rules: { minWallets: MIN_WALLETS, maxPerWallet: CAP, minTickets: MIN_TICKETS, parts: PARTS, partInterval: PART_INTERVAL, claimDelay: CLAIM_DELAY },
+  privateInvitations: PRIVATE,
   firstBuy: hash,
 }
 if (process.env.OUT) fs.writeFileSync(process.env.OUT, `${JSON.stringify(out, null, 2)}\n`)

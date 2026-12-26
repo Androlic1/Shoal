@@ -183,7 +183,14 @@ function CheckPass() {
     <div className="card stack" data-testid="check-pass">
       <h3>Check a pass</h3>
       <p className="muted small">Paste a pass. The contract itself checks the proof.</p>
-      <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder='{"kind":"shoal-pass", …}' spellCheck={false} data-testid="check-text" />
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder='{"kind":"shoal-pass", …}'
+        spellCheck={false}
+        aria-label="The pass to check"
+        data-testid="check-text"
+      />
       {parsed && 'error' in parsed && <div className="hint bad">{parsed.error}</div>}
       <button type="button" className="btn wide" onClick={() => void check()} disabled={busy || !parsed || !('pass' in parsed)} data-testid="check">
         <Busy busy={busy}>Check with the contract</Busy>

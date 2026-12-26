@@ -2,7 +2,8 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
-import {SealedOpening} from "../src/SealedOpening.sol";
+import {SealedOpening, ShoalRound} from "../src/SealedOpening.sol";
+import {Shoal} from "../src/Shoal.sol";
 import {OpenFourTypes, ModuleEncodeSchema} from "../src/interfaces/IOpenFourModule.sol";
 
 /// Stands in for Shoal: says which round is buying and who opened it.
@@ -29,6 +30,33 @@ contract RoundsStub {
 
     function openerOf(uint256 id) external view returns (address, address) {
         return (tokenOf[id], creatorOf[id]);
+    }
+
+    mapping(uint256 => ShoalRound) private _terms;
+
+    /// The terms the rules for an opening round are read from.
+    function setTerms(
+        uint256 id,
+        uint32 minTickets,
+        uint32 maxPerWallet,
+        uint32 minWallets,
+        uint32 claimDelay,
+        uint8 parts,
+        uint32 partInterval
+    ) external {
+        ShoalRound storage r = _terms[id];
+        r.minTickets = minTickets;
+        r.maxPerWallet = maxPerWallet;
+        r.minWallets = minWallets;
+        r.claimDelay = claimDelay;
+        r.parts = parts;
+        r.partInterval = partInterval;
+    }
+
+    function roundOf(uint256 id) external view returns (ShoalRound memory r) {
+        r = _terms[id];
+        r.token = tokenOf[id];
+        r.creator = creatorOf[id];
     }
 }
 
@@ -72,6 +100,26 @@ contract BrokenRounds {
         }
         return (token, creator);
     }
+
+    bool public shortRound;
+
+    function setShortRound(bool on) external {
+        shortRound = on;
+    }
+
+    function roundOf(uint256) external view returns (ShoalRound memory r) {
+        if (shortRound) {
+            assembly {
+                mstore(0, 1)
+                return(0, 0x20) // one word where a whole round is expected
+            }
+        }
+        r.minTickets = 30;
+        r.maxPerWallet = 3;
+        r.minWallets = 10;
+        r.parts = 2;
+        r.partInterval = 1 hours;
+    }
 }
 
 contract SealedOpeningTest is Test {
@@ -98,9 +146,16 @@ contract SealedOpeningTest is Test {
         rounds.set(4, TOKEN, OPENER);
         for (uint256 id = 1; id <= 4; id++) {
             rounds.setState(id, 1);
+            _goodTerms(id);
         }
         vm.prank(OPENER);
         module.nameOpeningRound(1);
+    }
+
+    /// Terms that meet the rules for an opening round with nothing to spare:
+    /// ten wallets, a cap of three against thirty tickets, two parts an hour apart.
+    function _goodTerms(uint256 id) internal {
+        rounds.setTerms(id, 30, 3, 10, 0, 2, 1 hours);
     }
 
     /// A minimal proxy, as OpenFour makes one copy of a module per token.
@@ -172,7 +227,7 @@ contract SealedOpeningTest is Test {
 
     function test_descriptor_is_stable() public view {
         (bytes8 id, string memory tag, string memory version) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening_v2");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v3");
         assertEq(id, bytes8(keccak256(bytes(tag))));
         assertEq(version, "1.0.0");
     }
@@ -283,6 +338,13 @@ contract SealedOpeningTest is Test {
         assertEq(m.openingRound(), 0);
         broken.setShortAnswer(false);
         broken.setRound(TOKEN, OPENER);
+        // Nor do terms that cannot be read.
+        broken.setShortRound(true);
+        vm.prank(OPENER);
+        vm.expectRevert();
+        m.nameOpeningRound(1);
+        assertEq(m.openingRound(), 0);
+        broken.setShortRound(false);
         vm.prank(OPENER);
         m.nameOpeningRound(1);
 
@@ -392,6 +454,125 @@ contract SealedOpeningTest is Test {
             m.nameOpeningRound(1);
         }
         assertEq(m.openingRound(), 0);
+    }
+
+    // ---- the rules a round must meet to be named
+
+    function _refusedToName(SealedOpening m, bytes memory why) internal {
+        vm.prank(OPENER);
+        vm.expectRevert(why);
+        m.nameOpeningRound(4);
+        assertFalse(m.meetsOpeningRules(4));
+        assertEq(m.openingRound(), 0);
+    }
+
+    function test_the_module_reads_a_round_as_shoal_returns_it() public pure {
+        Shoal.Round memory r;
+        r.token = address(1);
+        r.creator = address(2);
+        r.minTickets = 3;
+        r.maxTickets = 4;
+        r.maxPerWallet = 5;
+        r.minWallets = 6;
+        r.claimDelay = 7;
+        r.parts = 8;
+        r.partInterval = 9;
+        r.backPerTicket = 10;
+        bytes memory answer = abi.encode(r);
+        ShoalRound memory m = abi.decode(answer, (ShoalRound));
+        assertEq(keccak256(abi.encode(m)), keccak256(answer));
+        assertEq(m.token, address(1));
+        assertEq(m.creator, address(2));
+        assertEq(m.minTickets, 3);
+        assertEq(m.maxTickets, 4);
+        assertEq(m.maxPerWallet, 5);
+        assertEq(m.minWallets, 6);
+        assertEq(m.claimDelay, 7);
+        assertEq(m.parts, 8);
+        assertEq(m.partInterval, 9);
+        assertEq(m.backPerTicket, 10);
+    }
+
+    function test_the_rules_are_fixed_in_the_code() public view {
+        assertEq(module.MIN_WALLETS(), 10);
+        assertEq(module.MAX_SHARE_DIVISOR(), 10);
+        assertEq(module.MIN_PARTS(), 2);
+        assertEq(module.MIN_RELEASE_TIME(), 1 hours);
+        assertTrue(module.meetsOpeningRules(1));
+    }
+
+    function test_a_round_that_fewer_than_ten_wallets_can_fill_cannot_be_named() public {
+        SealedOpening m = _fresh();
+        bytes4 why = SealedOpening.OpeningRoundNeedsMoreWallets.selector;
+        // No floor on wallets at all, then one short of ten.
+        rounds.setTerms(4, 30, 3, 0, 0, 2, 1 hours);
+        _refusedToName(m, abi.encodeWithSelector(why, uint32(0), uint32(10)));
+        rounds.setTerms(4, 30, 3, 9, 0, 2, 1 hours);
+        _refusedToName(m, abi.encodeWithSelector(why, uint32(9), uint32(10)));
+        rounds.setTerms(4, 30, 3, 10, 0, 2, 1 hours);
+        vm.prank(OPENER);
+        m.nameOpeningRound(4);
+        assertEq(m.openingRound(), 4);
+    }
+
+    function test_a_round_where_one_wallet_may_hold_more_than_a_tenth_cannot_be_named() public {
+        SealedOpening m = _fresh();
+        bytes4 why = SealedOpening.OpeningRoundWalletShareTooLarge.selector;
+        // No cap per wallet.
+        rounds.setTerms(4, 30, 0, 10, 0, 2, 1 hours);
+        _refusedToName(m, abi.encodeWithSelector(why, uint32(0), uint32(30)));
+        // A cap of three where the round buys with 29 tickets: three is more than a tenth of them.
+        rounds.setTerms(4, 29, 3, 10, 0, 2, 1 hours);
+        _refusedToName(m, abi.encodeWithSelector(why, uint32(3), uint32(29)));
+        // Fewer than ten tickets cannot meet it with any cap.
+        rounds.setTerms(4, 9, 1, 10, 0, 2, 1 hours);
+        _refusedToName(m, abi.encodeWithSelector(why, uint32(1), uint32(9)));
+        // One ticket a wallet and ten tickets: the smallest round that can be named.
+        rounds.setTerms(4, 10, 1, 10, 0, 2, 1 hours);
+        vm.prank(OPENER);
+        m.nameOpeningRound(4);
+    }
+
+    function test_a_round_that_releases_shares_at_once_cannot_be_named() public {
+        SealedOpening m = _fresh();
+        bytes4 why = SealedOpening.OpeningRoundReleasesTooFast.selector;
+        // One part, however late it opens.
+        rounds.setTerms(4, 30, 3, 10, 1 days, 1, 0);
+        _refusedToName(m, abi.encodeWithSelector(why, uint8(1), uint256(1 days)));
+        // Two parts, the last a second short of an hour after the buy.
+        rounds.setTerms(4, 30, 3, 10, 0, 2, 1 hours - 1);
+        _refusedToName(m, abi.encodeWithSelector(why, uint8(2), uint256(1 hours - 1)));
+        rounds.setTerms(4, 30, 3, 10, 600, 3, 1499);
+        _refusedToName(m, abi.encodeWithSelector(why, uint8(3), uint256(600 + 2 * 1499)));
+        // The wait before the first part counts toward the hour.
+        rounds.setTerms(4, 30, 3, 10, 600, 3, 1500);
+        vm.prank(OPENER);
+        m.nameOpeningRound(4);
+    }
+
+    function testFuzz_only_a_round_that_meets_every_rule_is_named(
+        uint32 minTickets,
+        uint32 maxPerWallet,
+        uint32 minWallets,
+        uint32 claimDelay,
+        uint8 parts,
+        uint32 partInterval
+    ) public {
+        minTickets = uint32(bound(minTickets, 0, 4095));
+        maxPerWallet = uint32(bound(maxPerWallet, 0, 500));
+        minWallets = uint32(bound(minWallets, 0, 40));
+        claimDelay = uint32(bound(claimDelay, 0, 2 hours));
+        parts = uint8(bound(parts, 1, 8));
+        partInterval = uint32(bound(partInterval, 0, 2 hours));
+        SealedOpening m = _fresh();
+        rounds.setTerms(4, minTickets, maxPerWallet, minWallets, claimDelay, parts, partInterval);
+        bool meets = minWallets >= 10 && maxPerWallet != 0 && uint256(maxPerWallet) * 10 <= minTickets && parts >= 2
+            && uint256(claimDelay) + uint256(parts - 1) * partInterval >= 1 hours;
+        assertEq(m.meetsOpeningRules(4), meets);
+        vm.prank(OPENER);
+        if (!meets) vm.expectRevert();
+        m.nameOpeningRound(4);
+        assertEq(m.openingRound(), meets ? 4 : 0);
     }
 
     function test_until_a_round_is_named_nothing_buys() public {

@@ -11,14 +11,17 @@ export function Home() {
   const { data, error } = useRounds()
   const now = useNow()
   const [all, setAll] = useState(false)
-  // Rounds that still take tickets or wait for their buy come first. Finished runs of the live demo all look alike:
-  // the newest stays, the rest are folded away.
+  // What a visitor came to see comes first: the launch that was run in full, then rounds that still take tickets or
+  // wait for their buy, then rounds that bought. Rounds that closed without a buy, and all but the newest finished
+  // run of the live demo, are folded away, however many visitors open.
   const demoOpener = network.demo ? privateKeyToAccount(network.demo.wallets[0]!).address.toLowerCase() : null
+  const pinned = (r: RoundView) => network.launchRound !== undefined && Number(r.id) === network.launchRound
   const live = (r: RoundView) => ['Open', 'Ready'].includes(liveState(r, now))
-  const sorted = [...(data ?? [])].sort((a, b) => Number(live(b)) - Number(live(a)) || Number(b.id - a.id))
-  const demoRuns = sorted.filter((r) => !live(r) && r.creator.toLowerCase() === demoOpener)
-  const runs = demoRuns.slice(1)
-  const shown = all ? sorted : sorted.filter((r) => !runs.includes(r))
+  const rank = (r: RoundView) => (pinned(r) ? 0 : live(r) ? 1 : 2)
+  const sorted = [...(data ?? [])].sort((a, b) => rank(a) - rank(b) || Number(b.id - a.id))
+  const demoRuns = sorted.filter((r) => !live(r) && !pinned(r) && r.creator.toLowerCase() === demoOpener)
+  const older = sorted.filter((r) => !pinned(r) && !live(r) && (!r.bought || demoRuns.indexOf(r) > 0))
+  const shown = all ? sorted : sorted.filter((r) => !older.includes(r))
   return (
     <>
       <section className="hero">
@@ -61,18 +64,18 @@ export function Home() {
         <>
           <div className="grid-3" data-testid="rounds">
             {shown.map((r) => (
-              <RoundCard key={r.id.toString()} r={r} now={now} />
+              <RoundCard key={r.id.toString()} r={r} now={now} pinned={pinned(r)} />
             ))}
           </div>
-          {runs.length > 0 && (
-            <p className="small muted" style={{ marginTop: 14 }}>
+          {shown.length === 0 && <div className="empty">No round is open right now.</div>}
+          {older.length > 0 && (
+            <p className="small muted" style={{ marginTop: 14 }} data-testid="rounds-older">
               {all
-                ? `Showing all ${data.length} rounds, `
-                : `${runs.length} finished run${runs.length === 1 ? '' : 's'} of the live demo ${runs.length === 1 ? 'is' : 'are'} not shown. `}
+                ? `Showing all ${data.length} rounds. `
+                : `${older.length} older round${older.length === 1 ? ' is' : 's are'} not shown: rounds that closed without a buy, and earlier runs of the live demo. `}
               <button type="button" className="btn small" onClick={() => setAll(!all)} data-testid="rounds-all">
-                {all ? 'hide the runs of the live demo' : 'Show them'}
+                {all ? 'Hide older' : 'Show older'}
               </button>
-              {all ? '.' : ''}
             </p>
           )}
         </>
@@ -111,7 +114,7 @@ export function Home() {
   )
 }
 
-function RoundCard({ r, now }: { r: RoundView; now: number }) {
+function RoundCard({ r, now, pinned }: { r: RoundView; now: number; pinned: boolean }) {
   const state = liveState(r, now)
   const pot = r.ticketSize * BigInt(r.tickets)
   const left =
@@ -120,16 +123,25 @@ function RoundCard({ r, now }: { r: RoundView; now: number }) {
       : state === 'Ready'
         ? `Buy within ${duration(Number(r.executeEnd) - now)}`
         : state === 'Bought'
-          ? `${r.spent} of ${claimsInAll(r)} claimed`
+          ? r.spent === claimsInAll(r)
+            ? 'Every share claimed'
+            : `${r.spent} claim${r.spent === 1 ? '' : 's'} made so far`
           : `${r.spent} of ${r.tickets} paid back`
   const fill =
     state === 'Open' || state === 'Ready'
       ? Math.min(100, (r.tickets / Math.max(r.minTickets, 1)) * 100)
-      : r.tickets === 0
-        ? 0
-        : (r.spent / (state === 'Bought' ? claimsInAll(r) : r.tickets)) * 100
+      : state === 'Bought'
+        ? 100
+        : r.tickets === 0
+          ? 0
+          : (r.spent / r.tickets) * 100
   return (
     <a className="card round-card stack" href={`#/round/${r.id}`} data-testid={`round-card-${r.id}`}>
+      {pinned && (
+        <div className="small pinned" data-testid="round-pinned">
+          The sealed launch, run in full
+        </div>
+      )}
       <div className="row between">
         <TokenBadge symbol={r.tokenInfo.symbol} name={r.tokenInfo.name} address={r.token} />
         <StatePill state={state} />

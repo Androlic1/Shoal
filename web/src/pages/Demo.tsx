@@ -35,6 +35,12 @@ const WINDOW = 50
 const GAS_ROOM = parseEther('0.0004')
 const TOTAL = COUNTS.reduce((a, b) => a + b, 0)
 
+/// A ticket size, in the native coin, that a round with real money might use.
+const REAL_SIZE = 10n ** 17n
+/// Why the gift takes so much of a claim here, and what the relayer would keep at a realistic ticket size.
+function atRealSize(feeBps: number, gift: bigint): string {
+  return `The gift is a fixed amount of coin, so it weighs on this demo's ticket of ${amount(SIZE)} ${network.currency}; with a ticket of ${amount(REAL_SIZE)} ${network.currency} the relayer would keep about ${percent((gift * 125n) / 100n + (REAL_SIZE * BigInt(feeBps)) / 10_000n, REAL_SIZE)}.`
+}
 /// A part of a whole in percent, to one decimal: "6.2%".
 function percent(part: bigint, whole: bigint): string {
   return whole === 0n ? '0%' : `${(Number((part * 1_000n + whole / 2n) / whole) / 10).toFixed(1).replace(/\.0$/, '')}%`
@@ -210,7 +216,9 @@ export function DemoPage() {
       const feeLine =
         `The relayer keeps ${amount(quote.fee, info.decimals)} ${info.symbol} of each claim, ${percent(quote.fee, round.tokensPerTicket)} of it: ` +
         `${percent(plain.fee, round.tokensPerTicket)} as its fee` +
-        (quote.gift > 0n ? ` and ${percent(quote.fee - plain.fee, round.tokensPerTicket)} for the ${amount(quote.gift)} ${network.currency} it adds to each new address.` : '.')
+        (quote.gift > 0n
+          ? ` and ${percent(quote.fee - plain.fee, round.tokensPerTicket)} for the ${amount(quote.gift)} ${network.currency} it adds to each new address. ${atRealSize(rinfo.feeBps, quote.gift)}`
+          : '.')
       setFee(feeLine)
       const tickets = await readTickets(publicClient, network.shoal, id)
       const receivers: Address[] = []
@@ -286,7 +294,7 @@ export function DemoPage() {
               {fee ??
                 `Each claim goes through the relayer. Its own fee is ${terms.feeBps / 100}% of the claim${
                   terms.gift > 0n
-                    ? `, and it adds ${amount(terms.gift)} ${network.currency} to each new address for network fees, paid for in tokens: about ${percent((terms.gift * 125n) / 100n + (SIZE * BigInt(terms.feeBps)) / 10_000n, SIZE)} of each claim in all at this demo's small ticket size.`
+                    ? `, and it adds ${amount(terms.gift)} ${network.currency} to each new address for network fees, paid for in tokens: about ${percent((terms.gift * 125n) / 100n + (SIZE * BigInt(terms.feeBps)) / 10_000n, SIZE)} of each claim in all. ${atRealSize(terms.feeBps, terms.gift)}`
                     : '.'
                 } The contract never lets a relayer take more than 10%.`}
             </p>

@@ -81,6 +81,23 @@ export function Copy({ text, label = 'Copy' }: { text: string; label?: string })
   )
 }
 
+/// An address in full, for when it has to be pasted somewhere, with a button that copies it.
+export function FullAddress({ address, label, testid }: { address: string; label: string; testid?: string }) {
+  const url = addressUrl(address)
+  return (
+    <div className="full-address" data-testid={testid}>
+      <span className="small muted">{label}</span>
+      <code>{address}</code>
+      <Copy text={address} label="Copy address" />
+      {url && (
+        <a href={url} target="_blank" rel="noreferrer" className="small">
+          Explorer ↗
+        </a>
+      )}
+    </div>
+  )
+}
+
 // ------------------------------------------------------------------ modal
 
 export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {

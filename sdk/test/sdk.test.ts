@@ -696,6 +696,36 @@ describe('a sealed launch', () => {
   })
 })
 
+describe('the rules for an opening round', () => {
+  const good = { minTickets: 30, maxPerWallet: 3, minWallets: 10, claimDelay: 0, parts: 2, partInterval: 3600 }
+
+  it('are the numbers the module is built with', () => {
+    expect(sdk.OPENING_RULES).toEqual({ minWallets: 10, shareDivisor: 10, minParts: 2, minReleaseTime: 3600 })
+    expect(sdk.openingRuleBroken(good)).toBeNull()
+    // The smallest round that meets them: ten wallets, one ticket each.
+    expect(sdk.openingRuleBroken({ ...good, minTickets: 10, maxPerWallet: 1 })).toBeNull()
+  })
+
+  it('refuse a round that fewer than ten wallets can fill', () => {
+    expect(sdk.openingRuleBroken({ ...good, minWallets: 9 })).toContain('at least 10 different wallets')
+    expect(sdk.openingRuleBroken({ ...good, minWallets: 0 })).toContain('at least 10 different wallets')
+  })
+
+  it('refuse a round in which one wallet may hold more than a tenth', () => {
+    expect(sdk.openingRuleBroken({ ...good, maxPerWallet: 0 })).toContain('limit per wallet')
+    expect(sdk.openingRuleBroken({ ...good, minTickets: 29 })).toContain('must be 30 or more')
+    expect(sdk.openingRuleBroken({ ...good, maxPerWallet: 4 })).toContain('must be 40 or more')
+  })
+
+  it('refuse a round that pays every share at once, or all of it within the hour', () => {
+    expect(sdk.openingRuleBroken({ ...good, parts: 1, partInterval: 0, claimDelay: 86_400 })).toContain('at least 2 parts')
+    expect(sdk.openingRuleBroken({ ...good, partInterval: 3599 })).toContain('an hour or more')
+    // The wait before the first part counts toward the hour.
+    expect(sdk.openingRuleBroken({ ...good, parts: 3, partInterval: 1500, claimDelay: 600 })).toBeNull()
+    expect(sdk.openingRuleBroken({ ...good, parts: 3, partInterval: 1499, claimDelay: 600 })).toContain('an hour or more')
+  })
+})
+
 describe('the signer of sealed launches', () => {
   const key = keccak256('0x02')
   const launchSigner = privateKeyToAccount(key)
@@ -771,6 +801,8 @@ describe('the signer of sealed launches', () => {
     await expect(desk({ createEnabled: false })).rejects.toThrow('preset is not open')
     await expect(desk({ noModule: true })).rejects.toThrow('not the sealed-opening module')
     await expect(desk({ tag: 'module.trade.bonding_v1' })).rejects.toThrow('not the sealed-opening module')
+    // A preset still on the module as it was before the rules for an opening round is a sealed launch too.
+    await expect(desk({ tag: sdk.SEALED_OPENING_TAG_BEFORE_RULES })).resolves.toMatchObject({ chainId: 97 })
     await expect(desk({ shoal: OTHER })).rejects.toThrow('not the sealed-opening module')
     await expect(desk({ signer: RELAYER })).rejects.toThrow("does not take this signer's signature")
     await expect(desk({ signer: RELAYER })).rejects.toThrow(sdk.LaunchRefused)

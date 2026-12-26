@@ -14,6 +14,37 @@ interface IShoalRounds {
     function openerOf(uint256 id) external view returns (address token, address creator);
     /// 0 none, 1 open, 2 ready, 3 bought, 4 failed.
     function stateOf(uint256 id) external view returns (uint8);
+    function roundOf(uint256 id) external view returns (ShoalRound memory);
+}
+
+/// A round as Shoal's `roundOf` returns it. The module reads the terms the
+/// round was opened with, none of which Shoal lets anyone change.
+struct ShoalRound {
+    address token;
+    address core;
+    address quote;
+    address creator;
+    address runner;
+    uint64 commitEnd;
+    uint64 executeEnd;
+    uint32 minTickets; // the buy is made only if at least this many tickets are sold
+    uint32 maxTickets;
+    uint32 maxPerWallet; // the most tickets one wallet may buy; zero for no limit
+    uint32 minWallets; // the buy is made only if at least this many wallets took tickets
+    uint32 wallets;
+    uint32 tickets;
+    uint32 spent;
+    bool bought;
+    uint32 invited;
+    uint32 invitations;
+    uint32 claimDelay; // seconds after the buy before the first part can be claimed
+    uint8 parts; // a ticket's share is released in this many equal parts
+    uint32 partInterval; // seconds between one part and the next
+    uint64 boughtAt;
+    uint256 ticketSize;
+    uint256 minTokensPerTicket;
+    uint256 tokensPerTicket;
+    uint256 backPerTicket;
 }
 
 /// @title SealedOpening
@@ -32,9 +63,32 @@ interface IShoalRounds {
 /// every other buyer: a wallet, a round on Shoal opened by someone else, and
 /// any other round of the opener's own. There is no key that can lift or
 /// extend the seal, and none that can move it to another round.
+///
+/// Not every round can be named. A sealed launch hands the whole first buy
+/// to one round, so the module accepts only a round whose own terms, which
+/// Shoal enforces and nobody can change, keep that buy from being a few
+/// wallets' and from being sold at once:
+///   - the round buys only if at least MIN_WALLETS different wallets took tickets;
+///   - no wallet may take more than one part in MAX_SHARE_DIVISOR of the
+///     fewest tickets the round buys with, so of any round that buys;
+///   - a ticket's share is released in at least MIN_PARTS equal parts, the
+///     last of them no sooner than MIN_RELEASE_TIME after the buy.
+/// A wallet is not a person: one owner can hold many wallets, and these
+/// rules do not stop that. They set what it takes, and the wallets that paid
+/// for tickets stay public on Shoal for anyone to examine.
 contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     /// The longest a launch may stay sealed.
     uint64 public constant MAX_SEALED_TIME = 14 days;
+
+    /// The fewest different wallets an opening round must need before it buys.
+    uint32 public constant MIN_WALLETS = 10;
+    /// No wallet may take more than one part in this many of the fewest
+    /// tickets an opening round buys with: a tenth.
+    uint32 public constant MAX_SHARE_DIVISOR = 10;
+    /// The fewest equal parts an opening round releases a ticket's share in.
+    uint8 public constant MIN_PARTS = 2;
+    /// The last part of a share opens no sooner than this after the buy.
+    uint32 public constant MIN_RELEASE_TIME = 1 hours;
 
     /// Returned to the Core as the reason for a refusal.
     error SealedUntilTheOpeningRound(uint64 sealedUntil);
@@ -42,6 +96,9 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     error OpeningRoundAlreadyNamed(uint256 id);
     error NotTheOpenersRoundForThisToken();
     error RoundIsNotSelling();
+    error OpeningRoundNeedsMoreWallets(uint32 minWallets, uint32 needed);
+    error OpeningRoundWalletShareTooLarge(uint32 maxPerWallet, uint32 minTickets);
+    error OpeningRoundReleasesTooFast(uint8 parts, uint256 lastPartAfter);
 
     /// The opener named the one round whose buy opens the launch.
     event OpeningRoundNamed(uint256 indexed id);
@@ -99,23 +156,55 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     }
 
     function descriptor() external view override returns (bytes8 tagId, string memory tag, string memory version) {
-        tag = "module.trade.shoal_sealed_opening_v2";
+        tag = "module.trade.shoal_sealed_opening_v3";
         return (bytes8(keccak256(bytes(tag))), tag, _moduleVersion);
     }
 
     /// Names the opening round. Only the opener may, only once, and only a
     /// round that the opener created on Shoal for this token and whose
     /// tickets are still being sold: a round that has closed, bought or
-    /// failed cannot be named. If the named round later fails, no other round
-    /// takes its place, and the token opens when the sealed time runs out.
+    /// failed cannot be named. The round's terms must also meet the rules for
+    /// an opening round, see `meetsOpeningRules`. If the named round later
+    /// fails, no other round takes its place, and the token opens when the
+    /// sealed time runs out.
     function nameOpeningRound(uint256 id) external {
         if (msg.sender != opener) revert NotTheOpener();
         if (openingRound != 0) revert OpeningRoundAlreadyNamed(openingRound);
         (address token, address creator) = IShoalRounds(shoal).openerOf(id);
         if (id == 0 || token != boundToken || creator != opener) revert NotTheOpenersRoundForThisToken();
         if (IShoalRounds(shoal).stateOf(id) != ROUND_OPEN) revert RoundIsNotSelling();
+        _checkOpeningRules(IShoalRounds(shoal).roundOf(id));
         openingRound = id;
         emit OpeningRoundNamed(id);
+    }
+
+    /// Whether a round's terms meet the rules for an opening round. Says
+    /// nothing of who opened it or for which token.
+    function meetsOpeningRules(uint256 id) external view returns (bool) {
+        ShoalRound memory r = IShoalRounds(shoal).roundOf(id);
+        return r.minWallets >= MIN_WALLETS && _shareIsCapped(r) && r.parts >= MIN_PARTS
+            && _lastPartAfter(r) >= MIN_RELEASE_TIME;
+    }
+
+    function _checkOpeningRules(ShoalRound memory r) private pure {
+        if (r.minWallets < MIN_WALLETS) revert OpeningRoundNeedsMoreWallets(r.minWallets, MIN_WALLETS);
+        if (!_shareIsCapped(r)) revert OpeningRoundWalletShareTooLarge(r.maxPerWallet, r.minTickets);
+        if (r.parts < MIN_PARTS || _lastPartAfter(r) < MIN_RELEASE_TIME) {
+            revert OpeningRoundReleasesTooFast(r.parts, _lastPartAfter(r));
+        }
+    }
+
+    /// A cap per wallet is set, and ten wallets at the cap cannot hold more
+    /// than the fewest tickets the round buys with. So the round sells at
+    /// least ten tickets, and no wallet holds more than a tenth of a round
+    /// that buys.
+    function _shareIsCapped(ShoalRound memory r) private pure returns (bool) {
+        return r.maxPerWallet != 0 && uint256(r.maxPerWallet) * MAX_SHARE_DIVISOR <= r.minTickets;
+    }
+
+    /// Seconds from the buy to the moment the last part of a share opens.
+    function _lastPartAfter(ShoalRound memory r) private pure returns (uint256) {
+        return uint256(r.claimDelay) + (r.parts == 0 ? 0 : uint256(r.parts - 1) * r.partInterval);
     }
 
     /// Whether the opening round has made its buy. From then on the launch is

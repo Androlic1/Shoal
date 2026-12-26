@@ -2,6 +2,16 @@
 
 This file goes through Shoal the way an attacker would: what there is to take or to learn, who might try, what each of them can do, and what stops them or does not. The [README](README.md#what-is-hidden-and-from-whom) has the short version. [LIMITS.md](LIMITS.md) lists what Shoal does not do.
 
+## Summary
+
+- **What is hidden.** Which paying wallet stands behind an address that received a share. Who paid, how many tickets, the one buy, its price and every receiving address are public.
+- **How.** Equal tickets, one buy for all, and at claim a Semaphore proof of "one of this round's tickets". Shoal adds no cryptography. The contract has no owner, no upgrade and no pause.
+- **How well.** A claim hides among the tickets of its round and no better. Wallets are not people: wallets funded from one source count as one owner. Timing, the choice of relayer and what a new address does next all narrow the guess ([What narrows the guess](#what-narrows-the-guess)).
+- **What was measured, and on whose wallets.** A program plays the observer with public data only. Its run on the test network used the author's own wallets and one relayer run by the author. It shows what the chain gives away about a round of that shape, not how a crowd of strangers behaves ([The observer, run](#the-observer-run)).
+- **Who is trusted.** The chain, OpenFour's Core, Semaphore's setup, the token, and the browser that holds the ticket key. A relayer sees an internet address and a receiving address, never the ticket. It can refuse or delay a claim; it cannot redirect or take one.
+- **The hardest objection: hidden holders help insiders.** A team could fill its own sealed launch and sell from addresses nobody can tie to it, and anyone could pass coin through a token of their own. The token's module names an opening round only if it needs at least 10 wallets, lets no wallet take more than a tenth, and pays shares in parts over at least an hour; the wallets that paid stay public. That sets a cost and leaves a record. It does not prove ten people ([Misuse](#misuse)).
+- **Not done.** No external audit, no identity check or third-party allowlist, no second relayer, no Tor endpoint ([LIMITS.md](LIMITS.md)).
+
 ## What is protected
 
 1. **The money.** Tickets paid into a round, the tokens the round bought, and what the buy left unspent. All rounds keep their money in the one contract.
@@ -45,16 +55,33 @@ The test that shows each of these stopped is named in [docs/THREAT_TESTS.md](doc
 
 ### Someone who wants the relayer's coin
 
-A relayer pays gas for strangers. The attacks are requests that cost it more than they pay: a recipient contract that burns gas when paid, a request that passes a check and fails when sent, a round with tickets too small to cover gas, a gift priced too low. The relayer prices its fee by what OpenFour would pay for the tokens now, with a margin on the gift; fixes and caps the gas before sending; refuses recipients that need more; and refuses rounds too small to serve. The end-to-end test includes a recipient built to burn gas. A relayer serves rounds paid in another asset only if it does not charge for gas, because a sale on OpenFour then pays in that asset and says nothing about the price of gas.
+A relayer pays gas for strangers. The attacks are requests that cost it more than they pay: a recipient contract that burns gas when paid, a request that passes a check and fails when sent, a round with tickets too small to cover gas, a gift priced too low.
 
-A relayer can also sign the creation of a sealed launch, where a developer-owned test set's OpenFour Core has been told to take its signing key. That key signs and holds nothing: no coin, no role on the Core or the Registry, no part in any round. The relayer writes what it signs itself, from a name, a symbol, a sealed time and the address of the wallet that will send the creation: this deployment's SealedOpening preset and amounts, with that wallet as opener, valid for a quarter of an hour and for that wallet only. It answers on a test network only, checks before each signature that the preset's trade module is the SealedOpening module of this Shoal contract, and signs a set number an hour for one address and in all. Whoever held the key could create tokens of any preset on that set under any name; no ticket, token or coin of anyone depends on it, and the Core's owner can name another signer at any time. On OpenFour's own set the signer is OpenFour's and no relayer signs.
+The relayer prices its fee by what OpenFour would pay for the tokens now, with a margin on the gift; fixes and caps the gas before sending; refuses recipients that need more; and refuses rounds too small to serve. The end-to-end test includes a recipient built to burn gas.
 
-A relayer that also makes buys pays the gas of a whole buy. It makes them only for rounds that named it as runner, tries a round once a minute however the round's number is written, makes no more than a set number of buys an hour, and uses a key of its own for buys whenever it sends them privately, so that a buy that a private endpoint is slow to land neither holds up claims nor takes their place. A request that cannot lead to a buy, such as one for a round whose price limit cannot be met, sends nothing and does not count against the hour. It waits half a minute for such a buy and then gives up; the transaction it signed can still land later.
+A relayer serves rounds paid in another asset only if it does not charge for gas, because a sale on OpenFour then pays in that asset and says nothing about the price of gas.
+
+A relayer can also sign the creation of a sealed launch, where a developer-owned test set's OpenFour Core has been told to take its signing key. That key signs and holds nothing: no coin, no role on the Core or the Registry, no part in any round.
+
+The relayer writes what it signs itself, from a name, a symbol, a sealed time and the address of the wallet that will send the creation: this deployment's SealedOpening preset and amounts, with that wallet as opener, valid for a quarter of an hour and for that wallet only.
+
+It answers on a test network only, checks before each signature that the preset's trade module is the SealedOpening module of this Shoal contract, and signs a set number an hour for one address and in all. Whoever held the key could create tokens of any preset on that set under any name; no ticket, token or coin of anyone depends on it, and the Core's owner can name another signer at any time.
+
+On OpenFour's own set the signer is OpenFour's and no relayer signs.
+
+A relayer that also makes buys pays the gas of a whole buy. It makes them only for rounds that named it as runner, tries a round once a minute however the round's number is written, makes no more than a set number of buys an hour, and uses a key of its own for buys whenever it sends them privately, so that a buy that a private endpoint is slow to land neither holds up claims nor takes their place.
+
+A request that cannot lead to a buy, such as one for a round whose price limit cannot be met, sends nothing and does not count against the hour. It waits half a minute for such a buy and then gives up; the transaction it signed can still land later.
 
 ### A trader who sees the round coming
 
 - **Buys before the round's buy and sells after it.** The buy is one public transaction, and the round's size is public before it. The price limit is the least every ticket accepts; past it the buy is not made and tickets are paid back in full. Inside the limit a sandwich is possible. A launch made with the SealedOpening module has no one in front: OpenFour refuses every buy before the opening round's.
-- **Wraps the buy in its own trade.** Because anyone may make the buy, a contract can buy, call the round's buy and sell in one transaction, without ever seeing a pending transaction; a private send alone does not stop that. A round can therefore name a runner, the only address that may make the buy for the first five minutes after the sale closes. A relayer that is the runner and hands the buy only to a private transaction endpoint leaves nothing to wrap and nothing to see before the block, at the price of trusting that endpoint not to leak. A trader can still buy before the close and sell after the round's buy in separate transactions, holding the position in between, or hold the price past the limit for the runner's five minutes and wrap the buy afterwards. The price limit bounds what the round loses in every case, so a round that wants little taken sets its limit close to the quote. If the runner does not act in its five minutes, anyone may make the buy.
+- **Wraps the buy in its own trade.** Because anyone may make the buy, a contract can buy, call the round's buy and sell in one transaction, without ever seeing a pending transaction; a private send alone does not stop that. A round can therefore name a runner, the only address that may make the buy for the first five minutes after the sale closes.
+
+  A relayer that is the runner and hands the buy only to a private transaction endpoint leaves nothing to wrap and nothing to see before the block, at the price of trusting that endpoint not to leak. A trader can still buy before the close and sell after the round's buy in separate transactions, holding the position in between, or hold the price past the limit for the runner's five minutes and wrap the buy afterwards.
+
+  The price limit bounds what the round loses in every case, so a round that wants little taken sets its limit close to the quote. If the runner does not act in its five minutes, anyone may make the buy.
+
 - **Chooses the moment of the buy.** Anyone can make the buy, inside a window the round fixed, after the runner's five minutes if the round named one. The limit holds whoever does.
 - **Makes the buy fail on purpose** by pushing the price past the limit for the whole window. Costs the attacker the price move for as long as it lasts; tickets are paid back in full.
 
@@ -82,7 +109,13 @@ A relayer that also makes buys pays the gas of a whole buy. It makes them only f
 - **Invites wallets of their own.** The opener writes the list and can add to it until the sale closes, their own wallets included. Nothing in the contract tells an invited stranger from the opener's second wallet. What the list gives is a public record of who could take part, set before anyone pays and never shortened; where the coin of those wallets first came from is public too, and the observer groups them by it.
 - **Learns who came by private invitation.** The opener knows which person sent which code. The chain does not say which code a paying wallet used, so the opener learns it only by elimination: with one invitation given out, or with every invitation used, there is nothing left to guess. The opener can also list codes of their own; as with addresses, nothing tells an invited stranger from the opener.
 - **Invites exactly as many wallets as the round needs.** If the floor is 16 wallets and 16 are invited, one that does not come fails the round. Tickets are paid back; an opener who wants the round to buy invites more than the floor.
-- **Buys ahead of their own launch through a second round.** The opener of a sealed launch could open a small second round for the token, with no list, make its buy first, and so hold tokens at addresses nobody can tie to them before the announced round has bought; the same buy would open the token to everyone while the announced round is still selling. The module therefore lets one round and no other make the first buy. The opener names it once on the token's module (`nameOpeningRound`), it must be the opener's own round for that token and still selling, and it can never be changed; `openingRound` gives it to anyone, and the site says on every round of a sealed token whether it is that round. Until a round is named nothing buys. A buyer checks before paying that the round they are paying into is the named one: a round that is not named cannot buy while the seal lasts, so its tickets would be paid back, not bought early. If the named round fails, no round takes its place and the token opens when the sealed time runs out.
+- **Buys ahead of their own launch through a second round.** The opener of a sealed launch could open a small second round for the token, with no list, make its buy first, and so hold tokens at addresses nobody can tie to them before the announced round has bought; the same buy would open the token to everyone while the announced round is still selling. The module therefore lets one round and no other make the first buy.
+
+  The opener names it once on the token's module (`nameOpeningRound`), it must be the opener's own round for that token and still selling, and it can never be changed; `openingRound` gives it to anyone, and the site says on every round of a sealed token whether it is that round. Until a round is named nothing buys.
+
+  A buyer checks before paying that the round they are paying into is the named one: a round that is not named cannot buy while the seal lasts, so its tickets would be paid back, not bought early. If the named round fails, no round takes its place and the token opens when the sealed time runs out.
+
+- **Takes its own sealed launch with a few wallets.** The module names an opening round only if it needs at least 10 different wallets, lets no wallet take more than a tenth of it, and releases shares in parts over at least an hour. The opener can still hold ten wallets; see [Misuse](#an-insider-launch) for what the rules do and do not stop.
 - **Launches a token that looks sealed and is not.** A creator could write a module of their own that lets a chosen wallet in first. SealedOpening cannot be pointed at another contract: the Shoal it obeys is fixed in its code, so a token whose trade module is the registered SealedOpening is sealed by this Shoal. The site says "sealed" only for that module.
 
 ### A hostile token, or a hostile asset it is priced in
@@ -103,7 +136,9 @@ Which ticket a claim used is hidden by a hash and by the zero-knowledge property
 
 ### A look-alike site
 
-By default the ticket key comes from one wallet signature over a fixed text that names the chain and the contract. Whoever gets that signature holds the key: they can claim the tickets to an address of their own. A site that imitates this one and asks for the same signature would get it. The text says where it may be signed, and a wallet shows the site that asks, but nothing stops a person from signing. A key file made from random bytes does not depend on a signature and cannot be asked for this way; it has to be kept. The default also assumes that the wallet gives the same signature for the same text every time. Ordinary wallets do. A smart-contract wallet or a signer that splits the key between parties may not, and its owner should use a key file, because a second device would not find the tickets.
+By default the ticket key comes from one wallet signature over a fixed text that names the chain and the contract. Whoever gets that signature holds the key: they can claim the tickets to an address of their own. A site that imitates this one and asks for the same signature would get it. The text says where it may be signed, and a wallet shows the site that asks, but nothing stops a person from signing.
+
+A key file made from random bytes does not depend on a signature and cannot be asked for this way; it has to be kept. The default also assumes that the wallet gives the same signature for the same text every time. Ordinary wallets do. A smart-contract wallet or a signer that splits the key between parties may not, and its owner should use a key file, because a second device would not find the tickets.
 
 ### Another page on the same web address, or someone at the computer
 
@@ -114,11 +149,19 @@ The site keeps the ticket key, and the keys of receiving addresses it made, in t
 A claim hides among the tickets of its round, and no better than that.
 
 - **A small or lopsided round.** If one wallet took nine of ten tickets, nine of ten claims are that wallet's. With `n` tickets of which a wallet took `k`, a claim is that wallet's with chance `k/n` before anything else is known. Every round page shows the two numbers. The opener can set both a cap per wallet and a least number of wallets, and the contract keeps to them.
-- **Timing.** A claim minutes after a purchase, or the first claim after the buy, stands out. A relayer can hold a claim and send it at a random moment within a span the holder names, which takes the holder's own clock out of the chain's record. It does not hide the time from the relayer, and in a round with few claims a random moment is still one of few. A round can also keep its shares back for a set time after the buy, so that nobody claims in the first minutes; claims handed to a relayer before that time are spread from the moment claims open. The delay sets an earliest time and nothing else: a claim sent by hand the minute claims open stands out as before.
+- **Timing.** A claim minutes after a purchase, or the first claim after the buy, stands out. A relayer can hold a claim and send it at a random moment within a span the holder names, which takes the holder's own clock out of the chain's record. It does not hide the time from the relayer, and in a round with few claims a random moment is still one of few.
+
+  A round can also keep its shares back for a set time after the buy, so that nobody claims in the first minutes; claims handed to a relayer before that time are spread from the moment claims open. The delay sets an earliest time and nothing else: a claim sent by hand the minute claims open stands out as before.
+
 - **What the new address does next.** Tokens sent to the paying wallet, or coin received from it, restore the link. The observer tool looks for the first; a plain transfer of coin shows in any explorer, and the tool says that it did not look. Several tickets claimed to one address are seen to belong together.
 - **An address that does nothing.** The reverse does not hold: an address that has not moved since it was paid has given an observer nothing to test, so "not tied" says little about it yet. The observer counts such addresses apart from those that have acted and are still not tied.
 - **Choices that split the crowd.** Which relayer sent a claim is public, and so is whether it carried a gift of coin. If most holders use one relayer and take the gift, a claim that does neither stands apart from them. The site uses the same relayer and the same gift for everyone by default. The observer counts the claims by relayer and by gift and marks a claim whose choice few others made.
-- **Addresses are not people.** The guess is counted over paying wallets. Wallets funded from one source are likely one owner, and a round of thirty wallets with one owner hides nothing among them. The observer finds the transaction that first gave each paying wallet coin, puts wallets with the same sender into one owner group, and gives the guess per group as well as per wallet. It says when that sender is the round's opener, its runner, a relayer of its claims or another paying wallet. A sender that is a contract or has sent a thousand transactions or more is taken for an exchange or a faucet and groups nobody; a first funding that cannot be read, or that came from inside a contract call, groups nobody either, and the report says how many wallets that leaves ungrouped. The grouping errs both ways: one person who funds wallets from an exchange is counted as several owners, and several people funded by one small wallet are counted as one.
+- **Addresses are not people.** The guess is counted over paying wallets. Wallets funded from one source are likely one owner, and a round of thirty wallets with one owner hides nothing among them. The observer finds the transaction that first gave each paying wallet coin, puts wallets with the same sender into one owner group, and gives the guess per group as well as per wallet.
+
+  It says when that sender is the round's opener, its runner, a relayer of its claims or another paying wallet. A sender that is a contract or has sent a thousand transactions or more is taken for an exchange or a faucet and groups nobody; a first funding that cannot be read, or that came from inside a contract call, groups nobody either, and the report says how many wallets that leaves ungrouped.
+
+  The grouping errs both ways: one person who funds wallets from an exchange is counted as several owners, and several people funded by one small wallet are counted as one.
+
 - **Parts sent to one address, or claimed in one sitting.** A round that pays in parts gives each ticket several claims. Sent to one address they are seen to be one holder's; sent to separate addresses within the same minute they can be read as one sitting. The site offers a new wallet for each claim first, says so when several go to one address, and a relayer can hold each claim and send it at a moment of its own.
 - **Sending the claim from the paying wallet.** The sender is public. The site warns before it.
 - **Coin for fees.** An address funded from the owner's wallet is linked to it. A claim can carry a gift of coin that the relayer adds and the proof signs, so the address never needs funding.
@@ -165,11 +208,27 @@ The list above is what we know of; `sdk/src/observer.ts` is that list as a progr
 
 In a round that pays shares in parts, each part is a payout of its own and its address is a receiver of its own. The program has no join for "parts of the same ticket", because nothing on the chain ties them: the marks of two parts of one ticket are unrelated numbers. It says so in its report. An address that took several claims is counted with the fewest tickets that explain them, which is the largest number of claims of one part it took; the time clue for a part is measured from that part's opening. Private invitations add no join either: a purchase with one shows the paying wallet as any purchase does.
 
-For every receiving address that nothing ties to a wallet it gives the best guess and how often such a guess is right: with `m` tickets on the address and `k` unclaimed-for tickets on a wallet, the wallet's weight is the number of ways to pick `m` of its `k`. It says what it did not look at: coin that reached a receiving address from inside another contract call needs a tracing node; whether a paying wallet was active on the chain around the time of a payout, and coin sent to a receiving address after it was paid, need an index of every transaction; and nothing off the chain is seen. The searches for an address's earlier state need a node that serves old state, and where it does not the program says so instead of reporting nothing found.
+For every receiving address that nothing ties to a wallet it gives the best guess and how often such a guess is right: with `m` tickets on the address and `k` unclaimed-for tickets on a wallet, the wallet's weight is the number of ways to pick `m` of its `k`.
 
-`scripts/observer-test.ts` sets it against a round of 30 wallets and 60 tickets on a copy of BNB Chain, with 25 tickets claimed to 23 addresses ([`docs/observer-crowd.json`](docs/observer-crowd.json)). Seven careless claims, one for each join in the table that ties, are each tied to their wallet. Of the sixteen addresses left, six have acted since and are not tied, and ten have done nothing. The 30 wallets were funded so that every grouping rule is met once, and the program finds 19 owner groups, the largest with 12 of the 60 tickets; twelve wallets whose first coin has no sender to see and two funded by a busy address are left alone. The best guess for a careful claim is right 5.7% of the time by wallet and 22.6% by owner group, where a blind guess among 30 wallets is right 3.3%. The gap between the first and the last is the wallets' unequal ticket counts, which are public; the gap to the second is what shared funding gives away. One claim through a second relayer, one sent directly and two without a gift are each reported as leads.
+It says what it did not look at: coin that reached a receiving address from inside another contract call needs a tracing node; whether a paying wallet was active on the chain around the time of a payout, and coin sent to a receiving address after it was paid, need an index of every transaction; and nothing off the chain is seen.
 
-On the test network the same program was run on round 5, the sealed launch, whose shares were paid in three parts: none of 72 receiving addresses tied, 24 that acted and are not tied, 48 that have done nothing yet, four owner groups of six wallets, and a best guess right 6.3% of the time by wallet and 25.0% by owner group against 4.2% blind ([`docs/observer-launch.json`](docs/observer-launch.json), [docs/TESTNET.md](docs/TESTNET.md#round-5-the-sealed-launch)). Nothing on the chain says which of the 72 claims are parts of one ticket. The 24 that acted were first sent more coin by the relayer's wallet, because the gift was too small for a transfer; the program does not read coin sent to an address after it was paid. All wallets of that round are the author's own. The round page runs the same program in the browser for any finished round.
+The searches for an address's earlier state need a node that serves old state, and where it does not the program says so instead of reporting nothing found.
+
+`scripts/observer-test.ts` sets it against a round of 30 wallets and 60 tickets on a copy of BNB Chain, with 25 tickets claimed to 23 addresses ([`docs/observer-crowd.json`](docs/observer-crowd.json)). Seven careless claims, one for each join in the table that ties, are each tied to their wallet. Of the sixteen addresses left, six have acted since and are not tied, and ten have done nothing.
+
+The 30 wallets were funded so that every grouping rule is met once, and the program finds 19 owner groups, the largest with 12 of the 60 tickets; twelve wallets whose first coin has no sender to see and two funded by a busy address are left alone.
+
+The best guess for a careful claim is right 5.7% of the time by wallet, where a blind guess among 30 wallets is right 3.3%; the gap is the wallets' unequal ticket counts, which are public. By owner group the best guess is right 22.6%, where a blind guess among 19 groups is right 5.3%; that gap is what shared funding gives away.
+
+One claim through a second relayer, one sent directly and two without a gift are each reported as leads.
+
+On the test network the same program was run on round 5, the sealed launch, whose shares were paid in three parts: none of 72 receiving addresses tied, 24 that acted and are not tied, 48 that have done nothing yet, four owner groups of six wallets, and a best guess right 6.3% of the time by wallet, where a blind guess among 24 wallets is right 4.2%, and 25.0% by owner group, which is no better than a blind guess among four equal groups ([`docs/observer-launch.json`](docs/observer-launch.json), [docs/TESTNET.md](docs/TESTNET.md#round-5-the-sealed-launch)).
+
+Nothing on the chain says which of the 72 claims are parts of one ticket. The 24 that acted were first sent more coin by the relayer's wallet, because the gift was too small for a transfer; the program does not read coin sent to an address after it was paid. The round page runs the same program in the browser for any finished round.
+
+What this run is, and is not. Every paying wallet, every funding wallet and every receiving address of that round is the author's own, and all 72 claims went through one relayer that the author runs. Nobody independent has tried to break it. The run shows what the chain records about a round of this shape; it does not show how strangers behave, and one relayer sees every claim's internet address and receiving address.
+
+The claims were spread at random over 50 minutes from each part's opening, and with 24 claims in 50 minutes that is still dense: 66 of the 72 payouts came within two minutes of another, and the program reports each of them. A real round would want a longer spread and more than one relayer.
 
 ## How anyone checks a round
 
@@ -185,8 +244,51 @@ On the test network the same program was run on round 5, the sealed launch, whos
 
 ## Misuse
 
-- **Passing money through.** A round that fails pays every ticket back to the wallet that paid for it and to no other address, so a round with terms that cannot be met moves nothing anywhere. What leaves a round for a new address is the token it bought, never the coin that was paid in, apart from the small unspent remainder of a ticket and a gift of coin for fees. A relayer can refuse what it is not allowed to serve, and a deployment that needs more runs a screening relayer and a site that lists only rounds it has checked; the contract leaves room for both and owns neither.
-- **Hiding insiders.** A team can buy its own launch through a round. That the round bought, how much and at what price stays public, and every ticket paid the same.
+Shoal hides who holds what a round bought. That serves a buyer who does not want to be followed, and it would serve someone with something to hide from the public as well. The two cases that matter are stated here as an opponent would state them.
+
+### An insider launch
+
+A team launches a token sealed and takes the tickets of its opening round with wallets of its own. After the buy it holds the whole first buy at addresses nobody can tie to it, and sells into the public as trading opens. No explorer shows "the creator sold".
+
+Three things stand against it.
+
+**Rules the token enforces.** The SealedOpening module names a round as the opening round only if the round's own terms meet all of these (`nameOpeningRound`, `meetsOpeningRules`):
+
+- at least 10 different wallets must take tickets, or the round does not buy;
+- no wallet may take more than a tenth of the fewest tickets the round buys with, so no wallet holds more than a tenth of a round that buys;
+- a ticket's share is released in two or more equal parts, the last no sooner than an hour after the buy.
+
+The module reads the terms from Shoal, which fixes them when the round is opened and holds every purchase and the buy to them. A round that does not meet them cannot be named, and a round that is not named cannot make the first buy. The numbers are constants in the module's code. No key changes them or lets a round past them.
+
+**A public record of who paid.** Which wallets paid for tickets, and for how many each, is public in every round, and so is where each wallet's first coin came from. The observer groups paying wallets by that source. The round's page says how many wallets paid and how many tickets the opener's own wallet took. Ten wallets funded from one source read as one owner to anyone who looks.
+
+**One price, and no way in ahead of the round.** Insiders in the round pay what everyone in it pays. A second round of the opener's cannot buy first, and nor can a wallet.
+
+Why these numbers. The wallet floor and the share ceiling are one bound seen from two sides: if no wallet may hold more than a tenth, a round needs ten. Ten is few enough for a small honest launch to find, and enough that "one wallet took the launch", or three, is ruled out by the contract and not by a promise. An hour is short. It keeps part of every ticket, half of it where shares come in two parts, out of the first hour of trading, which is when a new token on a bonding curve is most easily moved. A launchpad that lists the module can build it with larger numbers; they are four constants.
+
+What remains:
+
+- **Wallets are not people.** A team that prepares ten wallets with unrelated funding passes every rule, and the observer counts ten owners. The rules make an insider launch cost ten funded wallets and leave them on the record. They do not make it impossible, and nothing on a chain without identities can.
+- **The opener writes the list.** Where the round is by invitation, the ten can all be the opener's. The rules apply all the same; the list adds nothing against its own author.
+- **The sale is not tied to the purchase.** Once shares are released, an insider sells from addresses that nobody can tie to the wallets that paid. On an ordinary launch the wallet that bought first is the wallet seen selling. Here the public knows who paid for the first buy and how concentrated it was, and does not know which of them has sold.
+- **No third party vouches for the wallets.** A list set by a launchpad or another party the opener does not control would answer the first two points. The module has no place for one today ([LIMITS.md](LIMITS.md)).
+
+### Coin passed through a token of one's own
+
+Someone creates a token, opens a round for it, pays for the tickets from wallets whose coin they want to lose the origin of, lets the round buy, claims the tokens to new addresses and sells them back to OpenFour. Coin went in from the paying wallets; coin comes out at the new addresses. The cost is OpenFour's trading fee twice and a relayer's fee.
+
+What that gets, and what it does not:
+
+- **The group stays tied.** The token's curve holds what the round paid in. If nobody else bought the token, every coin a seller takes out of that curve is the payers' coin, and anyone can see it: "the sellers of this token" and "the payers of this round" are tied by the chain itself. Hidden is only which payer stands behind which seller. If every payer is one person, nothing is hidden at all. Following value through the curve marks every address that sold.
+- **The crowd is the whole protection, and a token of one's own has none.** A claim hides among other people's tickets. Someone who holds every ticket hides among their own.
+- **Shoal pays out the token, not the coin.** What leaves a round for a new address is the token it bought, apart from a ticket's small unspent remainder and a gift of coin for fees. Turning it back into coin is a public sale on OpenFour by that address.
+- **A failed round moves nothing.** It pays every ticket back to the wallet that paid for it and to no other address.
+- **The rules above cover sealed launches only.** A plain round for a token that already trades needs two tickets and no more, and one wallet can hold both. Such a round on a token of one's own passes coin through as described, with the group tied as described.
+
+A relayer can refuse what it is not allowed to serve. A deployment that needs more runs a relayer that screens the paying wallets and a site that lists only rounds it has checked. The contract leaves room for both; neither is built.
+
+### Smaller cases
+
 - **A disclosure in the wrong hands** shows its link for good and lets the reader make backer passes from that ticket. Nothing can be taken with it.
 - **Passes are per ticket, not per person.**
 

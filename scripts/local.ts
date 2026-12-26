@@ -126,14 +126,14 @@ const asOwnerOf = async (target: Address, send: (owner: ReturnType<typeof create
 const signer = walletOf(keys.signer)
 await asOwnerOf(core, (owner) => owner.writeContract({ address: core, abi: adminAbi, functionName: 'setSigner', args: [signer.account.address], account: owner.account!, chain }))
 const live = await publicClient.readContract({ address: core, abi: sdk.coreAbi, functionName: 'tokens', args: [TOKEN] })
-const sealedPreset = BigInt(keccak256(toBytes('shoal.sealed_opening.v2'))) % 10n ** 12n
+const sealedPreset = BigInt(keccak256(toBytes('shoal.sealed_opening.v3'))) % 10n ** 12n
 {
   const m = artifact('SealedOpening')
   const made = await publicClient.waitForTransactionReceipt({ hash: await deployer.deployContract({ abi: m.abi, bytecode: m.bytecode.object as Hex, args: [shoal] } as never) })
   const moduleKey = keccak256(toBytes(sdk.SEALED_OPENING_TAG))
   const meta = {
     moduleId: moduleKey,
-    version: '2.0.0',
+    version: '3.0.0',
     name: 'SealedOpening',
     description: 'The first buy of the launch is a Shoal round.',
     author: deployer.account.address,
@@ -150,7 +150,7 @@ const sealedPreset = BigInt(keccak256(toBytes('shoal.sealed_opening.v2'))) % 10n
     }),
   )
   const base = await publicClient.readContract({ address: REGISTRY, abi: adminAbi, functionName: 'getPreset', args: [live[2]] })
-  const preset = { ...base, id: sealedPreset, name: 'Shoal sealed opening', version: '2.0.0', active: true, createEnabled: true, tradeModuleId: moduleKey }
+  const preset = { ...base, id: sealedPreset, name: 'Shoal sealed opening', version: '3.0.0', active: true, createEnabled: true, tradeModuleId: moduleKey }
   await asOwnerOf(REGISTRY, (owner) => owner.writeContract({ address: REGISTRY, abi: adminAbi, functionName: 'upsertPreset', args: [preset], account: owner.account!, chain }))
   console.log(`sealed-opening module ${made.contractAddress}, preset ${sealedPreset}`)
 }

@@ -193,10 +193,66 @@ const sealedAbi = [
   { type: 'error', name: 'OpeningRoundAlreadyNamed', inputs: [{ name: 'id', type: 'uint256' }] },
   { type: 'error', name: 'NotTheOpenersRoundForThisToken', inputs: [] },
   { type: 'error', name: 'RoundIsNotSelling', inputs: [] },
+  { type: 'function', name: 'meetsOpeningRules', stateMutability: 'view', inputs: [{ name: 'id', type: 'uint256' }], outputs: [{ type: 'bool' }] },
+  {
+    type: 'error',
+    name: 'OpeningRoundNeedsMoreWallets',
+    inputs: [
+      { name: 'minWallets', type: 'uint32' },
+      { name: 'needed', type: 'uint32' },
+    ],
+  },
+  {
+    type: 'error',
+    name: 'OpeningRoundWalletShareTooLarge',
+    inputs: [
+      { name: 'maxPerWallet', type: 'uint32' },
+      { name: 'minTickets', type: 'uint32' },
+    ],
+  },
+  {
+    type: 'error',
+    name: 'OpeningRoundReleasesTooFast',
+    inputs: [
+      { name: 'parts', type: 'uint8' },
+      { name: 'lastPartAfter', type: 'uint256' },
+    ],
+  },
 ] as const
 export const sealedOpeningAbi = sealedAbi
 
-export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v2'
+/// The module as it is now: it names a round only if the round's terms meet the rules for an opening round.
+export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v3'
+/// The module before those rules. A token launched with it is still a sealed launch, and is read as one.
+export const SEALED_OPENING_TAG_BEFORE_RULES = 'module.trade.shoal_sealed_opening_v2'
+
+/// What the SealedOpening module asks of a round before it can be named a
+/// launch's opening round. The numbers are constants of the module.
+export const OPENING_RULES = {
+  /// The round must need at least this many different wallets to buy.
+  minWallets: 10,
+  /// No wallet may take more than one part in this many of the fewest tickets the round buys with.
+  shareDivisor: 10,
+  /// A share is released in at least this many parts,
+  minParts: 2,
+  /// the last of them no sooner than this many seconds after the buy.
+  minReleaseTime: 3600,
+} as const
+
+export type OpeningTerms = { minTickets: number; maxPerWallet: number; minWallets: number; claimDelay: number; parts: number; partInterval: number }
+
+/// The first rule for an opening round that these terms do not meet, in words; null if they meet them all.
+export function openingRuleBroken(t: OpeningTerms): string | null {
+  const r = OPENING_RULES
+  if (t.minWallets < r.minWallets) return `An opening round must need at least ${r.minWallets} different wallets.`
+  if (t.maxPerWallet < 1 || t.maxPerWallet * r.shareDivisor > t.minTickets)
+    return t.maxPerWallet < 1
+      ? 'An opening round needs a limit per wallet.'
+      : `No wallet may take more than a tenth of an opening round: with ${t.maxPerWallet} per wallet the fewest tickets must be ${t.maxPerWallet * r.shareDivisor} or more.`
+  if (t.parts < r.minParts || t.claimDelay + (t.parts - 1) * t.partInterval < r.minReleaseTime)
+    return `An opening round pays shares in at least ${r.minParts} parts, the last an hour or more after the buy.`
+  return null
+}
 
 export type SealedLaunch = {
   module: Address
@@ -207,6 +263,8 @@ export type SealedLaunch = {
   openingRound: bigint
   /// Whether that round has made its buy.
   opened: boolean
+  /// Whether the module holds the opening round to the rules for one. False for a token launched before the rules.
+  rules: boolean
 }
 
 /// If the token was launched with the SealedOpening trade module bound to this
@@ -226,8 +284,8 @@ export async function readSealedLaunch(client: PublicClient, registry: Address, 
       client.readContract({ address: module, abi: sealedAbi, functionName: 'openingRound' }),
       client.readContract({ address: module, abi: sealedAbi, functionName: 'opened' }),
     ])
-    if (d[1] !== SEALED_OPENING_TAG || bound.toLowerCase() !== shoal.toLowerCase()) return null
-    return { module, opener, sealedUntil, openingRound, opened }
+    if ((d[1] !== SEALED_OPENING_TAG && d[1] !== SEALED_OPENING_TAG_BEFORE_RULES) || bound.toLowerCase() !== shoal.toLowerCase()) return null
+    return { module, opener, sealedUntil, openingRound, opened, rules: d[1] === SEALED_OPENING_TAG }
   } catch {
     return null
   }

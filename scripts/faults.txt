@@ -107,6 +107,24 @@ what: a round that has already closed, bought or failed can be named the opening
 old: if (IShoalRounds(shoal).stateOf(id) != ROUND_OPEN) revert RoundIsNotSelling();
 new:
 
+fault: opening-round-without-wallet-floor
+file: SealedOpening.sol
+what: a round that fewer than ten wallets can fill can be named the opening round
+old: if (r.minWallets < MIN_WALLETS) revert OpeningRoundNeedsMoreWallets(r.minWallets, MIN_WALLETS);
+new:
+
+fault: opening-round-without-share-ceiling
+file: SealedOpening.sol
+what: a round in which one wallet may hold more than a tenth can be named the opening round
+old: if (!_shareIsCapped(r)) revert OpeningRoundWalletShareTooLarge(r.maxPerWallet, r.minTickets);
+new:
+
+fault: opening-round-released-at-once
+file: SealedOpening.sol
+what: a round that pays every share at once can be named the opening round
+old: if (r.parts < MIN_PARTS || _lastPartAfter(r) < MIN_RELEASE_TIME) {
+new: if (r.parts < MIN_PARTS && _lastPartAfter(r) < MIN_RELEASE_TIME) {
+
 fault: last-part-without-remainder
 what: the last part of a share is the same as the others, so what is left over after the division is never paid
 old: return part + 1 == parts ? whole - each * (parts - 1) : each;

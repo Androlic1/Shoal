@@ -15,17 +15,21 @@
       "note": "REEF, a test token on OpenFour"
     },
     {
+      "address": "0xe34a62fd28D4ed5b962e67Def0A78594c7e6F3df",
+      "note": "REEF (sealed), launched under the opening rules: its first buy was round 17"
+    },
+    {
       "address": "0x632E38D3DBaAf54Cb887D8652858476DfF734d60",
-      "note": "TIDE, launched sealed: its first buy was round 5"
+      "note": "TIDE, an earlier sealed launch, before the opening rules: its first buy was round 5"
     },
     {
       "address": "0x78a68A0f4fD8662Df1DB2ab580e0A87c6712f436",
       "note": "KELP, priced in test dollars"
     }
   ],
-  "launchRound": 5,
+  "launchRound": 17,
   "sealed": {
-    "presetId": "475484303159",
+    "presetId": "740157422409",
     "maxSupply": "10000000000000000000000000000",
     "saleAmount": "8000000000000000000000000000",
     "raiseAmount": "30000000000000000000"

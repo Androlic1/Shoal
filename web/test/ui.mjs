@@ -5,8 +5,8 @@
 //   URL=http://127.0.0.1:5173 node web/test/ui.mjs
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
-import { decodeFunctionResult, encodeFunctionData, parseAbi } from 'viem'
-import { privateKeyToAccount } from 'viem/accounts'
+import { createWalletClient, decodeFunctionResult, encodeFunctionData, http, parseAbi } from 'viem'
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 const { chromium } = createRequire(import.meta.url)('playwright')
 // The demo wallets' addresses, from the keys the local chain was set up with.
 const local = JSON.parse(readFileSync(new URL('../src/deployments/local.generated.json', import.meta.url), 'utf8'))
@@ -28,6 +28,31 @@ const directBuy = async (token) => {
   const data = encodeFunctionData({ abi: coreAbi, functionName: 'buyByBudget', args: [token, value, 0n, 0n, '0x'] })
   const answer = await rpcFull('eth_call', [{ from: demo[0], to: core, data, value: `0x${value.toString(16)}` }, 'latest'])
   return answer.error === undefined
+}
+
+/// A new wallet takes this many tickets of a round, sent straight to the contract: a backer the test does not drive in the browser.
+const ticketsAbi = parseAbi(['function buyTickets(uint256 id, uint256[] commitments) payable'])
+const takeTickets = async (id, n) => {
+  const account = privateKeyToAccount(generatePrivateKey())
+  await rpc('anvil_setBalance', [account.address, '0x16345785d8a0000'])
+  const wallet = createWalletClient({ account, transport: http(RPC) })
+  const commitments = Array.from({ length: n }, () => BigInt(generatePrivateKey()) >> 8n)
+  const hash = await wallet.sendTransaction({
+    chain: null,
+    to: local.shoal,
+    value: 2_000_000_000_000_000n * BigInt(n),
+    data: encodeFunctionData({ abi: ticketsAbi, functionName: 'buyTickets', args: [BigInt(id), commitments] }),
+    gas: 3_000_000n,
+  })
+  for (let i = 0; i < 60; i++) {
+    const receipt = await rpc('eth_getTransactionReceipt', [hash])
+    if (receipt) {
+      if (receipt.status !== '0x1') throw new Error(`A backer's purchase of round ${id} failed.`)
+      return
+    }
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  throw new Error(`A backer's purchase of round ${id} was not mined.`)
 }
 
 const URL_ = process.env.URL ?? 'http://127.0.0.1:5173'
@@ -80,7 +105,25 @@ try {
   // ---- home
   await go('/')
   await page.getByTestId('rounds').waitFor()
-  check('The home page lists the nine rounds', (await page.locator('[data-testid^="round-card-"]').count()) === 9)
+  {
+    // Rounds that take tickets or wait for their buy come first, then rounds that bought; the one that closed
+    // without a buy is folded away with the older ones.
+    const cards = () => page.locator('[data-testid^="round-card-"]').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-testid').split('-').pop())))
+    const first = await cards()
+    check(
+      'The home page shows the rounds that are open or bought, the open ones first',
+      first.length === 8 && !first.includes(2) && [9, 6, 5, 4, 3].every((id) => first.indexOf(id) < first.indexOf(8)),
+      first.join(' '),
+    )
+    check(
+      'It says that an older round is not shown, and why',
+      /1 older round is not shown: rounds that closed without a buy/.test(await page.getByTestId('rounds-older').innerText()),
+    )
+    await page.getByTestId('rounds-all').click()
+    check('Show older brings it back', (await cards()).length === 9 && (await page.getByTestId('rounds-all').innerText()) === 'Hide older')
+    await page.getByTestId('rounds-all').click()
+    await page.evaluate(() => window.scrollTo(0, 0))
+  }
   check(
     'The home page presents the sealed launch',
     (await page.getByTestId('launch-card').innerText()).includes('nobody buys it before its opening round does') &&
@@ -149,8 +192,8 @@ try {
   check('A new wallet is made', /^0x[0-9a-fA-F]{40}$/.test(fresh))
   check('Claiming waits until the key is saved', await page.getByTestId('spend').isDisabled())
   await page.getByTestId('saved').check()
-  await page.getByRole('button', { name: 'One fewer' }).click()
-  await page.getByRole('button', { name: 'One fewer' }).click()
+  await page.getByRole('button', { name: 'One claim fewer' }).click()
+  await page.getByRole('button', { name: 'One claim fewer' }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="gift-terms"]')?.textContent?.includes('The relayer adds'))
   await page.waitForFunction(() => /%/.test(document.querySelector('[data-testid="fee-share"]')?.textContent ?? ''))
   check(
@@ -170,14 +213,17 @@ try {
   check('Two tickets remain to claim', true)
 
   // ---- one of them is handed to the relayer, to send at a moment of its own choosing
-  await page.getByRole('button', { name: 'One fewer' }).click()
+  await page.getByRole('button', { name: 'One claim fewer' }).click()
   await page.getByTestId('later').check()
   check('The form says what holding a claim does', (await page.getByTestId('later-terms').innerText()).includes('picks at random'))
   const handed = Date.now()
   await page.getByTestId('spend').click()
   await page.getByTestId('waiting').locator('li').first().waitFor({ timeout: 120_000 })
   check('The relayer holds the claim and nothing is sent yet', (await page.getByTestId('done').locator('li').count()) === 1)
-  check('The held ticket is not offered again', /\b1\b/.test(await page.getByTestId('spend').innerText()) || (await page.getByRole('button', { name: 'One fewer' }).count()) === 0)
+  check(
+    'The held ticket is not offered again',
+    /\b1\b/.test(await page.getByTestId('spend').innerText()) || (await page.getByRole('button', { name: 'One claim fewer' }).count()) === 0,
+  )
   await page.waitForFunction(() => document.querySelectorAll('[data-testid="waiting"] li').length === 0, null, { timeout: 180_000 })
   check('The relayer sends it', (await page.getByTestId('done').locator('li').count()) === 2, (await page.locator('.toast').allInnerTexts()).join(' | '))
   check('It is sent later, within the time chosen', Date.now() - handed >= 15_000 && Date.now() - handed <= 150_000, `${Math.round((Date.now() - handed) / 1000)} s`)
@@ -252,8 +298,8 @@ try {
     await text('observe-groups'),
   )
   check(
-    'The guess is given by wallet and by owner group',
-    /the best guess is right [\d.]+% of the time by wallet and [\d.]+% by owner group; a blind guess among the 3 paying wallets would be right 33\.3%\./.test(
+    'The guess is given by wallet and by owner group, each against a blind guess of its own kind',
+    /the best guess at the paying wallet is right [\d.]+% of the time, where a blind guess among the 3 wallets is right 33\.3%; the best guess at the owner group is right [\d.]+%, where a blind guess among the 3 groups is right 33\.3%\./.test(
       await text('observe-guess'),
     ),
     await text('observe-guess'),
@@ -270,7 +316,7 @@ try {
   )
   check(
     'The round then shows the measured figure next to the guess',
-    /A guess among the round's tickets Measured here: the best guess is right [\d.]+% of the time by wallet and [\d.]+% by owner group; 1 of 5 receiving addresses tied outright by how they were used\./.test(
+    /A guess among the round's tickets Measured here: the best guess is right [\d.]+% of the time by wallet \(blind: 33\.3%\) and [\d.]+% by owner group \(blind: 33\.3%\); 1 of 5 receiving addresses tied outright by how they were used\./.test(
       await text('behind-receiver'),
     ),
     await text('behind-receiver'),
@@ -538,7 +584,7 @@ try {
         !(await seen('min')) &&
         !(await seen('parts')),
     )
-    await page.waitForFunction(() => document.querySelector('[data-testid="create-why"]')?.textContent?.includes('List at least one'))
+    await page.waitForFunction(() => document.querySelector('[data-testid="create-why"]')?.textContent?.includes('List the invited wallets or private codes: at least 2'))
     check('It cannot be opened with nobody invited, and says why', await page.getByTestId('create').isDisabled())
     await page.getByTestId('invited').fill(`${demo[1]}\n${demo[2]}`)
     await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
@@ -728,21 +774,82 @@ try {
         (await page.getByTestId('launch-token-line').innerText()).includes('REEF'),
     )
     check('Step 3 has no button until the round is open', (await page.getByTestId('launch-name-round').count()) === 0)
+    check(
+      'The token address is shown in full, with a button that copies it',
+      (await page.getByTestId('launch-token-address').locator('code').innerText()) === token &&
+        (await page.getByTestId('launch-token-address').getByRole('button', { name: 'Copy address' }).count()) === 1,
+    )
     check('The new token cannot be bought directly', !(await directBuy(token)))
     // Step 2: the round, with the wallets invited, the cap, the floor and the wait before claims on the form.
     await page.getByTestId('round-form').waitFor()
+    // A round of the opener's for this token that a few wallets could fill: the guide says it cannot be the
+    // opening round, its own page offers no button to name it, and the token's module refuses it.
+    {
+      await go('/new')
+      await page.getByTestId('token').fill(token)
+      await page.getByTestId('token-sealed').waitFor()
+      await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
+      await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+      await page.getByTestId('create').click()
+      await page.waitForURL(/#\/round\/\d+$/)
+      const small = page.url().match(/round\/(\d+)$/)[1]
+      await page.getByTestId('opening-unfit').waitFor()
+      check(
+        'A round that a few wallets could fill is told it cannot be the opening round, and is offered no button',
+        (await page.getByTestId('opening-unfit').innerText()).includes('must need at least 10 different wallets') && (await page.getByTestId('name-opening-round').count()) === 0,
+      )
+      await go(`/launch/${token}`)
+      await page.getByTestId('launch-unfit').waitFor()
+      check(
+        'The guide says so too, and still offers the form for a round that can',
+        (await page.getByTestId('launch-unfit').innerText()).includes(`Your round ${small} cannot be the opening round`) && (await page.getByTestId('round-form').count()) === 1,
+      )
+    }
     check(
-      "The round's form is for this token, with the list, the cap, the floor, the wait and the parts in view",
+      "The round's form is for this token and starts from terms that meet the rules for an opening round",
       (await page.getByTestId('token').count()) === 0 &&
-        (await page.getByTestId('invited').isVisible()) &&
+        (await page.getByTestId('opening-rules').innerText()).includes('at least 10 different wallets') &&
+        (await page.getByTestId('who-any').getAttribute('class')) === 'on' &&
+        !(await page
+          .getByTestId('invited')
+          .isVisible()
+          .catch(() => false)) &&
         (await page.getByTestId('per-wallet').inputValue()) === '3' &&
-        (await page.getByTestId('min-wallets').inputValue()) === '2' &&
+        (await page.getByTestId('min-wallets').inputValue()) === '10' &&
         (await page.getByTestId('claim-delay').isVisible()) &&
-        (await page.getByTestId('parts').isVisible()),
+        (await page.getByTestId('parts-2').getAttribute('class')) === 'on',
     )
-    await page.getByTestId('invited').fill(`${demo[1]}\n${demo[2]}`)
     await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
     await page.getByTestId('claim-delay-0').click()
+    await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+    check(
+      'The terms read back say who can take tickets, and they match the button',
+      /Any wallet, up to 3 each; at least 10 wallets/.test(await page.getByTestId('summary').innerText()),
+      await page.getByTestId('summary').innerText(),
+    )
+    // Each rule is said before the round is opened.
+    const why = async (text) => {
+      await page.waitForFunction((t) => document.querySelector('[data-testid="create-why"]')?.textContent?.includes(t), text)
+      return page.getByTestId('create').isDisabled()
+    }
+    await page.getByTestId('min-wallets').fill('9')
+    check('Fewer than ten wallets is refused in the form', await why('at least 10 different wallets'))
+    await page.getByTestId('min-wallets').fill('10')
+    await page.getByTestId('parts-1').click()
+    check('Shares paid at once are refused in the form', await why('at least 2 parts'))
+    await page.getByTestId('parts-2').click()
+    await page.getByTestId('advanced').click()
+    await page.getByTestId('min').fill('29')
+    check('A wallet with more than a tenth is refused in the form', await why('must be 30 or more'))
+    await page.getByTestId('per-wallet').fill('4')
+    await page.waitForFunction(() => document.querySelector('[data-testid="min"]')?.value === '40')
+    await page.getByTestId('per-wallet').fill('3')
+    await page.getByTestId('min').fill('30')
+    await page.getByTestId('advanced').click()
+    check('The fewest tickets follow the limit per wallet', true)
+    await page.getByTestId('who-listed').click()
+    check('With invited wallets only, the list is required and must hold ten', await why('at least 10, the fewest wallets the round needs'))
+    await page.getByTestId('who-any').click()
     await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
     check('A sealed token still gets a price for its opening round', true)
     await shot('launch-round')
@@ -775,6 +882,11 @@ try {
         (await page.getByTestId('launch-tx-3').count()) === 1 &&
         (await page.getByTestId('launch-named-line').innerText()).includes(`Round ${roundId}`),
     )
+    check(
+      'The guide says what the round needs to buy',
+      (await page.getByTestId('launch-needs').innerText()).includes('at least 10 different wallets take 30 tickets or more'),
+      await page.getByTestId('launch-needs').innerText(),
+    )
     await shot('launch-done')
     check('With the round named, the token still cannot be bought directly', !(await directBuy(token)))
     // Another wallet sees the launch and is offered nothing to press.
@@ -798,6 +910,15 @@ try {
     check('The opening round is shown the price its own buy would get', (await page.getByTestId('quote').innerText()).includes('each ticket would get about'))
     await page.getByTestId('buy').click()
     await toast('You hold 1 more ticket')
+    // Two wallets hold three tickets: the round needs ten wallets and thirty tickets. Nine more wallets take three each.
+    for (let i = 0; i < 9; i++) await takeTickets(roundId, 3)
+    await page.waitForFunction(() => document.querySelector('[data-testid="tickets-sold"]')?.textContent === '30')
+    check(
+      'The opening round says who paid for its tickets, and how many the opener took',
+      /11 wallets so far, at most 3 tickets each; the opener's own wallet took 2 of 30/.test(await page.getByTestId('opening-holders').innerText()),
+      await page.getByTestId('opening-holders').innerText(),
+    )
+    await shot('launch-round-filled')
     await rpc('evm_increaseTime', [130])
     await rpc('evm_mine')
     await page.reload()
@@ -932,7 +1053,7 @@ try {
   await page.getByTestId('dest-paste').click()
   await page.getByTestId('paste-address').fill('0x00000000000000000000000000000000000000bb')
   await page.getByTestId('via-direct').click()
-  await page.getByRole('button', { name: 'One fewer' }).click()
+  await page.getByRole('button', { name: 'One claim fewer' }).click()
   await page.getByTestId('spend').click()
   await toast('1 ticket claimed')
   check('After the hour the claim goes through', true)
@@ -1113,6 +1234,22 @@ try {
     if (route === '/round/8') {
       await page.getByTestId('spend-panel').waitFor()
       await page.waitForTimeout(1500)
+    }
+    {
+      // Every control says what it is to someone who cannot see it: its text, a label around it, or a name of its own.
+      const nameless = await page.evaluate(() =>
+        [...document.querySelectorAll('button, a[href], input, select, textarea, [role="tab"], summary')]
+          .filter((e) => e.getClientRects().length > 0)
+          .filter((e) => {
+            const own = (e.getAttribute('aria-label') ?? '').trim() || (e.getAttribute('title') ?? '').trim() || (e.getAttribute('aria-labelledby') ?? '').trim()
+            if (own) return false
+            if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.tagName))
+              return !(e.closest('label')?.textContent ?? '').trim() && !(e.id && document.querySelector(`label[for="${e.id}"]`))
+            return !(e.textContent ?? '').trim()
+          })
+          .map((e) => `${e.tagName.toLowerCase()}${e.getAttribute('data-testid') ? `[${e.getAttribute('data-testid')}]` : `.${e.className}`}`),
+      )
+      check(`Every control on ${route.replace(/0x.*/, '<token>')} has a name`, nameless.length === 0, nameless.slice(0, 6).join(', '))
     }
     const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
     if (route === '/') await shot('phone')

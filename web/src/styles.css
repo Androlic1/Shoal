@@ -1191,3 +1191,21 @@ details.more[open] > summary {
   font-size: 13px;
   color: var(--muted);
 }
+
+/* An address shown in full, with its copy button. */
+.full-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.full-address code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.round-card .pinned {
+  color: var(--accent);
+  font-weight: 600;
+}

@@ -12,11 +12,16 @@ import { createPublicClient, http, keccak256, parseAbi, toBytes, type Address } 
 
 const RPC = process.env.RPC ?? 'https://bsc-testnet-rpc.publicnode.com'
 const OUT = process.env.OUT ?? new URL('../docs/openfour-submit-pack.json', import.meta.url).pathname
-const net = JSON.parse(fs.readFileSync(new URL('../web/src/deployments/bscTestnet.json', import.meta.url), 'utf8')) as { chainId: number; registry: Address; shoal: Address }
-const TAG = 'module.trade.shoal_sealed_opening_v2'
-// The implementation registered under the tag, and the token launched with the preset; both are in docs/TESTNET.md.
-const MODULE = '0x4e5c0fb156edbfb485a9840bf823ddd8ae7d13a6' as Address
-const TOKEN = '0x632E38D3DBaAf54Cb887D8652858476DfF734d60' as Address
+const net = JSON.parse(fs.readFileSync(new URL('../web/src/deployments/bscTestnet.json', import.meta.url), 'utf8')) as {
+  chainId: number
+  registry: Address
+  shoal: Address
+  tokens: { address: Address; note: string }[]
+}
+const TAG = 'module.trade.shoal_sealed_opening_v3'
+// The token launched with the preset: the one the deployment lists as launched sealed.
+const TOKEN = net.tokens.find((t) => /launched sealed/.test(t.note))?.address
+if (!TOKEN) throw new Error('The deployment lists no token launched sealed.')
 
 const client = createPublicClient({ transport: http(RPC) })
 const registryAbi = parseAbi([
@@ -24,12 +29,15 @@ const registryAbi = parseAbi([
   'function owner() view returns (address)',
   'function openFourCore() view returns (address)',
   'function getPreset(uint256 presetId) view returns (Preset)',
+  'function getModuleImplementation(bytes32 moduleKey) view returns (address)',
 ])
 const moduleAbi = parseAbi(['function descriptor() view returns (bytes32 id, string version, uint8 kind)', 'function shoal() view returns (address)'])
 
 if ((await client.getChainId()) !== net.chainId) throw new Error('The node is on another chain.')
 const moduleKey = keccak256(toBytes(TAG))
-const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v2'))) % 10n ** 12n
+const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v3'))) % 10n ** 12n
+// The implementation registered under the tag.
+const MODULE = await client.readContract({ address: net.registry, abi: registryAbi, functionName: 'getModuleImplementation', args: [moduleKey] })
 const [owner, core, preset] = await Promise.all([
   client.readContract({ address: net.registry, abi: registryAbi, functionName: 'owner' }),
   client.readContract({ address: net.registry, abi: registryAbi, functionName: 'openFourCore' }),
@@ -47,7 +55,7 @@ const pack = {
   gitRev: execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim(),
   chainId: net.chainId,
   preset: {
-    id: 'shoal-sealed-opening-v2',
+    id: 'shoal-sealed-opening-v3',
     name: preset.name,
     description: preset.description,
     version: preset.version,

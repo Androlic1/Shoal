@@ -8,18 +8,18 @@ A token created with this module cannot be bought or sold until one round on Sho
 
 ## Surface
 
-| Question        | Answer                                                                                                                                                                         |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Interfaces      | `IOpenFourTradeModule` (`init`, `descriptor`, `evaluate`, `getInitParams`) and `IOpenFourModuleSchema` (`moduleEncodeSchema`), as published by OpenFour.                       |
-| Tag             | `module.trade.shoal_sealed_opening_v2`                                                                                                                                         |
-| Parameters      | `opener` (address): the only address whose round can make the first buy. `sealedFor` (uint64, seconds, 1 to 1,209,600): after this the token opens to everyone.                |
-| Size            | 174 lines, one file, no inheritance beyond the two interfaces.                                                                                                                 |
-| State it writes | Only in `init`, once per copy: token, Core, opener, the time the seal ends, the raw parameters, the version. `evaluate` is `view`.                                             |
-| Funds           | Holds none, receives none, moves none. It has no payable function and never calls a token.                                                                                     |
-| Fees            | Returns no fee tiers. Whatever the preset's other modules charge is untouched.                                                                                                 |
-| Keys            | None. No owner, no admin, no pause, no upgrade. Nobody can lift, extend or re-apply a seal. The opener can do one thing, once: name the opening round.                         |
-| Calls it makes  | Three `view` calls to one Shoal contract: `buying()` and `stateOf(id)` when a trade is judged, `openerOf(id)` and `stateOf(id)` when the opening round is named. Nothing else. |
-| Which Shoal     | Fixed in the module's code as an `immutable`, the same for every copy. Shoal itself has no owner and no upgrade.                                                               |
+| Question        | Answer                                                                                                                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Interfaces      | `IOpenFourTradeModule` (`init`, `descriptor`, `evaluate`, `getInitParams`) and `IOpenFourModuleSchema` (`moduleEncodeSchema`), as published by OpenFour.                                     |
+| Tag             | `module.trade.shoal_sealed_opening_v3`                                                                                                                                                       |
+| Parameters      | `opener` (address): the only address whose round can make the first buy. `sealedFor` (uint64, seconds, 1 to 1,209,600): after this the token opens to everyone.                              |
+| Size            | 174 lines, one file, no inheritance beyond the two interfaces.                                                                                                                               |
+| State it writes | Only in `init`, once per copy: token, Core, opener, the time the seal ends, the raw parameters, the version. `evaluate` is `view`.                                                           |
+| Funds           | Holds none, receives none, moves none. It has no payable function and never calls a token.                                                                                                   |
+| Fees            | Returns no fee tiers. Whatever the preset's other modules charge is untouched.                                                                                                               |
+| Keys            | None. No owner, no admin, no pause, no upgrade. Nobody can lift, extend or re-apply a seal. The opener can do one thing, once: name the opening round.                                       |
+| Calls it makes  | Four `view` calls to one Shoal contract: `buying()` and `stateOf(id)` when a trade is judged; `openerOf(id)`, `stateOf(id)` and `roundOf(id)` when the opening round is named. Nothing else. |
+| Which Shoal     | Fixed in the module's code as an `immutable`, the same for every copy. Shoal itself has no owner and no upgrade.                                                                             |
 
 ## What `evaluate` decides
 
@@ -30,7 +30,7 @@ A token created with this module cannot be bought or sold until one round on Sho
 
 ## The one function that writes
 
-`nameOpeningRound(id)` sets `openingRound`. It is refused unless the caller is the opener given at creation, no round is named yet, Shoal says round `id` was created by the opener for this token, and Shoal gives the round's state as open (tickets still sold). It writes one storage slot of the token's own copy and emits `OpeningRoundNamed(id)`. There is no way to clear or change it.
+`nameOpeningRound(id)` sets `openingRound`. It is refused unless the caller is the opener given at creation, no round is named yet, Shoal says round `id` was created by the opener for this token, Shoal gives the round's state as open (tickets still sold), and the round's terms, read from Shoal's `roundOf(id)`, meet three rules: `minWallets` is at least 10; `maxPerWallet` is set and ten times it is no more than `minTickets`; and `parts` is at least 2 with the last part opening an hour or more after the buy (`claimDelay + (parts - 1) * partInterval >= 3600`). The four numbers are constants (`MIN_WALLETS`, `MAX_SHARE_DIVISOR`, `MIN_PARTS`, `MIN_RELEASE_TIME`), and `meetsOpeningRules(id)` gives the answer for any round. Shoal lets nobody change a round's terms and enforces the cap at each purchase and the floors at the buy. It writes one storage slot of the token's own copy and emits `OpeningRoundNamed(id)`. There is no way to clear or change it.
 
 ## Claims and where each is tested
 
@@ -49,6 +49,11 @@ Unit tests are in `contracts/test/SealedOpening.t.sol`; tests against the offici
 | A second round of the opener's own for the same token cannot make the first buy               | `test_a_second_round_by_the_opener_cannot_make_the_first_buy`, `test_fork_nobody_buys_before_the_opening_round`                                                          |
 | The opening round is named once and never changed                                             | `test_the_opening_round_is_named_once`, `test_naming_the_round_is_announced`                                                                                             |
 | Only the opener names it, and only their own round for this token that still sells            | `test_nobody_but_the_opener_names_the_opening_round`, `test_only_the_openers_own_round_for_this_token_can_be_named`, `test_a_round_that_no_longer_sells_cannot_be_named` |
+| A round that fewer than ten wallets can fill cannot be named                                  | `test_a_round_that_fewer_than_ten_wallets_can_fill_cannot_be_named`, `test_fork_only_a_round_that_meets_the_rules_can_be_named`                                          |
+| A round in which one wallet may hold more than a tenth cannot be named                        | `test_a_round_where_one_wallet_may_hold_more_than_a_tenth_cannot_be_named`, `test_fork_only_a_round_that_meets_the_rules_can_be_named`                                   |
+| A round that releases every share at once, or all within the hour, cannot be named            | `test_a_round_that_releases_shares_at_once_cannot_be_named`, `test_fork_only_a_round_that_meets_the_rules_can_be_named`                                                  |
+| For any terms, a round is named if and only if it meets every rule                            | `testFuzz_only_a_round_that_meets_every_rule_is_named`, `test_the_rules_are_fixed_in_the_code`                                                                           |
+| The module reads a round exactly as Shoal returns it                                          | `test_the_module_reads_a_round_as_shoal_returns_it`, `test_fork_only_a_round_that_meets_the_rules_can_be_named`                                                          |
 | Until a round is named nothing buys, the opener's rounds included                             | `test_until_a_round_is_named_nothing_buys`, `test_fork_a_round_the_opener_did_not_name_cannot_buy_first`                                                                 |
 | After the named round fails, no round takes its place and only the time opens the token       | `test_after_a_failed_opening_round_only_the_time_opens_the_launch`, `test_fork_after_a_failed_opening_round_the_token_opens_only_by_time`                                |
 | For any trader, any round number and any time, only the opening buy passes a sealed launch    | `testFuzz_only_the_opening_round_passes_the_seal`, `testFuzz_only_the_opening_buy_passes_a_sealed_launch`                                                                |
@@ -62,14 +67,15 @@ Run them: `forge test --match-contract SealedOpening` and, with `BSC_RPC_URL` se
 
 ## What has run on a real network
 
-On BNB Chain testnet the module is registered on an OpenFour Registry that we own (the public one takes modules only from OpenFour), in a preset that is OpenFour's bonding preset with the trade slot changed to this module. The token TIDE was created with it through the real Core contract code. Its first buy was a Shoal round; the buys that wallets tried before it were refused by the Core. Addresses and transactions are in [TESTNET.md](TESTNET.md), and `npm run launch` repeats the whole sequence and checks each claim.
+On BNB Chain testnet the module is registered on an OpenFour Registry that we own (the public one takes modules only from OpenFour), in a preset that is OpenFour's bonding preset with the trade slot changed to this module. The token TIDE was created through the real Core contract code with the module as it was before the rules on the opening round's wallets and shares (tag `module.trade.shoal_sealed_opening_v2`). Its first buy was a Shoal round; the buys that wallets tried before it were refused by the Core. Addresses and transactions are in [TESTNET.md](TESTNET.md), and `npm run launch` repeats the whole sequence and checks each claim.
 
 ## What to weigh
 
 - **The module trusts one external contract.** Its answer during the seal depends on Shoal. Shoal has no owner and no upgrade, and what the module reads is small: which round is buying now, who created it and for which token, and whether that round has bought. If Shoal were broken in a way that let anyone make it call the Core as the round, the seal could be passed early; the Core's own rules and prices would still hold, and the seal ends by time whatever Shoal says.
 - **The seal is a refusal of trades, and a sealed launch looks stuck to a user who does not know.** The reason is returned as `revertData`; a front end should show it with the time the seal ends.
 - **The opener can leave the launch without an opening round.** If no round is named, or the named one fails, the token has no pooled first buy and opens to everyone when the sealed time ends. That costs nobody money and is visible on chain the whole time.
-- **A creator chooses the opener.** The opener decides the round's terms: ticket size, cap per wallet, least number of wallets, the list of wallets that may take tickets if there is one, and how long after the buy claims open. A creator can name themself and run the opening round for chosen wallets only; that is what a sealed launch for invited wallets is. The list is public, in the round's `Invited` events, can be added to until the sale closes and cannot be shortened. The round is public and its terms are readable before anyone pays, and the module's tag tells anyone that a launch is sealed.
+- **The rules on the opening round count wallets, not people.** Ten wallets, none above a tenth, shares in parts over an hour: an opener with ten prepared wallets meets all of it. The rules set a cost and leave the paying wallets and their funding on the public record; they are not an identity check, and the module has no slot for a list set by a third party such as the launchpad. The numbers are constants, so OpenFour could ask for larger ones before registering.
+- **A creator chooses the opener.** Within those rules the opener decides the round's terms: ticket size, cap per wallet, least number of wallets, the list of wallets that may take tickets if there is one, and how long after the buy claims open. A creator can name themself and run the opening round for chosen wallets only; that is what a sealed launch for invited wallets is. The list is public, in the round's `Invited` events, can be added to until the sale closes and cannot be shortened. The round is public and its terms are readable before anyone pays, and the module's tag tells anyone that a launch is sealed.
 - **Nothing here hides the amount raised or the price.** The round's buy is one public trade.
 - **Not reviewed by a third party.** Our own reviews are in `SECURITY_REVIEW.md`.
 

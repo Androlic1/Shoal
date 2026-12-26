@@ -202,7 +202,14 @@ function Check() {
     <div className="card stack" data-testid="check-disclosure">
       <h3>Check a disclosure</h3>
       <p className="muted small">Paste a disclosure. What is shown is read from the contract.</p>
-      <textarea value={text} onChange={(e) => setText(e.target.value)} placeholder='{"kind":"shoal-disclosure", …}' spellCheck={false} data-testid="disclosure-check-text" />
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder='{"kind":"shoal-disclosure", …}'
+        spellCheck={false}
+        aria-label="The disclosure to check"
+        data-testid="disclosure-check-text"
+      />
       {parsed && 'error' in parsed && <div className="hint bad">{parsed.error}</div>}
       <button type="button" className="btn wide" onClick={() => void check()} disabled={busy || !parsed || !('d' in parsed)} data-testid="disclosure-check">
         <Busy busy={busy}>Check with the contract</Busy>

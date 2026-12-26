@@ -6,7 +6,7 @@ import * as actions from '../../../sdk/src/actions'
 import { ACTION_CLAIM, MAX_TICKETS_PER_CALL, RUNNER_TIME } from '../../../sdk/src/constants'
 import { findTickets, identityFromSeed, invitationCode, invitationIdentity, nextCommitments, parseInvitationCodes, type OwnedTicket, type Vault } from '../../../sdk/src/keys'
 import { estimateOpeningBuy } from '../../../sdk/src/launch'
-import { estimateBuy, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
+import { estimateBuy, openingRuleBroken, readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
 import { invitationNullifier, proveInvitation, proveSpend, spendNullifier } from '../../../sdk/src/proof'
 import { MAX_HOLD_AHEAD, relayRequest, type Held, type RelayInfo, type RelayQuote } from '../../../sdk/src/relay'
 import { claimsInAll, invitationUsedBy, isInvited, partOpensAt, partShare, parseWallets, readInvitations, readPayouts, ticketsBoughtBy } from '../../../sdk/src/round'
@@ -90,9 +90,9 @@ export function RoundPage({ id }: { id: bigint }) {
                 </b>
               </div>
               <div>
-                <span>{round.parts > 1 ? 'Parts claimed' : 'Claimed'}</span>
+                <span>Claims made</span>
                 <b className="num" data-testid="claimed-count">
-                  {round.spent} of {claimsInAll(round)}
+                  {round.spent} <small className="muted">of {claimsInAll(round)}</small>
                 </b>
               </div>
             </>
@@ -117,6 +117,14 @@ export function RoundPage({ id }: { id: bigint }) {
               <span>Room for {round.maxTickets}</span>
             </div>
           </div>
+        )}
+        {round.bought && round.spent < claimsInAll(round) && (
+          <p className="small muted" data-testid="claims-note">
+            {round.parts > 1 ? `Each of the ${round.tickets} tickets is paid in ${round.parts} parts, ${claimsInAll(round)} claims in all. ` : ''}
+            The {claimsInAll(round) - round.spent} not claimed yet {claimsInAll(round) - round.spent === 1 ? 'is' : 'are'} held by the contract for{' '}
+            {claimsInAll(round) - round.spent === 1 ? 'its' : 'their'} ticket
+            {claimsInAll(round) - round.spent === 1 ? '' : 's'}: a share waits until its holder claims it, and never expires.
+          </p>
         )}
         <p className="small muted">
           Price limit: the buy is made only if each ticket gets at least{' '}
@@ -212,6 +220,8 @@ export function RoundPage({ id }: { id: bigint }) {
 /// buy it on OpenFour before the one round its opener named does.
 function SealedNote({ round, state }: { round: RoundView; state: RoundView['state'] }) {
   const [sealed, setSealed] = useState<SealedLaunch | null>(null)
+  /// How many tickets of this round the launch's opener took from its own wallet. Public, like every purchase.
+  const [openerTook, setOpenerTook] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
   const { session } = useWallet()
@@ -224,13 +234,30 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
       live = false
     }
   }, [round.token, tick])
+  const openerOfLaunch = sealed && sealed.openingRound === round.id ? sealed.opener : null
+  useEffect(() => {
+    setOpenerTook(null)
+    if (!openerOfLaunch) return
+    let live = true
+    publicClient.readContract({ address: network.shoal, abi: shoalAbi, functionName: 'boughtBy', args: [round.id, openerOfLaunch] }).then(
+      (n) => live && setOpenerTook(Number(n)),
+      () => undefined,
+    )
+    return () => {
+      live = false
+    }
+  }, [openerOfLaunch, round.id, round.tickets])
   if (!sealed) return null
+  const broken = openingRuleBroken(round)
   const symbol = round.tokenInfo.symbol
   const over = now >= Number(sealed.sealedUntil)
   const named = sealed.openingRound !== 0n
   const opening = named && sealed.openingRound === round.id
   const byOpener = sealed.opener.toLowerCase() === round.creator.toLowerCase()
-  const mayName = !named && byOpener && state === 'Open' && !over && session?.address.toLowerCase() === sealed.opener.toLowerCase()
+  const couldName = !named && byOpener && state === 'Open' && !over && session?.address.toLowerCase() === sealed.opener.toLowerCase()
+  // The token's module refuses a round whose terms do not meet its rules; the page says so and offers no button.
+  const unfit = couldName && sealed.rules && broken !== null
+  const mayName = couldName && !unfit
   const name = async () => {
     if (!session) return
     setBusy(true)
@@ -268,6 +295,23 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
             Round {sealed.openingRound.toString()}
           </a>
         </>
+      )}
+      {opening && state !== 'Failed' && (
+        <div className="small" style={{ marginTop: 6 }} data-testid="opening-holders">
+          Who paid for tickets is public: {round.wallets} wallet{round.wallets === 1 ? '' : 's'}
+          {state === 'Open' ? ' so far' : ''}
+          {round.maxPerWallet > 0 ? `, at most ${round.maxPerWallet} ticket${round.maxPerWallet === 1 ? '' : 's'} each` : ''}
+          {openerTook !== null ? `; the opener's own wallet took ${openerTook} of ${round.tickets}` : ''}.{' '}
+          {broken === null
+            ? `The round buys only with ${round.minWallets} wallets or more, no wallet holds more than a tenth of it, and shares are paid in ${round.parts} parts${sealed.rules ? ': the token would not have accepted it otherwise' : ''}.`
+            : 'This launch was made before the token held its opening round to rules on wallets and shares.'}{' '}
+          A wallet is not a person: one owner can hold several.
+        </div>
+      )}
+      {unfit && (
+        <div className="small" style={{ marginTop: 6 }} data-testid="opening-unfit">
+          This round cannot be named the opening round. {broken} <a href={`#/launch/${round.token}`}>Open one that can in the launch guide.</a>
+        </div>
       )}
       {mayName && (
         <div style={{ marginTop: 8 }}>
@@ -672,11 +716,11 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
         <>
           <div className="row between">
             <div className="stepper">
-              <button type="button" onClick={() => setCount(n - 1)} disabled={n <= 1 || busy !== null} aria-label="One ticket fewer">
+              <button type="button" onClick={() => setCount(n - 1)} disabled={n <= 1 || busy !== null} aria-label="One ticket fewer" title="One ticket fewer">
                 −
               </button>
               <output data-testid="count">{n}</output>
-              <button type="button" onClick={() => setCount(n + 1)} disabled={n >= room || busy !== null} aria-label="One ticket more">
+              <button type="button" onClick={() => setCount(n + 1)} disabled={n >= room || busy !== null} aria-label="One ticket more" title="One ticket more">
                 +
               </button>
             </div>
@@ -918,6 +962,15 @@ function ByPart({ fold, children }: { fold: boolean; children: ReactNode }) {
 }
 
 /// A relayer's fee as a share of what the claim pays, in words: "1.2%".
+/// A ticket size, in the native coin, that a round with real money might use: what a fixed gift is weighed against.
+const REALISTIC_TICKET = 10n ** 17n
+/// Why a gift of coin takes a large part of a small claim, and what the relayer would keep of a claim from a
+/// ticket of a realistic size. Empty where the gift is already small against the claim.
+function giftWeight(round: RoundView, fee: bigint, extra: bigint, share: bigint): string {
+  if (share === 0n || extra * 100n < share || round.quote || round.ticketSize >= REALISTIC_TICKET) return ''
+  const atSize = fee + (extra * round.ticketSize) / REALISTIC_TICKET
+  return ` The gift is a fixed amount of coin, so it weighs on a ticket as small as this round's ${amount(round.ticketSize)} ${network.currency}; with a ticket of ${amount(REALISTIC_TICKET)} ${network.currency} the relayer would keep about ${percent(atSize, share)}.`
+}
 function percent(part: bigint, whole: bigint): string {
   if (whole === 0n) return '0%'
   const hundredths = Number((part * 10_000n + whole / 2n) / whole)
@@ -955,7 +1008,9 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   const [busy, setBusy] = useState<string | null>(null)
   const [done, setDone] = useState<Done[]>([])
   const [wantGift, setWantGift] = useState(true)
-  const [later, setLater] = useState(false)
+  // A claim handed to a relayer service is sent at a random moment unless its owner chooses otherwise. Where
+  // the relayer is this page, holding a claim means keeping the page open, so that stays a choice.
+  const [later, setLater] = useState(relayer?.kind === 'service')
   const [within, setWithin] = useState(0)
   const [waiting, setWaiting] = useState<Waiting[]>([])
   // What a relayer service holds outlives this page, so the page remembers it; the relayer built into a test network is the page itself.
@@ -1415,6 +1470,7 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                   <p className="hint" data-testid="claim-all-fee">
                     The relayer keeps about {percent(gifted ? gifted.fee : fee, share)} of each part
                     {gifted ? `, which pays for the ${amount(gifted.gift)} ${network.currency} it adds to each new address for network fees` : ''}.
+                    {gifted ? giftWeight(round, fee, extra, share) : ''}
                     {allDelay
                       ? ` Each claim is sent within ${allDelay[1]} of its part opening.${relayer?.kind === 'built-in' ? ' On this test network the relayer is this page: keep it open until then.' : ' You can close the page once they are handed over.'}`
                       : ''}
@@ -1645,7 +1701,7 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                         {!wantGift
                           ? `Without it the address holds no ${network.currency}, and funding it from your own wallet would tie the two together.`
                           : gifted
-                            ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to ${dest === 'separate' ? 'each claim' : 'the first claim'} and takes ${amount(extra, decimals)} ${sym} more for it, ${percent(extra, share)} of the claim: ${percent(gifted.fee, share)} with its fee.`
+                            ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to ${dest === 'separate' ? 'each claim' : 'the first claim'} and takes ${amount(extra, decimals)} ${sym} more for it, ${percent(extra, share)} of the claim: ${percent(gifted.fee, share)} with its fee.${giftWeight(round, fee, extra, share)}`
                             : giftQuote
                               ? `The relayer cannot price a gift for this token right now, so none will be added.`
                               : 'Asking the relayer for its price…'}
@@ -1686,11 +1742,11 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                     {round.parts > 1 ? 'How many claims now' : 'How many tickets now'}
                   </span>
                   <div className="stepper">
-                    <button type="button" onClick={() => setCount(n - 1)} disabled={n <= 1 || busy !== null} aria-label="One fewer">
+                    <button type="button" onClick={() => setCount(n - 1)} disabled={n <= 1 || busy !== null} aria-label="One claim fewer" title="One claim fewer">
                       −
                     </button>
                     <output>{n}</output>
-                    <button type="button" onClick={() => setCount(n + 1)} disabled={n >= unspent.length || busy !== null} aria-label="One more">
+                    <button type="button" onClick={() => setCount(n + 1)} disabled={n >= unspent.length || busy !== null} aria-label="One claim more" title="One claim more">
                       +
                     </button>
                   </div>
@@ -1863,8 +1919,13 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
       {state === 'Bought' && (
         <div className="note">
           A claim hides among <b>{round.tickets}</b> tickets, paid for by <b>{round.wallets}</b> wallet{round.wallets === 1 ? '' : 's'}. <b>{round.spent}</b>{' '}
-          {round.parts > 1 ? `of ${claimsInAll(round)} parts claimed so far` : 'claimed so far'}, <b>{left}</b> to go.{' '}
-          {round.tickets < 5 ? 'With so few tickets there is little to hide in.' : round.spent === 0 ? 'The first claims stand out in time; there is no hurry.' : ''}
+          {round.parts > 1 ? `of its ${claimsInAll(round)} claims are made` : round.spent === 1 ? 'is claimed' : 'are claimed'}
+          {left > 0 ? (
+            <>
+              ; the other <b>{left}</b> wait for their holders
+            </>
+          ) : null}
+          . {round.tickets < 5 ? 'With so few tickets there is little to hide in.' : round.spent === 0 ? 'The first claims stand out in time; there is no hurry.' : ''}
         </div>
       )}
       <div className="scroll-x">
@@ -1896,7 +1957,7 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
                   <span data-testid="behind-receiver-measured" style={{ display: 'block', fontWeight: 500 }}>
                     Measured here:{' '}
                     {seen.bestGuess !== null
-                      ? `the best guess is right ${pct(seen.bestGuess)} of the time by wallet${seen.bestGuessByGroup !== null ? ` and ${pct(seen.bestGuessByGroup)} by owner group` : ''}`
+                      ? `the best guess is right ${pct(seen.bestGuess)} of the time by wallet (blind: ${pct(1 / Math.max(1, seen.payers.length))})${seen.bestGuessByGroup !== null ? ` and ${pct(seen.bestGuessByGroup)} by owner group (blind: ${pct(1 / Math.max(1, seen.groups.length))})` : ''}`
                       : 'nothing is left to guess'}
                     {seen.linked > 0
                       ? `; ${seen.linked} of ${seen.receivers.length} receiving address${seen.receivers.length === 1 ? '' : 'es'} tied outright by how they were used`
@@ -2018,14 +2079,15 @@ function ObserverView({ round, seen, setSeen }: { round: RoundView; seen: Observ
           {seen.bestGuess !== null && (
             <span data-testid="observe-guess">
               {' '}
-              For the rest, the best guess is right <b>{pct(seen.bestGuess)}</b> of the time by wallet
+              For the rest, the best guess at the paying wallet is right <b>{pct(seen.bestGuess)}</b> of the time, where a blind guess among the {seen.payers.length} wallets is
+              right {pct(1 / Math.max(1, seen.payers.length))}
               {seen.bestGuessByGroup !== null && (
                 <>
-                  {' '}
-                  and <b>{pct(seen.bestGuessByGroup)}</b> by owner group
+                  ; the best guess at the owner group is right <b>{pct(seen.bestGuessByGroup)}</b>, where a blind guess among the {seen.groups.length} group
+                  {seen.groups.length === 1 ? '' : 's'} is right {pct(1 / Math.max(1, seen.groups.length))}
                 </>
               )}
-              ; a blind guess among the {seen.payers.length} paying wallets would be right {pct(1 / Math.max(1, seen.payers.length))}.
+              .
             </span>
           )}
           <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-receivers">

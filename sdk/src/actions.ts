@@ -105,8 +105,9 @@ async function openRound(ctx: Ctx, r: NewRound, invited: readonly Address[], inv
 
 /// Names the opening round of a sealed launch: the one round on Shoal whose
 /// buy opens the token. Only the launch's opener can, only once, and only a
-/// round of their own for that token whose tickets are still sold. It cannot
-/// be changed afterwards. `module` is the token's own trade module, as
+/// round of their own for that token whose tickets are still sold and whose
+/// terms meet the rules for an opening round (`OPENING_RULES`). It cannot be
+/// changed afterwards. `module` is the token's own trade module, as
 /// `readSealedLaunch` gives it.
 export async function nameOpeningRound(ctx: Ctx, module: Address, id: bigint): Promise<Hash> {
   const { request } = await ctx.publicClient.simulateContract({

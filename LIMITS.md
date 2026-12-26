@@ -80,7 +80,18 @@ It counts tickets per paying address. Someone with many funded wallets gets past
 - One round makes the first buy: the one the opener named on the module. It is named once, while that round still sells, and cannot be changed, so a mistake in the round's terms cannot be mended by opening another: if the named round fails, the token stays shut until the sealed time ends and then opens to everyone, with no pooled first buy. An opener should check the round before naming it, and choose a sealed time no longer than they would accept in that case.
 - Until the opener names a round, nothing can buy. The module does not force the opener to name one; a buyer should see the round named on its page before paying into it.
 - While sealed, sells are refused as well as buys. The module works with the one Shoal contract fixed in its code; a new Shoal deployment needs a new module.
-- The module decides which round makes the first buy. Who may take tickets in that round is the opener's choice, by the round's terms and its invitations, and nothing stops the opener from being among them: the round's terms, its list and its tickets are public, which is what a buyer has to go by.
+- The module decides which round makes the first buy, and names a round only if its terms meet three rules: at least 10 different wallets, no wallet above a tenth of the fewest tickets the round buys with, and shares released in two or more parts with the last an hour or more after the buy. The numbers are constants of the module; a launch that wants stricter ones needs a module built with them.
+- **The rules count wallets, not people.** Who may take tickets within those rules is still the opener's choice, by the round's terms and its invitations, and nothing stops the opener from being among them, under ten wallets if it prepares ten. The wallets that paid, their tickets and their first funding are public, which is what a buyer has to go by. The round's page says how many tickets the opener's own wallet took; it cannot say which other wallets are the opener's.
+- **No third party vouches for the wallets.** The module has no slot for a list set by someone other than the opener, such as a launchpad's own allowlist. That is the mechanism that would answer an opener with ten wallets, and it is not built.
+- **Tokens launched before the rules.** The first sealed token on the test network was created with the module as it was before these rules. The site reads it as a sealed launch and says that its opening round was not held to them.
+- A small launch that cannot find ten wallets cannot use the module: its named round would fail, and the token would open to everyone when the sealed time ends.
+
+## Evidence and relayers
+
+- **The test-network evidence is the author's own.** Every paying wallet, funding wallet and receiving address in the rounds listed in [docs/TESTNET.md](docs/TESTNET.md) belongs to the author, and every claim went through one relayer that the author runs. No independent party has tried to tie the claims.
+- **One relayer.** There is no second, independently run relayer. Whoever runs the one relayer sees the internet address and the receiving address of every claim sent through it, and a claim through any other relayer would stand apart. Not built.
+- **No Tor or onion endpoint.** The relayer is reached over the ordinary web. A holder who does not want it to see an internet address has to bring a VPN or Tor themselves. Not built.
+- **Claims held for a random moment are still few.** In the sealed launch on the test network the claims were spread at random over 50 minutes from each part's opening, and 66 of 72 payouts still came within two minutes of another. The spread a holder picks should be long against the number of claims. On the site a claim handed to a relayer service is held for a random moment by default; a holder can choose to send it at once.
 
 ## The site and the demo
 

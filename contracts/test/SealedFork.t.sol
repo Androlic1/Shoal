@@ -92,7 +92,7 @@ interface ICoreAdmin {
 /// nothing is sent to the real network. Runs when BSC_RPC_URL is set.
 contract SealedForkTest is Test {
     address constant REGISTRY = 0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94;
-    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v2");
+    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v3");
     uint256 constant PRESET = 880_000_000_001;
     uint256 constant SIZE = 0.002 ether;
 
@@ -163,33 +163,60 @@ contract SealedForkTest is Test {
         vm.deal(stranger, 1 ether);
     }
 
+    /// A small round open to all with no rule on wallets: what a stranger, or
+    /// the opener on the side, would open to get in first.
     function _round(address who, uint256 tickets) internal returns (uint256 id) {
-        vm.startPrank(who);
+        id = _open(who, 2, 0, 0, 1, 0);
+        _take(who, id, tickets);
+    }
+
+    function _open(address who, uint32 minTickets, uint32 maxPerWallet, uint32 minWallets, uint8 parts, uint32 interval)
+        internal
+        returns (uint256 id)
+    {
+        vm.prank(who);
         id = shoal.createRound(
             Shoal.Terms(
                 token,
                 SIZE,
                 1,
-                2,
+                minTickets,
                 100,
                 uint64(block.timestamp + 1 hours),
                 uint64(block.timestamp + 2 hours),
-                0,
-                0,
+                maxPerWallet,
+                minWallets,
                 address(0),
                 0,
-                1,
-                0
+                parts,
+                interval
             ),
             new address[](0),
             new uint256[](0)
         );
+    }
+
+    function _take(address who, uint256 id, uint256 tickets) internal {
         uint256[] memory c = new uint256[](tickets);
         for (uint256 i; i < tickets; ++i) {
             c[i] = uint256(keccak256(abi.encode(who, id, i))) >> 8;
         }
+        vm.deal(who, who.balance + tickets * SIZE);
+        vm.prank(who);
         shoal.buyTickets{value: tickets * SIZE}(id, c);
-        vm.stopPrank();
+    }
+
+    /// A round that meets the module's rules for an opening round: at least
+    /// ten wallets, two tickets a wallet against twenty, two parts an hour apart.
+    function _openingRound() internal returns (uint256 id) {
+        id = _open(opener, 20, 2, 10, 2, 1 hours);
+    }
+
+    /// This many different wallets take two tickets each.
+    function _crowd(uint256 id, uint256 wallets) internal {
+        for (uint256 i; i < wallets; ++i) {
+            _take(address(uint160(uint256(keccak256(abi.encode("backer", id, i))))), id, 2);
+        }
     }
 
     function _directBuyFails(address who) internal {
@@ -208,7 +235,7 @@ contract SealedForkTest is Test {
         }
         assertEq(block.chainid, 56);
         (, string memory tag,) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening_v2");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v3");
         assertEq(module.boundToken(), token);
         assertEq(module.fourCore(), address(core));
         assertEq(module.shoal(), address(shoal));
@@ -230,7 +257,8 @@ contract SealedForkTest is Test {
         // nor can a second round of the opener's own: one round is named, and
         // only that one makes the first buy.
         uint256 theirs = _round(stranger, 3);
-        uint256 ours = _round(opener, 4);
+        uint256 ours = _openingRound();
+        _crowd(ours, 10);
         uint256 second = _round(opener, 2);
         vm.prank(stranger);
         vm.expectRevert(SealedOpening.NotTheOpener.selector);
@@ -293,8 +321,9 @@ contract SealedForkTest is Test {
             vm.skip(true);
             return;
         }
-        // The named round sells one ticket where it needs two, so it fails.
-        uint256 ours = _round(opener, 1);
+        // The named round is taken by nine wallets where it needs ten, so it fails.
+        uint256 ours = _openingRound();
+        _crowd(ours, 9);
         vm.prank(opener);
         module.nameOpeningRound(ours);
         uint256 second = _round(opener, 3);
@@ -313,6 +342,71 @@ contract SealedForkTest is Test {
         vm.warp(module.sealedUntil());
         vm.prank(stranger);
         IOpenFourCore(address(core)).buyByBudget{value: SIZE}(token, SIZE, 0, 0, "");
+    }
+
+    function test_fork_only_a_round_that_meets_the_rules_can_be_named() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        // Read from the real Shoal: the terms it enforces on the round.
+        uint256 fewWallets = _open(opener, 20, 2, 9, 2, 1 hours);
+        vm.prank(opener);
+        vm.expectRevert(
+            abi.encodeWithSelector(SealedOpening.OpeningRoundNeedsMoreWallets.selector, uint32(9), uint32(10))
+        );
+        module.nameOpeningRound(fewWallets);
+
+        uint256 noCap = _open(opener, 20, 0, 0, 2, 1 hours);
+        vm.prank(opener);
+        vm.expectRevert(
+            abi.encodeWithSelector(SealedOpening.OpeningRoundNeedsMoreWallets.selector, uint32(0), uint32(10))
+        );
+        module.nameOpeningRound(noCap);
+
+        uint256 bigShare = _open(opener, 20, 3, 10, 2, 1 hours);
+        vm.prank(opener);
+        vm.expectRevert(
+            abi.encodeWithSelector(SealedOpening.OpeningRoundWalletShareTooLarge.selector, uint32(3), uint32(20))
+        );
+        module.nameOpeningRound(bigShare);
+
+        uint256 atOnce = _open(opener, 20, 2, 10, 1, 0);
+        vm.prank(opener);
+        vm.expectRevert(
+            abi.encodeWithSelector(SealedOpening.OpeningRoundReleasesTooFast.selector, uint8(1), uint256(0))
+        );
+        module.nameOpeningRound(atOnce);
+
+        uint256 tooSoon = _open(opener, 20, 2, 10, 2, 1 hours - 1);
+        vm.prank(opener);
+        vm.expectRevert(
+            abi.encodeWithSelector(SealedOpening.OpeningRoundReleasesTooFast.selector, uint8(2), uint256(1 hours - 1))
+        );
+        module.nameOpeningRound(tooSoon);
+        assertEq(module.openingRound(), 0);
+        assertFalse(module.meetsOpeningRules(tooSoon));
+
+        // A round that meets them is named, and Shoal holds it to its terms:
+        // an eleventh ticket for one wallet is refused, and nine wallets cannot make it buy.
+        uint256 ours = _openingRound();
+        assertTrue(module.meetsOpeningRules(ours));
+        vm.prank(opener);
+        module.nameOpeningRound(ours);
+        _crowd(ours, 9);
+        address greedy = makeAddr("greedy");
+        vm.deal(greedy, 1 ether);
+        uint256[] memory three = new uint256[](3);
+        for (uint256 i; i < 3; ++i) {
+            three[i] = uint256(keccak256(abi.encode("greedy", i))) >> 8;
+        }
+        vm.prank(greedy);
+        vm.expectRevert();
+        shoal.buyTickets{value: 3 * SIZE}(ours, three);
+        vm.warp(block.timestamp + 1 hours);
+        vm.expectRevert();
+        shoal.execute(ours);
+        assertFalse(module.opened());
     }
 
     function test_fork_the_launch_opens_by_itself_if_the_round_never_buys() public {
