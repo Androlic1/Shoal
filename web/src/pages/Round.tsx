@@ -994,9 +994,10 @@ const DELAYS: [number, string][] = [
   [86400, 'a day'],
 ]
 /// The time a held claim is spread over unless the holder picks another: the longest the relayer offers, up to
-/// six hours. Claims handed over together and sent within minutes of each other stand together on the chain;
-/// spread over hours, few payouts of a round fall near one another. The cost is that the tokens arrive later.
-const DEFAULT_SPREAD = 21_600
+/// an hour. Claims handed over together and sent within minutes of each other stand together on the chain; the
+/// longer the spread, the fewer payouts of a round fall near one another, and the later the tokens arrive. An
+/// hour is the start because few would wait longer unasked; six hours and a day are there to pick.
+const DEFAULT_SPREAD = 3_600
 const defaultDelay = (delays: [number, string][]) => delays.filter(([s]) => s <= DEFAULT_SPREAD).at(-1) ?? delays[0]!
 
 /// The claim panel of the connected wallet. Another wallet gets a panel of its own: nothing chosen or made for one is carried to the next.
