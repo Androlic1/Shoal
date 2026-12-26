@@ -32,6 +32,11 @@ export type Clue =
   /// How the claim was sent sets it apart: few of the round's claims went through this relayer (or were sent
   /// directly), or few carried (or went without) a gift of coin. `claims` share both choices, of `of` in all.
   | { kind: 'rare-choice'; relayer: Address | null; gift: boolean; relayerClaims: number; giftClaims: number; claims: number; of: number }
+  /// Its claim carried a fee and a gift that few claims of its kind carry, and `others` other receiving addresses
+  /// were paid with exactly the same two amounts. A relayer that prices its fee by the moment gives the claims
+  /// asked for in one sitting the same amounts, and other amounts to a holder who asks later. `claims` carry
+  /// them, of `of` in the round.
+  | { kind: 'same-amounts'; fee: string; gift: string; others: number; claims: number; of: number }
   /// The same address was paid in other rounds too. Its owner paid in every one of them: `walletsInAll` paying wallets did.
   | { kind: 'paid-in-other-rounds'; rounds: string[]; walletsInAll: number }
   /// The address itself bought tickets in other rounds: it is a known wallet, not a new address.
@@ -99,6 +104,10 @@ export type Splits = {
   /// `relayer` null: sent directly, without a relayer.
   byRelayer: { relayer: Address | null; claims: number }[]
   byGift: { gift: boolean; claims: number }[]
+  /// Every pair of fee and gift the round's relayed claims carry, with how many carry it, the most common first.
+  /// One pair for each part and choice of gift is what a relayer with a fixed quote leaves; more than that says
+  /// the amounts followed something that moved.
+  byAmounts: { relayer: Address; fee: string; gift: string; claims: number }[]
 }
 
 export type Summary = {
@@ -116,7 +125,8 @@ export type Summary = {
 
 export type Observation = {
   /// 2: payers carry their first funding and group; groups, splits, summary and the guess by group were added.
-  version: 2
+  /// 3: the splits list the fees and gifts the claims carry, and claims with the same rare amounts are a lead.
+  version: 3
   round: Round
   payers: Payer[]
   groups: OwnerGroup[]
@@ -358,7 +368,10 @@ export function guessOf(
 
 /// How the round's claims divide by relayer and by gift, and for each claim, in order, the lead it gives if its
 /// choices are shared by fewer than a third of the claims. `relayer` is the zero address for a claim sent directly.
-export function claimSplits(claims: { relayer: Address; gift: boolean }[]): { splits: Splits; rare: (Extract<Clue, { kind: 'rare-choice' }> | null)[] } {
+export function claimSplits(claims: { relayer: Address; gift: boolean }[]): {
+  splits: Omit<Splits, 'byAmounts'>
+  rare: (Extract<Clue, { kind: 'rare-choice' }> | null)[]
+} {
   const of = claims.length
   const relayers = new Map<string, { relayer: Address | null; claims: number }>()
   const gifts = new Map<boolean, number>()
@@ -370,7 +383,7 @@ export function claimSplits(claims: { relayer: Address; gift: boolean }[]): { sp
     gifts.set(c.gift, (gifts.get(c.gift) ?? 0) + 1)
     both.set(`${low(c.relayer)}:${c.gift}`, (both.get(`${low(c.relayer)}:${c.gift}`) ?? 0) + 1)
   }
-  const splits: Splits = {
+  const splits = {
     claims: of,
     byRelayer: [...relayers.values()].sort((a, b) => b.claims - a.claims),
     byGift: [...gifts.entries()].map(([gift, n]) => ({ gift, claims: n })).sort((a, b) => b.claims - a.claims),
@@ -389,6 +402,48 @@ export function claimSplits(claims: { relayer: Address; gift: boolean }[]): { sp
     }
   })
   return { splits, rare }
+}
+
+/// The fees and gifts the round's relayed claims carry, and for each claim, in order, the lead it gives when
+/// its two amounts are rare and another receiving address was paid with exactly the same.
+///
+/// Claims are compared within their kind: one relayer, one part, with or without a gift. A relayer whose quote
+/// is fixed gives every claim of a kind the same amounts, and then nothing here is rare. Amounts are rare when
+/// fewer than a third of the claims of their kind carry them. Claims with the same rare amounts, in the same
+/// part or in different parts, were most likely asked for at one moment: one holder's, or a few holders'.
+export function amountLeads(claims: { relayer: Address; part: number; fee: bigint; gift: bigint; to: Address }[]): {
+  byAmounts: Splits['byAmounts']
+  leads: (Extract<Clue, { kind: 'same-amounts' }> | null)[]
+} {
+  const relayed = claims.filter((c) => c.relayer !== zeroAddress)
+  const pair = (c: { relayer: Address; fee: bigint; gift: bigint }) => `${low(c.relayer)}:${c.fee}:${c.gift}`
+  const kind = (c: { relayer: Address; part: number; gift: bigint }) => `${low(c.relayer)}:${c.part}:${c.gift > 0n}`
+  const pairs = new Map<string, { relayer: Address; fee: string; gift: string; claims: number }>()
+  const inKind = new Map<string, number>()
+  const inKindWithPair = new Map<string, number>()
+  for (const c of relayed) {
+    const e = pairs.get(pair(c)) ?? { relayer: c.relayer, fee: c.fee.toString(), gift: c.gift.toString(), claims: 0 }
+    e.claims++
+    pairs.set(pair(c), e)
+    inKind.set(kind(c), (inKind.get(kind(c)) ?? 0) + 1)
+    inKindWithPair.set(`${kind(c)}|${pair(c)}`, (inKindWithPair.get(`${kind(c)}|${pair(c)}`) ?? 0) + 1)
+  }
+  const rare = (c: (typeof claims)[number]) => c.relayer !== zeroAddress && inKindWithPair.get(`${kind(c)}|${pair(c)}`)! * 3 < inKind.get(kind(c))!
+  // The receiving addresses paid with each rare pair, over all parts.
+  const paidWith = new Map<string, Set<string>>()
+  const rareClaims = new Map<string, number>()
+  for (const c of claims) {
+    if (!rare(c)) continue
+    paidWith.set(pair(c), (paidWith.get(pair(c)) ?? new Set()).add(low(c.to)))
+    rareClaims.set(pair(c), (rareClaims.get(pair(c)) ?? 0) + 1)
+  }
+  const leads = claims.map((c) => {
+    if (!rare(c)) return null
+    const others = paidWith.get(pair(c))!.size - 1
+    if (others < 1) return null
+    return { kind: 'same-amounts' as const, fee: c.fee.toString(), gift: c.gift.toString(), others, claims: rareClaims.get(pair(c))!, of: claims.length }
+  })
+  return { byAmounts: [...pairs.values()].sort((a, b) => b.claims - a.claims), leads }
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
@@ -488,7 +543,10 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
   const firstBlock = detail[0]?.block
 
   // How the claims divide by the choices their senders made.
-  const { splits, rare } = claimSplits(detail.map((p) => ({ relayer: p.relayer, gift: p.gift > 0n })))
+  const { splits: choices, rare } = claimSplits(detail.map((p) => ({ relayer: p.relayer, gift: p.gift > 0n })))
+  // And by the amounts they carry: equal fees and gifts that few claims share.
+  const { byAmounts, leads: sameAmounts } = amountLeads(detail)
+  const splits: Splits = { ...choices, byAmounts }
 
   const byReceiver = new Map<string, Receiver>()
   // Receiving address => part => claims of that part paid to it.
@@ -543,6 +601,8 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
     } else if (round.bought && p.time >= round.commitEnd && p.time - round.commitEnd < 3600n) add({ kind: 'soon-after-the-buy', seconds: Number(p.time - round.commitEnd) })
     const odd = rare[n]
     if (odd) add(odd)
+    const amounts = sameAmounts[n]
+    if (amounts) add(amounts)
     byReceiver.set(p.to.toLowerCase(), r)
   }
   const receivers = [...byReceiver.values()]
@@ -747,10 +807,10 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
     notChecked.push('Whether a receiving address was used or funded before it was paid: this node does not serve old state.')
   }
   // Shares in parts: every part of a ticket is claimed under a mark of its own, and the marks of one ticket's
-  // parts have nothing in common. There is no join to make here; what remains is what any two claims can share.
+  // parts have nothing in common. There is no join on the marks; what remains is what any two claims can share.
   const parts =
     round.parts > 1
-      ? `Shares of this round are paid in ${round.parts} parts. Each part is claimed under its own mark, and nothing on the chain says which claims are parts of one ticket; two parts are joined only by what joins any two claims: the same receiving address, the same sender, or money that later moves between them. An address is counted with the fewest tickets that explain what it was paid.`
+      ? `Shares of this round are paid in ${round.parts} parts. Each part is claimed under its own mark, and nothing on the chain says which claims are parts of one ticket; two parts are joined only by what joins any two claims: the same receiving address, the same sender, money that later moves between them, or a fee and a gift that few other claims carry. An address is counted with the fewest tickets that explain what it was paid.`
       : null
   notChecked.push(
     'Whether a paying wallet was active on the chain around the time of a payout, and coin sent to a receiving address after it was paid: both need an index of every transaction.',
@@ -784,7 +844,7 @@ export async function observe(client: PublicClient, shoal: Address, id: bigint, 
   }
 
   return {
-    version: 2,
+    version: 3,
     round,
     payers,
     groups,
@@ -846,6 +906,8 @@ export function clueText(c: Clue): string {
       if (byGift) return `${only(c.giftClaims)} of ${c.of} ${gift}`
       return `${only(c.claims)} of ${c.of} ${how} ${gift}`
     }
+    case 'same-amounts':
+      return `its claim carried exactly the fee and the gift of ${count(c.others, 'other receiving address', 'other receiving addresses')}, amounts that only ${c.claims} of the round's ${c.of} claims carry: likely claims asked for in one sitting`
     case 'soon-after-the-buy':
       if (c.held) return c.seconds < 90 ? 'paid out within a minute or so of the time its claim opened' : `paid out ${Math.round(c.seconds / 60)} min after its claim opened`
       return c.seconds < 90 ? 'paid out within a minute or so of the sale closing' : `paid out ${Math.round(c.seconds / 60)} min after the sale closed`

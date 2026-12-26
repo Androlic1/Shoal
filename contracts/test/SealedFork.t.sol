@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {Shoal} from "../src/Shoal.sol";
 import {SealedOpening} from "../src/SealedOpening.sol";
 import {IOpenFourRegistry, IOpenFourCore} from "../src/interfaces/IOpenFour.sol";
+import {OpenFourTypes} from "../src/interfaces/IOpenFourModule.sol";
+import {ProofMaker} from "./Proofs.t.sol";
 import {ISemaphoreVerifier} from "@semaphore-protocol/contracts/interfaces/ISemaphoreVerifier.sol";
 import {SemaphoreVerifier} from "@semaphore-protocol/contracts/base/SemaphoreVerifier.sol";
 
@@ -83,6 +85,57 @@ interface ICoreAdmin {
     function buy(address token, uint256 amount, uint256 maxPayAmount, uint256 options, bytes calldata proof)
         external
         payable;
+    function sell(address token, uint256 amount, uint256 minReceiveAmount, uint256 options, bytes calldata proof)
+        external;
+    function migrate(address token) external;
+}
+
+interface IVaultBooks {
+    /// 0 Created, 1 Trading, 2 MigratePending, 3 Migrated, 4 Terminal, 5 SoldOut.
+    function phase() external view returns (uint8);
+    function totalRaised() external view returns (uint256);
+    function remainingForSale() external view returns (uint256);
+}
+
+interface ITokenLike {
+    function balanceOf(address) external view returns (uint256);
+    function approve(address, uint256) external returns (bool);
+}
+
+/// A trade module that lets every trade through and caps each buy at a number
+/// of tokens. It stands for any module that answers with `maxAmount`, to show
+/// what the official Core does with that answer.
+contract CappedTrades {
+    address public token;
+    uint256 public cap;
+    bytes private _params;
+    string private _version;
+
+    function init(address token_, address, bytes calldata params, string calldata version) external {
+        require(token == address(0), "initialized");
+        token = token_;
+        cap = abi.decode(params, (uint256));
+        _params = params;
+        _version = version;
+    }
+
+    function descriptor() external view returns (bytes8, string memory, string memory) {
+        return (bytes8(keccak256("module.trade.test_capped")), "module.trade.test_capped", _version);
+    }
+
+    function evaluate(OpenFourTypes.TradeContext calldata ctx)
+        external
+        view
+        returns (OpenFourTypes.TradeResult memory)
+    {
+        return OpenFourTypes.TradeResult(
+            true, 0, ctx.isBuy ? cap : type(uint256).max, new OpenFourTypes.FeeTier[](0), ""
+        );
+    }
+
+    function getInitParams() external view returns (bytes memory) {
+        return _params;
+    }
 }
 
 /// The SealedOpening module on the live OpenFour of BNB Chain, on a local copy
@@ -90,17 +143,25 @@ interface ICoreAdmin {
 /// the official Core, and enforced by that Core. On the copy the test acts as
 /// the Registry's and the Core's owner, which on the real chain is OpenFour;
 /// nothing is sent to the real network. Runs when BSC_RPC_URL is set.
-contract SealedForkTest is Test {
+contract SealedForkTest is ProofMaker {
     address constant REGISTRY = 0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94;
-    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v3");
+    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v4");
     uint256 constant PRESET = 880_000_000_001;
     uint256 constant SIZE = 0.002 ether;
+
+    /// What the Core answers with when a buy by budget finds no amount the trade module lets through.
+    bytes4 constant CORE_BUDGET_NOT_EXECUTABLE = bytes4(keccak256("CoreErrBudgetNotExecutable()"));
+    bytes4 constant CORE_TRADE_MAX = bytes4(keccak256("CoreErrTradeMax()"));
 
     Shoal shoal;
     ICoreAdmin core;
     address token;
     SealedOpening module;
     bool on;
+    uint256 basePreset;
+    uint256 signerKey;
+    uint256 requestId;
+    InitParams init;
 
     address opener = makeAddr("opener");
     address stranger = makeAddr("stranger");
@@ -116,32 +177,18 @@ contract SealedForkTest is Test {
 
         // The preset of a live bonding token, with the trade slot changed.
         // Its supply, sale and raise are taken from that token too, so they are ones the preset's validator accepts.
-        (,, uint256 basePreset,,,, uint256 maxSupply, uint256 saleAmount, uint256 raiseAmount,,,,,,,,,,,) =
-            IOpenFourCore(address(core)).tokens(live);
-        IRegistryAdmin registry = IRegistryAdmin(REGISTRY);
-        Preset memory p = registry.getPreset(basePreset);
-        p.id = PRESET;
-        p.name = "Shoal sealed opening";
-        p.tradeModuleId = KEY;
-        p.active = true;
-        p.createEnabled = true;
-        vm.startPrank(registry.owner());
-        registry.upsertModule(
-            KEY,
-            address(new SealedOpening(address(shoal))),
-            3,
-            ModuleMeta(KEY, "1.0.0", "SealedOpening", "", address(this), 0),
-            true
-        );
-        registry.upsertPreset(p);
-        vm.stopPrank();
+        uint256 maxSupply;
+        uint256 saleAmount;
+        uint256 raiseAmount;
+        (,, basePreset,,,, maxSupply, saleAmount, raiseAmount,,,,,,,,,,,) = IOpenFourCore(address(core)).tokens(live);
+        _register(PRESET, KEY, address(new SealedOpening(address(shoal))), "Shoal sealed opening");
 
         // A creation is signed by the Core's signer; on the copy that is a key of the test.
-        (address signer, uint256 signerKey) = makeAddrAndKey("signer");
+        address signer;
+        (signer, signerKey) = makeAddrAndKey("signer");
         vm.prank(core.owner());
         core.setSigner(signer);
 
-        InitParams memory init;
         init.name = "Tide";
         init.symbol = "TIDE";
         init.maxSupply = maxSupply;
@@ -149,18 +196,44 @@ contract SealedForkTest is Test {
         init.raiseAmount = raiseAmount;
         init.quoteAsset = IOpenFourCore(address(core)).wrappedNative();
         init.tradeParams = abi.encode(SealedOpening.Params(opener, 1 days));
-        bytes memory args =
-            abi.encode(CreateArgs(block.timestamp, PRESET, block.timestamp + 1 hours, 0, 0, false, address(0), init));
+        vm.deal(opener, 1 ether);
+        vm.deal(stranger, 1 ether);
+
+        (bool ok, bytes memory out) = _create(PRESET, 0);
+        require(ok, "the token was not created");
+        token = abi.decode(out, (address));
+        (,,,,,,,,,,,, address tradeModule,,,,,,,) = IOpenFourCore(address(core)).tokens(token);
+        module = SealedOpening(tradeModule);
+    }
+
+    /// The preset of the live token with the trade slot changed to `impl`, registered as the Registry's owner.
+    function _register(uint256 presetId, bytes32 key, address impl, string memory name) internal {
+        IRegistryAdmin registry = IRegistryAdmin(REGISTRY);
+        Preset memory p = registry.getPreset(basePreset);
+        p.id = presetId;
+        p.name = name;
+        p.tradeModuleId = key;
+        p.active = true;
+        p.createEnabled = true;
+        vm.startPrank(registry.owner());
+        registry.upsertModule(key, impl, 3, ModuleMeta(key, "1.0.0", name, "", address(this), 0), true);
+        registry.upsertPreset(p);
+        vm.stopPrank();
+    }
+
+    /// The opener creates a token of a preset, with `presale` spent on the
+    /// creator's own first buy inside the creation. Returns what the Core answered.
+    function _create(uint256 presetId, uint256 presale) internal returns (bool ok, bytes memory out) {
+        bytes memory args = abi.encode(
+            CreateArgs(++requestId, presetId, block.timestamp + 1 hours, 0, presale, false, address(0), init)
+        );
         bytes32 digest = keccak256(abi.encodePacked("createOpenFourToken", block.chainid, opener, keccak256(args)));
         (uint8 v, bytes32 r, bytes32 s) =
             vm.sign(signerKey, keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", digest)));
         vm.prank(opener);
-        token = core.createToken(args, abi.encodePacked(r, s, v));
-        (,,,,,,,,,,,, address tradeModule,,,,,,,) = IOpenFourCore(address(core)).tokens(token);
-        module = SealedOpening(tradeModule);
-
-        vm.deal(opener, 1 ether);
-        vm.deal(stranger, 1 ether);
+        (ok, out) = address(core).call{value: presale}(
+            abi.encodeCall(ICoreAdmin.createToken, (args, abi.encodePacked(r, s, v)))
+        );
     }
 
     /// A small round open to all with no rule on wallets: what a stranger, or
@@ -174,6 +247,28 @@ contract SealedForkTest is Test {
         internal
         returns (uint256 id)
     {
+        return _openUntil(
+            who,
+            minTickets,
+            maxPerWallet,
+            minWallets,
+            parts,
+            interval,
+            uint64(block.timestamp + 1 hours),
+            uint64(block.timestamp + 2 hours)
+        );
+    }
+
+    function _openUntil(
+        address who,
+        uint32 minTickets,
+        uint32 maxPerWallet,
+        uint32 minWallets,
+        uint8 parts,
+        uint32 interval,
+        uint64 commitEnd,
+        uint64 executeEnd
+    ) internal returns (uint256 id) {
         vm.prank(who);
         id = shoal.createRound(
             Shoal.Terms(
@@ -182,8 +277,8 @@ contract SealedForkTest is Test {
                 1,
                 minTickets,
                 100,
-                uint64(block.timestamp + 1 hours),
-                uint64(block.timestamp + 2 hours),
+                commitEnd,
+                executeEnd,
                 maxPerWallet,
                 minWallets,
                 address(0),
@@ -235,7 +330,7 @@ contract SealedForkTest is Test {
         }
         assertEq(block.chainid, 56);
         (, string memory tag,) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening_v3");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v4");
         assertEq(module.boundToken(), token);
         assertEq(module.fourCore(), address(core));
         assertEq(module.shoal(), address(shoal));
@@ -418,6 +513,293 @@ contract SealedForkTest is Test {
         vm.warp(module.sealedUntil());
         vm.prank(stranger);
         IOpenFourCore(address(core)).buyByBudget{value: SIZE}(token, SIZE, 0, 0, "");
+    }
+
+    function test_fork_a_round_that_can_buy_after_the_seal_ends_cannot_be_named() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        uint64 sealedUntil = module.sealedUntil();
+        // A round that meets every other rule, whose buy may still be made a second after the token has opened.
+        uint256 late = _openUntil(opener, 20, 2, 10, 2, 1 hours, sealedUntil - 1 hours, sealedUntil + 1);
+        vm.prank(opener);
+        vm.expectRevert(
+            abi.encodeWithSelector(SealedOpening.OpeningRoundCanBuyAfterTheSeal.selector, sealedUntil + 1, sealedUntil)
+        );
+        module.nameOpeningRound(late);
+        assertFalse(module.meetsOpeningRules(late));
+        assertEq(module.openingRound(), 0);
+
+        // With the buy closing in the second the seal ends, it is named, and
+        // in the last second it can buy the Core still refuses everyone else.
+        uint256 inTime = _openUntil(opener, 20, 2, 10, 2, 1 hours, sealedUntil - 1 hours, sealedUntil);
+        assertTrue(module.meetsOpeningRules(inTime));
+        vm.prank(opener);
+        module.nameOpeningRound(inTime);
+        _crowd(inTime, 10);
+        vm.warp(sealedUntil - 1);
+        _directBuyFails(stranger);
+        _directBuyFails(opener);
+        shoal.execute(inTime);
+        assertTrue(module.opened());
+    }
+
+    /// What comes back from the official Core when the module refuses a
+    /// trade. A front end reads the reason from this, so it is asserted byte
+    /// for byte.
+    function test_fork_what_the_core_answers_when_the_module_refuses() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        bytes memory reason =
+            abi.encodeWithSelector(SealedOpening.SealedUntilTheOpeningRound.selector, module.sealedUntil());
+
+        // A buy of a number of tokens: the module's own reason, unchanged.
+        vm.prank(stranger);
+        (bool ok, bytes memory out) =
+            address(core).call{value: SIZE}(abi.encodeCall(ICoreAdmin.buy, (token, 1000 ether, SIZE, 0, "")));
+        assertFalse(ok);
+        assertEq(out, reason, "buy");
+
+        // A buy by budget: the Core looks for an amount the module lets
+        // through, finds none, and answers with an error of its own that does
+        // not carry the module's reason.
+        vm.prank(stranger);
+        (ok, out) = address(core).call{value: SIZE}(abi.encodeCall(IOpenFourCore.buyByBudget, (token, SIZE, 0, 0, "")));
+        assertFalse(ok);
+        assertEq(out, abi.encodeWithSelector(CORE_BUDGET_NOT_EXECUTABLE), "buy by budget");
+
+        // A sell: the module's own reason.
+        vm.prank(stranger);
+        (ok, out) = address(core).call(abi.encodeCall(ICoreAdmin.sell, (token, 1000 ether, 0, 0, "")));
+        assertFalse(ok);
+        assertEq(out, reason, "sell");
+
+        // A round that is not the opening round buys by budget through Shoal,
+        // so its buy fails with the Core's error.
+        uint256 theirs = _round(stranger, 3);
+        vm.warp(block.timestamp + 1 hours);
+        vm.expectRevert(CORE_BUDGET_NOT_EXECUTABLE);
+        shoal.execute(theirs);
+    }
+
+    /// OpenFour lets a creator buy inside the creation itself. The Core asks
+    /// the module about that buy like any other, and the creation fails.
+    function test_fork_a_creator_cannot_buy_inside_the_creation() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        vm.deal(opener, 1 ether);
+        (bool ok, bytes memory out) = _create(PRESET, 0.01 ether);
+        assertFalse(ok, "a sealed token was created with a buy by its creator");
+        assertEq(bytes4(out), SealedOpening.SealedUntilTheOpeningRound.selector);
+        // The same creation without the buy goes through.
+        (ok,) = _create(PRESET, 0);
+        assertTrue(ok);
+    }
+
+    /// The Core holds each trade to the `maxAmount` a trade module answers
+    /// with. That bounds one trade and not one buyer: the same buyer trades
+    /// again. A module that only judges trades, as SealedOpening does, keeps
+    /// no count, so it cannot hold the buyer directly behind the opening buy
+    /// to a size.
+    function test_fork_the_core_caps_a_trade_at_the_modules_answer_and_not_a_buyer() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        uint256 cap = init.saleAmount / 1000;
+        _register(PRESET + 1, keccak256("module.trade.test_capped"), address(new CappedTrades()), "Capped");
+        init.tradeParams = abi.encode(cap);
+        (bool ok, bytes memory out) = _create(PRESET + 1, 0);
+        assertTrue(ok);
+        address capped = abi.decode(out, (address));
+        vm.deal(stranger, 10 ether);
+
+        // Over the cap in one trade: refused.
+        vm.prank(stranger);
+        (ok, out) =
+            address(core).call{value: 1 ether}(abi.encodeCall(ICoreAdmin.buy, (capped, cap + 1, 1 ether, 0, "")));
+        assertFalse(ok);
+        assertEq(out, abi.encodeWithSelector(CORE_TRADE_MAX));
+        // A budget that would buy more is cut down to the cap.
+        vm.prank(stranger);
+        IOpenFourCore(address(core)).buyByBudget{value: 1 ether}(capped, 1 ether, 0, 0, "");
+        uint256 first = ITokenLike(capped).balanceOf(stranger);
+        assertLe(first, cap);
+        assertGt(first, cap - cap / 100);
+        // The same buyer, a moment later: another trade up to the cap.
+        vm.prank(stranger);
+        core.buy{value: 1 ether}(capped, cap, 1 ether, 0, "");
+        assertEq(ITokenLike(capped).balanceOf(stranger), first + cap);
+    }
+
+    function _vault() internal view returns (IVaultBooks) {
+        (,,,,,,,,,, address vault,,,,,,,,,) = IOpenFourCore(address(core)).tokens(token);
+        return IVaultBooks(vault);
+    }
+
+    /// A sealed token from creation to graduation on the official Core: the
+    /// opening buy by the named round, a public buy, a sell, the buy that
+    /// sells the curve out, migration, and a share of the opening round paid
+    /// to a new address afterwards. With LIFECYCLE_OUT set, what happened is
+    /// written there as JSON.
+    function test_fork_a_sealed_token_through_its_whole_life() public {
+        if (!on) {
+            vm.skip(true);
+            return;
+        }
+        IVaultBooks vault = _vault();
+        string memory j = "lifecycle";
+        vm.serializeUint(j, "chainId", block.chainid);
+        vm.serializeUint(j, "forkedAtBlock", block.number);
+        vm.serializeAddress(j, "registry", REGISTRY);
+        vm.serializeAddress(j, "core", address(core));
+        vm.serializeUint(j, "basePresetId", basePreset);
+        (, string memory tag,) = module.descriptor();
+        vm.serializeString(j, "tradeModuleTag", tag);
+        vm.serializeString(j, "saleAmount", vm.toString(init.saleAmount));
+        vm.serializeString(j, "raiseAmount", vm.toString(init.raiseAmount));
+        assertEq(vault.phase(), 1);
+        assertEq(vault.totalRaised(), 0);
+        assertEq(vault.remainingForSale(), init.saleAmount);
+
+        // The opening round: ten wallets with two tickets each. The first
+        // wallet's tickets carry real keys, so that one can be claimed below.
+        uint256 ours = _openingRound();
+        uint256[] memory commitments = new uint256[](20);
+        uint256[] memory real = _commitments(_seeds(2));
+        for (uint256 w; w < 10; ++w) {
+            address who = address(uint160(uint256(keccak256(abi.encode("backer", w)))));
+            uint256[] memory c = new uint256[](2);
+            for (uint256 i; i < 2; ++i) {
+                c[i] = w == 0 ? real[i] : uint256(keccak256(abi.encode(who, i))) >> 8;
+                commitments[2 * w + i] = c[i];
+            }
+            vm.deal(who, 2 * SIZE);
+            vm.prank(who);
+            shoal.buyTickets{value: 2 * SIZE}(ours, c);
+        }
+        vm.prank(opener);
+        module.nameOpeningRound(ours);
+        vm.warp(block.timestamp + 1 hours);
+        _directBuyFails(stranger);
+
+        // 1. The opening buy.
+        shoal.execute(ours);
+        Shoal.Round memory r = shoal.roundOf(ours);
+        assertTrue(module.opened());
+        uint256 raised = vault.totalRaised();
+        uint256 left = vault.remainingForSale();
+        assertGt(raised, 0);
+        assertEq(init.saleAmount - left, ITokenLike(token).balanceOf(address(shoal)));
+        assertGe(ITokenLike(token).balanceOf(address(shoal)), uint256(r.tokensPerTicket) * 20);
+        {
+            string memory o = "openingBuy";
+            vm.serializeUint(o, "round", ours);
+            vm.serializeUint(o, "wallets", r.wallets);
+            vm.serializeUint(o, "tickets", r.tickets);
+            vm.serializeString(o, "paid", vm.toString(20 * SIZE - 20 * r.backPerTicket));
+            vm.serializeString(o, "tokensPerTicket", vm.toString(r.tokensPerTicket));
+            vm.serializeString(o, "totalRaisedAfter", vm.toString(raised));
+            vm.serializeString(j, "openingBuy", vm.serializeString(o, "remainingForSaleAfter", vm.toString(left)));
+        }
+
+        // 2. A public buy.
+        uint256 coin = stranger.balance;
+        vm.prank(stranger);
+        IOpenFourCore(address(core)).buyByBudget{value: 0.05 ether}(token, 0.05 ether, 0, 0, "");
+        uint256 got = ITokenLike(token).balanceOf(stranger);
+        assertGt(got, 0);
+        assertEq(vault.remainingForSale(), left - got);
+        assertGt(vault.totalRaised(), raised);
+        // A later buyer pays more for a token than the opening round did.
+        assertGt((coin - stranger.balance) * 1e18 / got, (SIZE - r.backPerTicket) * 1e18 / r.tokensPerTicket);
+        {
+            string memory o = "publicBuy";
+            vm.serializeString(o, "paid", vm.toString(coin - stranger.balance));
+            vm.serializeString(o, "tokens", vm.toString(got));
+            vm.serializeString(o, "totalRaisedAfter", vm.toString(vault.totalRaised()));
+            vm.serializeString(j, "publicBuy", vm.serializeString(o, "remainingForSaleAfter", vm.toString(left - got)));
+        }
+
+        // 3. A sell of half of it.
+        raised = vault.totalRaised();
+        coin = stranger.balance;
+        vm.startPrank(stranger);
+        ITokenLike(token).approve(address(core), got / 2);
+        core.sell(token, got / 2, 0, 0, "");
+        vm.stopPrank();
+        assertEq(ITokenLike(token).balanceOf(stranger), got - got / 2);
+        assertGt(stranger.balance, coin);
+        assertEq(vault.remainingForSale(), left - got + got / 2);
+        assertLt(vault.totalRaised(), raised);
+        {
+            string memory o = "sell";
+            vm.serializeString(o, "tokens", vm.toString(got / 2));
+            vm.serializeString(o, "received", vm.toString(stranger.balance - coin));
+            vm.serializeString(o, "totalRaisedAfter", vm.toString(vault.totalRaised()));
+            vm.serializeString(
+                j, "sell", vm.serializeString(o, "remainingForSaleAfter", vm.toString(vault.remainingForSale()))
+            );
+        }
+
+        // 4. Graduation: one buyer takes everything the curve still sells.
+        address whale = makeAddr("whale");
+        vm.deal(whale, init.raiseAmount * 2);
+        coin = whale.balance;
+        vm.recordLogs();
+        vm.prank(whale);
+        IOpenFourCore(address(core)).buyByBudget{value: coin}(token, coin, 0, 0, "");
+        bool byTheBuy = vault.phase() == 3;
+        if (!byTheBuy) core.migrate(token);
+        assertEq(vault.phase(), 3, "the vault is not migrated");
+        assertEq(vault.remainingForSale(), 0);
+        bool announced;
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 migrated = keccak256(
+            "MigrateExecuted(uint256,address,address,address,address,bytes8,uint256,uint256,bytes32,uint8,bytes)"
+        );
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].emitter == address(core) && logs[i].topics[0] == migrated) {
+                assertEq(address(uint160(uint256(logs[i].topics[3]))), token);
+                announced = true;
+            }
+        }
+        assertTrue(announced, "MigrateExecuted was not emitted");
+        {
+            string memory o = "migration";
+            vm.serializeString(o, "soldOutBuyPaid", vm.toString(coin - whale.balance));
+            vm.serializeBool(o, "migratedByTheBuyThatSoldOut", byTheBuy);
+            vm.serializeUint(o, "vaultPhaseAfter", vault.phase());
+            vm.serializeBool(o, "migrateExecutedEmitted", announced);
+            vm.serializeString(j, "migration", vm.serializeString(o, "totalRaised", vm.toString(vault.totalRaised())));
+        }
+
+        // After migration the curve takes no more trades.
+        _directBuyFails(stranger);
+
+        // The opening round still pays: the first part of one ticket goes to
+        // a new address, with a real proof, after the token has left the curve.
+        address fresh = makeAddr("fresh");
+        (uint256 part,) = shoal.partShare(ours, 0);
+        Shoal.Proof memory p =
+            _prove("ticket-0", shoal.messageFor(1, fresh, address(0), 0, 0), shoal.spendScope(ours, 0), commitments);
+        shoal.claim(ours, 0, p, fresh, address(0), 0, 0);
+        assertEq(ITokenLike(token).balanceOf(fresh), part);
+        assertGt(part, 0);
+        vm.serializeString(j, "claimAfterMigration", vm.toString(part));
+
+        string memory doc = vm.serializeString(
+            j,
+            "note",
+            "Run on a local copy of BNB Chain against the official OpenFour Registry and Core. The module and the preset were registered on the copy as the Registry's owner; nothing was sent to the real network, and the token and round exist on the copy only."
+        );
+        string memory outPath = vm.envOr("LIFECYCLE_OUT", string(""));
+        if (bytes(outPath).length != 0) vm.writeJson(doc, outPath);
     }
 }
 

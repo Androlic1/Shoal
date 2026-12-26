@@ -986,6 +986,15 @@ table.see td:first-child {
   color: var(--bad);
   font-weight: 700;
 }
+/* In a table of what can be seen: green is what stays with the holder, plain is what is public by design. */
+td.kept {
+  color: var(--good);
+  font-weight: 700;
+}
+td.shown {
+  color: var(--muted);
+  font-weight: 700;
+}
 .scroll-x {
   overflow-x: auto;
 }

@@ -218,12 +218,38 @@ const sealedAbi = [
       { name: 'lastPartAfter', type: 'uint256' },
     ],
   },
+  {
+    type: 'error',
+    name: 'OpeningRoundCanBuyAfterTheSeal',
+    inputs: [
+      { name: 'buysUntil', type: 'uint64' },
+      { name: 'sealedUntil', type: 'uint64' },
+    ],
+  },
+  { type: 'error', name: 'SealedUntilTheOpeningRound', inputs: [{ name: 'sealedUntil', type: 'uint64' }] },
 ] as const
 export const sealedOpeningAbi = sealedAbi
 
-/// The module as it is now: it names a round only if the round's terms meet the rules for an opening round.
-export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v3'
-/// The module before those rules. A token launched with it is still a sealed launch, and is read as one.
+/// What OpenFour's Core answers when a trade module refuses a trade, so that a refused buy can be named.
+/// Measured against two Cores. The official Core on BNB Chain passes the module's own reason on unchanged for
+/// a buy of an exact amount and for a sale, here `SealedUntilTheOpeningRound`. The Core of OpenFour's
+/// fork-deploy kit, as set up on BNB Chain's test network, answers `CoreErrTradeRejected` for both. Both answer
+/// `CoreErrBudgetNotExecutable` for a buy by budget, which is how a Shoal round buys, and `CoreErrTradeMax`
+/// for a buy above the largest amount the module allows.
+export const coreRefusalAbi = [
+  { type: 'error', name: 'CoreErrTradeRejected', inputs: [] },
+  { type: 'error', name: 'CoreErrBudgetNotExecutable', inputs: [] },
+  { type: 'error', name: 'CoreErrTradeMax', inputs: [] },
+  { type: 'error', name: 'SealedUntilTheOpeningRound', inputs: [{ name: 'sealedUntil', type: 'uint64' }] },
+] as const
+
+/// The module as it is now: it names a round only if the round's terms meet the rules for an opening round,
+/// the last of which is that the round cannot buy once the token's sealed time has run out.
+export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v4'
+/// The module with the rules on wallets and shares and without the rule on time: it would name a round that
+/// can still buy after the token has opened to everyone. A token launched with it is read as a sealed launch.
+export const SEALED_OPENING_TAG_BEFORE_END_RULE = 'module.trade.shoal_sealed_opening_v3'
+/// The module before any of those rules. A token launched with it is still a sealed launch, and is read as one.
 export const SEALED_OPENING_TAG_BEFORE_RULES = 'module.trade.shoal_sealed_opening_v2'
 
 /// What the SealedOpening module asks of a round before it can be named a
@@ -239,10 +265,23 @@ export const OPENING_RULES = {
   minReleaseTime: 3600,
 } as const
 
-export type OpeningTerms = { minTickets: number; maxPerWallet: number; minWallets: number; claimDelay: number; parts: number; partInterval: number }
+export type OpeningTerms = {
+  minTickets: number
+  maxPerWallet: number
+  minWallets: number
+  claimDelay: number
+  parts: number
+  partInterval: number
+  /// The time before which the round's buy must be made, in seconds.
+  executeEnd?: bigint
+}
+
+const utc = (seconds: bigint) => new Date(Number(seconds) * 1000).toISOString().replace('.000Z', 'Z')
 
 /// The first rule for an opening round that these terms do not meet, in words; null if they meet them all.
-export function openingRuleBroken(t: OpeningTerms): string | null {
+/// With `sealedUntil`, the time the token's seal ends, the rule on time is checked as well: the round's buy
+/// must not be possible once the token has opened to everyone.
+export function openingRuleBroken(t: OpeningTerms, sealedUntil?: bigint): string | null {
   const r = OPENING_RULES
   if (t.minWallets < r.minWallets) return `An opening round must need at least ${r.minWallets} different wallets.`
   if (t.maxPerWallet < 1 || t.maxPerWallet * r.shareDivisor > t.minTickets)
@@ -251,6 +290,8 @@ export function openingRuleBroken(t: OpeningTerms): string | null {
       : `No wallet may take more than a tenth of an opening round: with ${t.maxPerWallet} per wallet the fewest tickets must be ${t.maxPerWallet * r.shareDivisor} or more.`
   if (t.parts < r.minParts || t.claimDelay + (t.parts - 1) * t.partInterval < r.minReleaseTime)
     return `An opening round pays shares in at least ${r.minParts} parts, the last an hour or more after the buy.`
+  if (sealedUntil !== undefined && t.executeEnd !== undefined && t.executeEnd > sealedUntil)
+    return `An opening round must not be able to buy after the token has opened to everyone: its buy can be made until ${utc(t.executeEnd)}, and the token is sealed only until ${utc(sealedUntil)}.`
   return null
 }
 
@@ -263,8 +304,10 @@ export type SealedLaunch = {
   openingRound: bigint
   /// Whether that round has made its buy.
   opened: boolean
-  /// Whether the module holds the opening round to the rules for one. False for a token launched before the rules.
+  /// Whether the module holds the opening round to the rules on wallets and shares. False for a token launched before the rules.
   rules: boolean
+  /// Whether the module also refuses a round that can buy after the sealed time. False for a token launched before that rule.
+  endRule: boolean
 }
 
 /// If the token was launched with the SealedOpening trade module bound to this
@@ -284,8 +327,8 @@ export async function readSealedLaunch(client: PublicClient, registry: Address, 
       client.readContract({ address: module, abi: sealedAbi, functionName: 'openingRound' }),
       client.readContract({ address: module, abi: sealedAbi, functionName: 'opened' }),
     ])
-    if ((d[1] !== SEALED_OPENING_TAG && d[1] !== SEALED_OPENING_TAG_BEFORE_RULES) || bound.toLowerCase() !== shoal.toLowerCase()) return null
-    return { module, opener, sealedUntil, openingRound, opened, rules: d[1] === SEALED_OPENING_TAG }
+    if (![SEALED_OPENING_TAG, SEALED_OPENING_TAG_BEFORE_END_RULE, SEALED_OPENING_TAG_BEFORE_RULES].includes(d[1]) || bound.toLowerCase() !== shoal.toLowerCase()) return null
+    return { module, opener, sealedUntil, openingRound, opened, rules: d[1] !== SEALED_OPENING_TAG_BEFORE_RULES, endRule: d[1] === SEALED_OPENING_TAG }
   } catch {
     return null
   }

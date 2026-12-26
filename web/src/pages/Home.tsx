@@ -39,12 +39,18 @@ export function Home() {
             A round buys a token on OpenFour once, at one price for every ticket; each ticket then takes its share to an address nobody can tie to the wallet that paid.
           </p>
           <div className="row">
+            {/* Where a launch was run in full, its round comes first: the page shows who paid, who was paid, and what joins them. */}
+            {network.launchRound !== undefined && (
+              <a className="btn primary big" href={`#/round/${network.launchRound}`} data-testid="hero-launch">
+                See what an observer can tie in round {network.launchRound}
+              </a>
+            )}
             {network.test && network.demo && (
-              <a className="btn primary big" href="#/demo" data-testid="hero-demo">
+              <a className={network.launchRound === undefined ? 'btn primary big' : 'btn big'} href="#/demo" data-testid="hero-demo">
                 Watch the live demo
               </a>
             )}
-            <a className={network.test && network.demo ? 'btn big' : 'btn primary big'} href="#/new" data-testid="hero-new">
+            <a className={(network.test && network.demo) || network.launchRound !== undefined ? 'btn big' : 'btn primary big'} href="#/new" data-testid="hero-new">
               Open a round
             </a>
           </div>

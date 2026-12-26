@@ -69,43 +69,50 @@ export function How() {
             <tbody>
               <tr>
                 <td>That a wallet paid for tickets, and how many</td>
-                <td className="yes">Sees</td>
-                <td className="yes">Sees</td>
-                <td className="yes">Sees</td>
+                <td className="shown">Sees</td>
+                <td className="shown">Sees</td>
+                <td className="shown">Sees</td>
               </tr>
               <tr>
                 <td>The buy, its price, the share per ticket</td>
-                <td className="yes">Sees</td>
-                <td className="yes">Sees</td>
-                <td className="yes">Sees</td>
+                <td className="shown">Sees</td>
+                <td className="shown">Sees</td>
+                <td className="shown">Sees</td>
               </tr>
               <tr>
                 <td>That an address received a share</td>
-                <td className="yes">Sees</td>
-                <td className="yes">Sees</td>
-                <td className="yes">Sees</td>
+                <td className="shown">Sees</td>
+                <td className="shown">Sees</td>
+                <td className="shown">Sees</td>
               </tr>
               <tr>
                 <td>Which ticket a claim used</td>
-                <td className="no">Cannot</td>
-                <td className="no">Cannot</td>
-                <td className="no">Cannot</td>
+                <td className="kept">Cannot</td>
+                <td className="kept">Cannot</td>
+                <td className="kept">Cannot</td>
               </tr>
               <tr>
                 <td>Which paying wallet is behind a receiving address</td>
-                <td className="no">A guess among the round's tickets</td>
-                <td className="no">A guess, unless it also learns the internet address the wallet paid from</td>
-                <td className="no">A guess; by elimination if it holds the other tickets</td>
+                <td className="kept">A guess among the round's tickets</td>
+                <td className="kept">A guess, unless it also learns the internet address the wallet paid from</td>
+                <td className="kept">A guess; by elimination if it holds the other tickets</td>
               </tr>
               <tr>
                 <td>The internet address a claim was sent from</td>
-                <td className="no">Cannot</td>
-                <td className="yes">Sees</td>
-                <td className="no">Cannot</td>
+                <td className="kept">Cannot</td>
+                <td className="shown">Sees</td>
+                <td className="kept">Cannot</td>
+              </tr>
+              <tr>
+                <td>Which receiving addresses were named in one sitting, and so belong to one holder</td>
+                <td className="kept">Cannot</td>
+                <td className="shown">Sees</td>
+                <td className="kept">Cannot</td>
               </tr>
             </tbody>
           </table>
         </div>
+        <p className="small muted">Green is what stays with the holder; what is public is public by design.</p>
         <p className="small muted">The opener of a round only set its terms. It holds no key, gets no fee and cannot touch the money; nor can whoever presses the buy button.</p>
       </div>
 
@@ -127,8 +134,8 @@ export function How() {
             <b style={{ color: 'var(--text)' }}>Sending the claim yourself.</b> Without a relayer, the sender of the claim is public.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>The relayer's view.</b> A relayer sees where a request came from on the internet. It does not see which ticket is used and cannot
-            redirect the payout.
+            <b style={{ color: 'var(--text)' }}>The relayer's view.</b> A relayer sees where a request came from on the internet, and which claims were handed to it together: it
+            can tell that their receiving addresses belong to one holder. It does not see which ticket is used and cannot redirect the payout.
           </li>
           <li>
             <b style={{ color: 'var(--text)' }}>The buy is public.</b> Everyone can see that a round will buy, roughly how much, and when. The price limit bounds what a

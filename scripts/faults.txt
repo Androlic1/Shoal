@@ -1,7 +1,9 @@
 # Faults for scripts/faults.sh. One record per fault, records separated by a
 # blank line. `old` must occur exactly once in the fault's file and is
 # replaced by `new` (an empty `new` deletes it) in a temporary copy only. The
-# file is contracts/src/Shoal.sol unless the record names another with `file`.
+# file is contracts/src/Shoal.sol unless the record names another with `file`:
+# a name is a file under contracts/src, a path that starts with sdk/src/ is a
+# file of the library, checked by the library tests.
 
 fault: wallets-counted-too-often
 what: buyTickets counts a wallet on every purchase, not only its first
@@ -190,3 +192,50 @@ what: a round with private invitations only lets any wallet buy without one
 old: if ((r.invited != 0 || r.invitations != 0) && !_invited[id][msg.sender]) revert NotInvited();
 new: if (r.invited != 0 && !_invited[id][msg.sender]) revert NotInvited();
 
+fault: opening-round-buys-after-the-seal
+file: SealedOpening.sol
+what: a round whose buy can still be made after the token has opened to everyone can be named the opening round
+old: if (r.executeEnd > sealedUntil) revert OpeningRoundCanBuyAfterTheSeal(r.executeEnd, sealedUntil);
+new:
+
+fault: late-round-reported-as-fit
+file: SealedOpening.sol
+what: meetsOpeningRules says yes to a round that can buy after the seal ends
+old: && r.executeEnd <= sealedUntil;
+new: ;
+
+fault: quote-follows-the-price-paid-back
+file: sdk/src/relay.ts
+what: the relayer's quote takes the round's price from the ticket price, not from what the buy spent
+old: const paid = round.ticketSize - round.backPerTicket
+new: const paid = round.ticketSize
+
+fault: quote-without-margin
+file: sdk/src/relay.ts
+what: the relayer's quote charges gas and a gift without the margin
+old: const margin = BigInt(10_000 + (terms.marginBps ?? DEFAULT_MARGIN_BPS))
+new: const margin = 10_000n
+
+fault: quote-over-the-fee-limit
+file: sdk/src/relay.ts
+what: the relayer's quote for a gift is not held under the contract's limit on the fee
+old: if (cost <= room) return { fee: plain + cost, gift }
+new: return { fee: plain + cost, gift }
+
+fault: quote-ignores-the-part
+file: sdk/src/relay.ts
+what: the relayer's quote is reckoned from the first part's share whichever part is claimed
+old: const { tokens: share } = partShare(round, part)
+new: const { tokens: share } = partShare(round, 0)
+
+fault: late-round-passes-the-library
+file: sdk/src/openfour.ts
+what: the library says a round that can buy after the seal ends meets the rules for an opening round
+old: if (sealedUntil !== undefined && t.executeEnd !== undefined && t.executeEnd > sealedUntil)
+new: if (sealedUntil !== undefined && t.executeEnd !== undefined && t.executeEnd > sealedUntil + 86_400n)
+
+fault: same-amounts-not-joined
+file: sdk/src/observer.ts
+what: the observer gives no lead to claims that carry the same rare fee and gift
+old: if (others < 1) return null
+new: return null

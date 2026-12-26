@@ -129,10 +129,12 @@ const second = { ...relayCtx, wallet: secondRelayer }
 const tickets = await sdk.readTickets(publicClient, shoal, id)
 const mine = (i: number) => sdk.findTickets(vaults[i]!, id, tickets)
 /// A claim through a relayer; with a gift of coin unless told otherwise.
-const viaRelayer = async (i: number, n: number, to: Address, how: { ctx?: typeof relayCtx; gift?: boolean } = {}) => {
+/// `above` is added to the fee the relayer quotes: the fee of a relayer that prices by the moment, asked at another moment.
+const viaRelayer = async (i: number, n: number, to: Address, how: { ctx?: typeof relayCtx; gift?: boolean; above?: bigint } = {}) => {
   const ctx = how.ctx ?? relayCtx
   const relayer = ctx.wallet.account.address
-  const quote = await sdk.quoteSpend({ ...ctx, relayer }, round, 'claim', how.gift ?? true)
+  const asked = await sdk.quoteSpend({ ...ctx, relayer }, round, 'claim', how.gift ?? true)
+  const quote = { ...asked, fee: asked.fee + (how.above ?? 0n) }
   if (quote.gift > 0n !== (how.gift ?? true)) throw new Error('The relayer did not quote the gift the test asked for.')
   const proof = await sdk.proveSpend(mine(i)[n]!.identity, tickets, { chainId, shoal, round: id, action: sdk.ACTION_CLAIM, to, relayer, ...quote }, ARTIFACTS)
   await sdk.relay(ctx, sdk.relayRequest(chainId, shoal, id, 'claim', to, relayer, quote, proof))
@@ -143,9 +145,13 @@ await test.mine({ blocks: 1 })
 
 // Careful: one ticket to a new address, through the relayer. Wallets 0 to 11.
 // Wallet 10 uses the second relayer, and wallet 11 asks for no gift of coin: careful, and still set apart from the crowd.
+// Wallets 8 and 9 pay a fee that no other claim pays, the same for both: what a relayer that priced its fee by
+// the moment would have left on two claims asked for together. The relayer here quotes one fee to everyone, so
+// the test puts the difference in by hand.
+const ODD_FEE = 12_345n
 const carefulKeys = Array.from({ length: 12 }, () => privateKeyToAccount(generatePrivateKey()))
 const careful: Address[] = carefulKeys.map((k) => k.address)
-for (let i = 0; i < 12; i++) await viaRelayer(i, 0, careful[i]!, i === 10 ? { ctx: second } : i === 11 ? { gift: false } : {})
+for (let i = 0; i < 12; i++) await viaRelayer(i, 0, careful[i]!, i === 10 ? { ctx: second } : i === 11 ? { gift: false } : i === 8 || i === 9 ? { above: ODD_FEE } : {})
 
 // Careless 1: wallet 12 sends the claim itself, to a new address.
 const sentByPayer = fresh()
@@ -244,7 +250,7 @@ const started = Date.now()
 const o = await sdk.observe(watching, shoal, id, { since, concurrency: 1, onProgress: (p) => steps.push(p.step) })
 const took_s = (Date.now() - started) / 1000
 const of = (a: Address) => o.receivers.find((r) => r.address.toLowerCase() === a.toLowerCase())!
-check('The observer sees every payout', o.paidOut === 25 && o.receivers.length === 23 && o.version === 2, `${o.paidOut} payouts to ${o.receivers.length} addresses`)
+check('The observer sees every payout', o.paidOut === 25 && o.receivers.length === 23 && o.version === 3, `${o.paidOut} payouts to ${o.receivers.length} addresses`)
 check('A claim sent by the paying wallet is tied to it', same(of(sentByPayer).linkedTo, buyers[12]!.account.address))
 check('A claim paid to the paying wallet is tied to it', same(of(buyers[13]!.account.address).linkedTo, buyers[13]!.account.address))
 check('Tokens sent on to the paying wallet tie the address to it', same(of(movedBack.address).linkedTo, buyers[14]!.account.address))
@@ -483,6 +489,39 @@ check(
   rDirect ? sdk.clueText(rDirect) : 'no lead',
 )
 check('No other claim is set apart by how it was sent', o.receivers.filter((r) => r.clues.some((c) => c.kind === 'rare-choice')).length === 3)
+
+// ---- equal fees and gifts that few claims carry
+const sameOf = (a: Address) => of(a).clues.find((c) => c.kind === 'same-amounts')
+const usual = await sdk.quoteSpend({ ...relayCtx, relayer: me }, round, 'claim', true)
+const bare = await sdk.quoteSpend({ ...relayCtx, relayer: me }, round, 'claim', false)
+check(
+  'The fees and gifts the claims carry are counted: one pair for nearly all, and the pairs that differ',
+  JSON.stringify(o.splits.byAmounts.map((x) => [x.relayer.toLowerCase(), x.fee, x.gift, x.claims])) ===
+    JSON.stringify([
+      [me.toLowerCase(), usual.fee.toString(), GIFT.toString(), 20],
+      [me.toLowerCase(), (usual.fee + ODD_FEE).toString(), GIFT.toString(), 2],
+      [secondRelayer.account.address.toLowerCase(), usual.fee.toString(), GIFT.toString(), 1],
+      [me.toLowerCase(), bare.fee.toString(), '0', 1],
+    ]),
+  JSON.stringify(o.splits.byAmounts.map((x) => x.claims)),
+)
+const s8 = sameOf(careful[8]!)
+const s9 = sameOf(careful[9]!)
+check(
+  'Two claims with the same fee that no other claim carries are joined as one sitting',
+  s8?.kind === 'same-amounts' &&
+    s8.fee === (usual.fee + ODD_FEE).toString() &&
+    s8.gift === GIFT.toString() &&
+    s8.others === 1 &&
+    s8.claims === 2 &&
+    s8.of === 25 &&
+    JSON.stringify(s9) === JSON.stringify(s8),
+  s8 ? sdk.clueText(s8) : 'no lead',
+)
+check(
+  'No claim that carries the fee quoted to everyone gets that lead, and the lead ties no address to a wallet',
+  o.receivers.filter((r) => r.clues.some((c) => c.kind === 'same-amounts')).length === 2 && of(careful[8]!).linkedTo === null && of(careful[9]!).linkedTo === null,
+)
 check(
   'The work is reported as it goes, and stays within its budget of requests',
   steps.length >= 7 && steps.some((x) => x.startsWith('Finding who funded each paying wallet (30 of 30)')) && requests < 800,

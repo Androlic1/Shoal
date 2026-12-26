@@ -46,6 +46,10 @@ for (const r of o.receivers) {
 console.log(`\nHow the ${o.splits.claims} claims were sent:`)
 for (const s of o.splits.byRelayer) console.log(`  ${s.relayer ? `through relayer ${s.relayer}` : 'sent directly'}: ${s.claims}`)
 for (const s of o.splits.byGift) console.log(`  ${s.gift ? 'with' : 'without'} a gift of coin: ${s.claims}`)
+// The fee and the gift of every relayed claim are public. One pair for each part says nothing; a pair few claims carry sets them apart.
+if (o.splits.byAmounts.length > 0)
+  console.log(`  fees and gifts the relayed claims carry: ${o.splits.byAmounts.length} different pair${o.splits.byAmounts.length === 1 ? '' : 's'}`)
+for (const s of o.splits.byAmounts) console.log(`    fee ${s.fee}, gift ${s.gift}, through ${s.relayer}: ${s.claims}`)
 console.log(`\n${o.summary.receivers}`)
 console.log(o.summary.headline)
 if (o.bestGuess !== null)

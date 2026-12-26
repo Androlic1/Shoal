@@ -4,7 +4,7 @@
 // wallets, and the public audit.
 //   anvil --fork-url <bsc rpc>   (in another terminal, or let scripts/e2e.sh start it)
 //   RPC=http://127.0.0.1:8545 TOKEN=0x... npx tsx scripts/e2e.ts
-import { createPublicClient, createTestClient, createWalletClient, erc20Abi, formatEther, formatUnits, http, parseEther, type Address } from 'viem'
+import { createPublicClient, createTestClient, createWalletClient, erc20Abi, formatEther, formatUnits, http, parseAbi, parseEther, type Address } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
@@ -119,6 +119,34 @@ check(
   `${formatUnits(withGift.fee - base, 18)} tokens for ${formatEther(withGift.gift)} BNB`,
 )
 check('Without a gift the fee is the plain one', plain.gift === 0n && plain.fee === base)
+{
+  // The quote is reckoned from what the round paid, never from the price of the moment: someone buys the
+  // token on OpenFour, its price moves, and the relayer still names the same fee and the same gift.
+  const buyer = await wallet()
+  const core = await publicClient.readContract({ address: REGISTRY, abi: parseAbi(['function openFourCore() view returns (address)']), functionName: 'openFourCore' })
+  const before = await sdk.estimateSell(publicClient, REGISTRY, TOKEN, round.tokensPerTicket, me)
+  await publicClient.waitForTransactionReceipt({
+    hash: await buyer.writeContract({
+      address: core,
+      abi: parseAbi(['function buyByBudget(address token, uint256 maxPayAmount, uint256 minAmountOut, uint256 options, bytes proof) payable']),
+      functionName: 'buyByBudget',
+      args: [TOKEN, parseEther('0.2'), 0n, 0n, '0x'],
+      value: parseEther('0.2'),
+    }),
+  })
+  const after = await sdk.estimateSell(publicClient, REGISTRY, TOKEN, round.tokensPerTicket, me)
+  const again = await sdk.quoteSpend({ ...relayCtx, relayer: me }, round, 'claim', true)
+  check(
+    'After the price of the token moves, the relayer quotes the same fee and the same gift',
+    before !== null && after !== null && after > before && again.fee === withGift.fee && again.gift === withGift.gift,
+    before !== null && after !== null ? `a share sold for ${formatEther(before)} BNB, now ${formatEther(after)}` : 'no price',
+  )
+  const paid = round.ticketSize - round.backPerTicket
+  check(
+    "The gift is charged at the round's own price with a quarter on top",
+    withGift.fee - base === (GIFT * 12_500n * round.tokensPerTicket + (paid * 10_000n - 1n)) / (paid * 10_000n),
+  )
+}
 const fee = base
 const gifted: Address[] = []
 const plainTo: Address[] = []
@@ -220,9 +248,10 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   const paid = await sdk.quoteSpend({ ...paidCtx, relayer: me }, round, 'claim', false)
   const gasWei = 420_000n * GAS_PRICE
   const worthOfExtra = await sdk.estimateSell(publicClient, REGISTRY, TOKEN, paid.fee - base, me)
+  const spentOnTicket = round.ticketSize - round.backPerTicket
   check(
-    'A relayer that pays its own gas asks for the gas on top',
-    paid.fee > base && worthOfExtra !== null && worthOfExtra * 100n >= gasWei * 95n,
+    "A relayer that pays its own gas asks for the gas on top, at the round's own price with a quarter on top",
+    paid.fee - base === (gasWei * 12_500n * round.tokensPerTicket + (spentOnTicket * 10_000n - 1n)) / (spentOnTicket * 10_000n) && worthOfExtra !== null && worthOfExtra >= gasWei,
     `${formatUnits(paid.fee - base, 18)} tokens for ${formatEther(gasWei)} BNB of gas`,
   )
   const low = await sdk.relay(paidCtx, sdk.relayRequest(chainId, shoal, id, 'claim', to, me, { fee, gift: 0n }, proof)).then(
@@ -232,16 +261,18 @@ check('The relayer holds its fees', (await balanceOf(me)) === plain.fee * BigInt
   check('It refuses a fee that does not cover the gas', low instanceof sdk.RelayRefused && /cost of sending/.test(low.message), low?.message ?? 'it was sent')
   const noMargin = await sdk.estimateSell(publicClient, REGISTRY, TOKEN, round.tokensPerTicket, me)
   if (noMargin !== null) {
-    // A gift priced at exactly its value, without the relayer's margin.
-    const bare = base + (GIFT * round.tokensPerTicket) / noMargin + 1n
+    // The quote never follows the price, so what guards the relayer is this check when it sends: the tokens
+    // above its own part must sell now for the coin it lays out. One token short of that is refused.
+    const bare = base + (GIFT * round.tokensPerTicket) / noMargin - 1n
     const p = await sdk.proveSpend(t.identity, tickets, { chainId, shoal, round: id, action: sdk.ACTION_CLAIM, to, relayer: me, fee: bare, gift: GIFT }, ARTIFACTS)
     const err = await sdk.relay(relayCtx, sdk.relayRequest(chainId, shoal, id, 'claim', to, me, { fee: bare, gift: GIFT }, p)).then(
       () => null,
       (e: Error) => e,
     )
-    check('It refuses a gift paid for without the margin', err instanceof sdk.RelayRefused && /cover the gift/.test(err.message), err?.message ?? 'it was sent')
+    check('It refuses a gift whose tokens sell now for less than the gift', err instanceof sdk.RelayRefused && /cover the gift/.test(err.message), err?.message ?? 'it was sent')
   }
-  const dust = { ...round, tokensPerTicket: 1000n }
+  // A round that spent less on a ticket than one claim costs in gas.
+  const dust = { ...round, ticketSize: round.backPerTicket + 10n ** 13n }
   const tooSmall = await sdk.quoteSpend({ ...paidCtx, relayer: me }, dust, 'claim', false).then(
     () => null,
     (e: Error) => e,

@@ -356,6 +356,70 @@ describe('relayer fees', () => {
   })
 })
 
+describe('the quote of a relayer', () => {
+  // A round that paid 0.0003 of coin for 300,000 tokens a ticket, shares in three parts.
+  const round = { parts: 3, quote: null, ticketSize: 3n * 10n ** 14n, backPerTicket: 0n, tokensPerTicket: 300_000n * 10n ** 18n }
+  const part = 100_000n * 10n ** 18n
+  const terms = { feeBps: 100, gift: 2n * 10n ** 13n, marginBps: 2500 }
+
+  it('is the stated part of the share when the relayer lays out nothing', () => {
+    expect(sdk.fixedQuote(terms, round, 0, false, 0n)).toEqual({ fee: part / 100n, gift: 0n })
+    expect(sdk.fixedQuote({ ...terms, gift: 0n }, round, 2, true, 0n)).toEqual({ fee: part / 100n, gift: 0n })
+  })
+
+  it('charges gas and a gift at the price the round bought at, with the margin', () => {
+    // A part cost 1e14 of coin, so 1e12 of coin is a hundredth of it; with a quarter on top, 1.25 hundredths.
+    expect(sdk.fixedQuote({ ...terms, gift: 10n ** 12n }, round, 0, true, 0n)).toEqual({ fee: part / 100n + (part * 125n) / 10_000n, gift: 10n ** 12n })
+    expect(sdk.fixedQuote(terms, round, 0, false, 10n ** 12n)).toEqual({ fee: part / 100n + (part * 125n) / 10_000n, gift: 0n })
+    expect(sdk.fixedQuote({ ...terms, gift: 10n ** 12n, marginBps: 0 }, round, 0, true, 10n ** 12n).fee).toBe(part / 100n + (part * 2n) / 100n)
+  })
+
+  it('depends on nothing but the round, the part and the settings', () => {
+    const a = sdk.fixedQuote(terms, round, 1, true, 0n)
+    expect(sdk.fixedQuote(terms, { ...round }, 1, true, 0n)).toEqual(a)
+    // Every part of an evenly divided share is quoted alike.
+    expect(sdk.fixedQuote(terms, round, 0, true, 0n)).toEqual(a)
+    // The last part carries what the division left over, and its fee follows its own share.
+    const odd = { ...round, tokensPerTicket: round.tokensPerTicket + 2n }
+    expect(sdk.partShare(odd, 2).tokens).toBe(part + 2n)
+    // Two smallest units more than the other parts: seen in the fee only where the fee is the whole share.
+    expect(sdk.fixedQuote({ ...terms, feeBps: 10_000 }, odd, 2, false, 0n).fee).toBe(part + 2n)
+    expect(sdk.fixedQuote({ ...terms, feeBps: 10_000 }, odd, 1, false, 0n).fee).toBe(part)
+  })
+
+  it('cuts the gift to what the room under the limit pays for', () => {
+    // The limit is a tenth of the part; the relayer's own hundredth leaves nine. Nine hundredths of 1e14, less the margin.
+    const q = sdk.fixedQuote(terms, round, 0, true, 0n)
+    expect(q.fee).toBe(part / 10n)
+    expect(q.gift).toBe((9n * 10n ** 12n * 10_000n) / 12_500n)
+    // A ticket large enough carries the whole gift under the limit.
+    const large = { ...round, ticketSize: 10n ** 15n }
+    const whole = sdk.fixedQuote(terms, large, 0, true, 0n)
+    expect(whole.gift).toBe(terms.gift)
+    expect(whole.fee).toBeLessThan(part / 10n)
+  })
+
+  it('leaves the gift out when the room pays for too little, and refuses when gas alone is over the limit', () => {
+    const small = { ...round, ticketSize: 3n * 10n ** 13n }
+    // Nine hundredths of 1e13 with the margin taken off is 7.2e11, under the smallest gift worth sending.
+    expect(sdk.fixedQuote(terms, small, 0, true, 0n)).toEqual({ fee: part / 100n, gift: 0n })
+    expect(() => sdk.fixedQuote(terms, small, 0, false, 10n ** 12n)).toThrow(sdk.RelayRefused)
+    expect(() => sdk.fixedQuote(terms, round, 3, false, 0n)).toThrow(sdk.RelayRefused)
+  })
+
+  it('takes the price from what the buy spent, not from the ticket price', () => {
+    const half = { ...round, ticketSize: 6n * 10n ** 14n, backPerTicket: 3n * 10n ** 14n }
+    expect(sdk.fixedQuote(terms, half, 0, true, 0n)).toEqual(sdk.fixedQuote(terms, round, 0, true, 0n))
+    expect(() => sdk.fixedQuote(terms, { ...round, backPerTicket: round.ticketSize }, 0, true, 0n)).toThrow(sdk.RelayRefused)
+  })
+
+  it('serves a round in another asset only without gas and without a gift', () => {
+    const other = { ...round, quote: TO }
+    expect(sdk.fixedQuote(terms, other, 0, true, 0n)).toEqual({ fee: part / 100n, gift: 0n })
+    expect(() => sdk.fixedQuote(terms, other, 0, false, 1n)).toThrow(sdk.RelayRefused)
+  })
+})
+
 describe('a pasted list of wallets', () => {
   const a = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8' as Address
   const b = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC' as Address
@@ -598,6 +662,63 @@ describe('the observer: choices that split the crowd', () => {
   })
 })
 
+describe('the observer: claims that carry the same rare amounts', () => {
+  const R1 = '0x00000000000000000000000000000000000000a1' as Address
+  const to = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
+  const claim = (n: number, part: number, fee: bigint, gift: bigint, relayer: Address = R1) => ({ relayer, part, fee, gift, to: to(n) })
+
+  it('finds nothing where every claim of a part carries one fee and one gift', () => {
+    // A fixed quote: twelve tickets in two parts, the last part a little larger.
+    const claims = [...Array.from({ length: 12 }, (_, i) => claim(i + 1, 0, 100n, 7n)), ...Array.from({ length: 12 }, (_, i) => claim(i + 101, 1, 101n, 7n))]
+    const { byAmounts, leads } = sdk.amountLeads(claims)
+    expect(leads.every((x) => x === null)).toBe(true)
+    expect(byAmounts).toEqual([
+      { relayer: R1, fee: '100', gift: '7', claims: 12 },
+      { relayer: R1, fee: '101', gift: '7', claims: 12 },
+    ])
+  })
+
+  it('joins the parts of one sitting when the fee followed the price of the moment', () => {
+    // Ten holders asked at one price; one holder asked later for both parts of a ticket, to two new addresses.
+    const claims = [
+      ...Array.from({ length: 10 }, (_, i) => claim(i + 1, 0, 100n, 7n)),
+      ...Array.from({ length: 10 }, (_, i) => claim(i + 101, 1, 100n, 7n)),
+      claim(50, 0, 93n, 6n),
+      claim(51, 1, 93n, 6n),
+    ]
+    const { byAmounts, leads } = sdk.amountLeads(claims)
+    expect(leads.slice(0, 20).every((x) => x === null)).toBe(true)
+    expect(leads[20]).toEqual({ kind: 'same-amounts', fee: '93', gift: '6', others: 1, claims: 2, of: 22 })
+    expect(leads[21]).toEqual(leads[20])
+    expect(sdk.clueText(leads[20]!)).toBe(
+      "its claim carried exactly the fee and the gift of 1 other receiving address, amounts that only 2 of the round's 22 claims carry: likely claims asked for in one sitting",
+    )
+    expect(byAmounts[0]).toEqual({ relayer: R1, fee: '100', gift: '7', claims: 20 })
+    expect(byAmounts[1]).toEqual({ relayer: R1, fee: '93', gift: '6', claims: 2 })
+  })
+
+  it('gives no lead for rare amounts that only one address carries, or that go twice to one address', () => {
+    const claims = [...Array.from({ length: 10 }, (_, i) => claim(i + 1, 0, 100n, 7n)), claim(50, 0, 93n, 6n), claim(60, 0, 91n, 6n), claim(60, 0, 91n, 6n)]
+    expect(sdk.amountLeads(claims).leads.every((x) => x === null)).toBe(true)
+  })
+
+  it('compares a claim with claims of its own kind: one relayer, one part, with or without a gift', () => {
+    // Two claims without a gift among ten with one: a choice, already reported as such, and not rare amounts.
+    const claims = [...Array.from({ length: 10 }, (_, i) => claim(i + 1, 0, 100n, 7n)), claim(50, 0, 20n, 0n), claim(51, 0, 20n, 0n)]
+    expect(sdk.amountLeads(claims).leads.every((x) => x === null)).toBe(true)
+    // Claims sent directly carry no fee and are not compared.
+    const direct = [...Array.from({ length: 10 }, (_, i) => claim(i + 1, 0, 100n, 7n)), claim(50, 0, 0n, 0n, zeroAddress), claim(51, 0, 0n, 0n, zeroAddress)]
+    const seen = sdk.amountLeads(direct)
+    expect(seen.leads.every((x) => x === null)).toBe(true)
+    expect(seen.byAmounts).toEqual([{ relayer: R1, fee: '100', gift: '7', claims: 10 }])
+  })
+
+  it('gives no lead at exactly a third', () => {
+    const claims = [claim(1, 0, 100n, 7n), claim(2, 0, 100n, 7n), claim(3, 0, 100n, 7n), claim(4, 0, 100n, 7n), claim(5, 0, 93n, 6n), claim(6, 0, 93n, 6n)]
+    expect(sdk.amountLeads(claims).leads.every((x) => x === null)).toBe(true)
+  })
+})
+
 describe('the observer: the summary', () => {
   const w = (n: number) => `0x${n.toString(16).padStart(40, '0')}` as Address
   const X = w(0xa1)
@@ -724,6 +845,27 @@ describe('the rules for an opening round', () => {
     expect(sdk.openingRuleBroken({ ...good, parts: 3, partInterval: 1500, claimDelay: 600 })).toBeNull()
     expect(sdk.openingRuleBroken({ ...good, parts: 3, partInterval: 1499, claimDelay: 600 })).toContain('an hour or more')
   })
+
+  it('refuse a round whose buy can still be made after the seal ends', () => {
+    const sealedUntil = 1_800_000_000n
+    expect(sdk.openingRuleBroken({ ...good, executeEnd: sealedUntil }, sealedUntil)).toBeNull()
+    expect(sdk.openingRuleBroken({ ...good, executeEnd: sealedUntil - 1n }, sealedUntil)).toBeNull()
+    const late = sdk.openingRuleBroken({ ...good, executeEnd: sealedUntil + 1n }, sealedUntil)
+    expect(late).toContain('after the token has opened to everyone')
+    expect(late).toContain('2027-01-15T08:00:01Z')
+    expect(late).toContain('2027-01-15T08:00:00Z')
+    // The seal one hour, the buy possible for a day: the round a module without this rule would have named.
+    expect(sdk.openingRuleBroken({ ...good, executeEnd: sealedUntil + 82_800n }, sealedUntil)).not.toBeNull()
+    // Without the seal's end only the other rules are checked, and they come first.
+    expect(sdk.openingRuleBroken({ ...good, executeEnd: sealedUntil + 1n })).toBeNull()
+    expect(sdk.openingRuleBroken({ ...good, minWallets: 9, executeEnd: sealedUntil + 1n }, sealedUntil)).toContain('at least 10 different wallets')
+  })
+
+  it('are known by the tag of the module that holds them', () => {
+    expect(sdk.SEALED_OPENING_TAG).toBe('module.trade.shoal_sealed_opening_v4')
+    expect(sdk.SEALED_OPENING_TAG_BEFORE_END_RULE).toBe('module.trade.shoal_sealed_opening_v3')
+    expect(sdk.SEALED_OPENING_TAG_BEFORE_RULES).toBe('module.trade.shoal_sealed_opening_v2')
+  })
 })
 
 describe('the signer of sealed launches', () => {
@@ -801,8 +943,9 @@ describe('the signer of sealed launches', () => {
     await expect(desk({ createEnabled: false })).rejects.toThrow('preset is not open')
     await expect(desk({ noModule: true })).rejects.toThrow('not the sealed-opening module')
     await expect(desk({ tag: 'module.trade.bonding_v1' })).rejects.toThrow('not the sealed-opening module')
-    // A preset still on the module as it was before the rules for an opening round is a sealed launch too.
-    await expect(desk({ tag: sdk.SEALED_OPENING_TAG_BEFORE_RULES })).resolves.toMatchObject({ chainId: 97 })
+    // A preset still on an earlier module is not signed for: that module would name a round that buys after the seal ends.
+    await expect(desk({ tag: sdk.SEALED_OPENING_TAG_BEFORE_END_RULE })).rejects.toThrow('not the sealed-opening module')
+    await expect(desk({ tag: sdk.SEALED_OPENING_TAG_BEFORE_RULES })).rejects.toThrow('not the sealed-opening module')
     await expect(desk({ shoal: OTHER })).rejects.toThrow('not the sealed-opening module')
     await expect(desk({ signer: RELAYER })).rejects.toThrow("does not take this signer's signature")
     await expect(desk({ signer: RELAYER })).rejects.toThrow(sdk.LaunchRefused)

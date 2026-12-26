@@ -248,7 +248,10 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
     }
   }, [openerOfLaunch, round.id, round.tickets])
   if (!sealed) return null
-  const broken = openingRuleBroken(round)
+  // The rules on wallets and shares, and for a token whose module has it, the rule on time.
+  const broken = openingRuleBroken(round, sealed.endRule ? sealed.sealedUntil : undefined)
+  // Whether the round's buy must be made before the seal ends. A token made before the module had that rule may have named a round that can buy later.
+  const endsInside = round.executeEnd <= sealed.sealedUntil
   const symbol = round.tokenInfo.symbol
   const over = now >= Number(sealed.sealedUntil)
   const named = sealed.openingRound !== 0n
@@ -306,6 +309,13 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
             ? `The round buys only with ${round.minWallets} wallets or more, no wallet holds more than a tenth of it, and shares are paid in ${round.parts} parts${sealed.rules ? ': the token would not have accepted it otherwise' : ''}.`
             : 'This launch was made before the token held its opening round to rules on wallets and shares.'}{' '}
           A wallet is not a person: one owner can hold several.
+        </div>
+      )}
+      {opening && !round.bought && state !== 'Failed' && (
+        <div className="small" style={{ marginTop: 6 }} data-testid="opening-times">
+          {endsInside
+            ? `${symbol} is sealed until ${until}. This round's buy must be made by ${when(round.executeEnd)}, before the seal ends${sealed.endRule ? ': the token would not have accepted a round that could buy later' : ''}. If the buy is not made, the token opens to everyone when the seal ends.`
+            : `${symbol} is sealed only until ${until}, and this round's buy can still be made until ${when(round.executeEnd)}. After the seal ends anyone can buy before this round does. This launch was made before the token refused such a round.`}
         </div>
       )}
       {unfit && (
@@ -983,6 +993,11 @@ const DELAYS: [number, string][] = [
   [21600, '6 hours'],
   [86400, 'a day'],
 ]
+/// The time a held claim is spread over unless the holder picks another: the longest the relayer offers, up to
+/// six hours. Claims handed over together and sent within minutes of each other stand together on the chain;
+/// spread over hours, few payouts of a round fall near one another. The cost is that the tokens arrive later.
+const DEFAULT_SPREAD = 21_600
+const defaultDelay = (delays: [number, string][]) => delays.filter(([s]) => s <= DEFAULT_SPREAD).at(-1) ?? delays[0]!
 
 /// The claim panel of the connected wallet. Another wallet gets a panel of its own: nothing chosen or made for one is carried to the next.
 function SpendPanel(props: { round: RoundView; tickets: bigint[]; reload: () => void }) {
@@ -1042,6 +1057,8 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   const [planSaved, setPlanSaved] = useState(false)
   const [allWithin, setAllWithin] = useState(0)
   const [giftQuote, setGiftQuote] = useState<RelayQuote | null>(null)
+  // Why the relayer names no gift now, when it refuses: it adds coin only while the token sells for enough to cover it.
+  const [giftRefused, setGiftRefused] = useState<string | null>(null)
   const [plainQuote, setPlainQuote] = useState<RelayQuote | null>(null)
   const [quoteError, setQuoteError] = useState<string | null>(null)
 
@@ -1089,7 +1106,7 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   const giftOn = giftOffered && wantGift
   // A relayer that holds requests can send this one at a moment of its own choosing.
   const delays = useRelayer && relayer.sendLater ? DELAYS.filter(([s]) => s <= (info.maxDelay ?? 0)) : []
-  const delay = later && delays.length > 0 ? (delays.find(([s]) => s === within) ?? delays[0]!) : null
+  const delay = later && delays.length > 0 ? (delays.find(([s]) => s === within) ?? defaultDelay(delays)) : null
 
   // Ask what became of the requests a relayer holds. The timer outlives renders; it reads the latest of everything through a ref.
   const settle = useRef<(w: Waiting, h: Held) => void>(() => undefined)
@@ -1128,10 +1145,11 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   useEffect(() => {
     let live = true
     setGiftQuote(null)
+    setGiftRefused(null)
     if (giftOn && relayer)
       void relayer.quote(round, 'claim', true, part).then(
         (q) => live && setGiftQuote(q),
-        () => undefined,
+        (e: unknown) => live && setGiftRefused(reason(e)),
       )
     return () => {
       live = false
@@ -1159,7 +1177,7 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
       for (let i = 0; i < n; i++) {
         const u = unspent[i]!
         const to = dest === 'separate' ? separate[i]!.address : first
-        // The price of a gift moves with the token's; ask again right before signing.
+        // The relayer names one fee and one gift for a part of this round, whenever it is asked.
         let quote: RelayQuote = { fee: 0n, gift: 0n }
         if (useRelayer) quote = await relayer.quote(round, 'claim', (i === 0 || dest === 'separate') && giftOn, u.part)
         setBusy(`Making proof ${i + 1} of ${n}…`)
@@ -1223,7 +1241,7 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   const handable = left.filter(reach)
   const tooFar = left.filter((u) => !reach(u))
   const allOffered = round.parts > 1 && useRelayer && handable.length > 0
-  const allDelay = canHold ? (delays.find(([sec]) => sec === allWithin) ?? delays.filter(([sec]) => sec <= 3600).at(-1) ?? delays[0]!) : null
+  const allDelay = canHold ? (delays.find(([sec]) => sec === allWithin) ?? defaultDelay(delays)) : null
   const unitName = (u: Unit) => `Part ${u.part + 1}${mine.length > 1 ? `, ticket ${mine.findIndex((t) => t.index === u.index) + 1}` : ''}`
   /// The relayer takes only so many requests a minute; wait and ask again.
   const patient = async <T,>(ask: () => Promise<T>): Promise<T> => {
@@ -1704,8 +1722,8 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                           : gifted
                             ? `The relayer adds ${amount(gifted.gift)} ${network.currency} to ${dest === 'separate' ? 'each claim' : 'the first claim'} and takes ${amount(extra, decimals)} ${sym} more for it, ${percent(extra, share)} of the claim: ${percent(gifted.fee, share)} with its fee.${giftWeight(round, fee, extra, share)}`
                             : giftQuote
-                              ? `The relayer cannot price a gift for this token right now, so none will be added.`
-                              : 'Asking the relayer for its price…'}
+                              ? 'The tickets of this round are too small to pay for a gift under the limit on the fee, so none will be added.'
+                              : (giftRefused ?? 'Asking the relayer for its price…')}
                       </span>
                     </span>
                   </label>
@@ -1715,7 +1733,7 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
                     <input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} data-testid="later" />
                     <span>
                       Send at a random moment within{' '}
-                      <select value={delay ? delay[0] : delays[0]![0]} onChange={(e) => setWithin(Number(e.target.value))} disabled={!later} data-testid="later-within">
+                      <select value={delay ? delay[0] : defaultDelay(delays)[0]} onChange={(e) => setWithin(Number(e.target.value))} disabled={!later} data-testid="later-within">
                         {delays.map(([s, name]) => (
                           <option key={s} value={s}>
                             {name}
@@ -1940,19 +1958,19 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
           <tbody>
             <tr>
               <td>Which wallets paid, and for how many tickets</td>
-              <td className="yes">Yes</td>
+              <td className="shown">Yes</td>
             </tr>
             <tr>
               <td>The one buy, its price, the share per ticket</td>
-              <td className="yes">Yes</td>
+              <td className="shown">Yes</td>
             </tr>
             <tr>
               <td>Which addresses received tokens</td>
-              <td className="yes">Yes</td>
+              <td className="shown">Yes</td>
             </tr>
             <tr>
               <td>Which paying wallet stands behind a receiving address</td>
-              <td className="no" data-testid="behind-receiver">
+              <td className="kept" data-testid="behind-receiver">
                 A guess among the round's tickets
                 {seen && seen.receivers.length > 0 && (
                   <span data-testid="behind-receiver-measured" style={{ display: 'block', fontWeight: 500 }}>
@@ -1970,18 +1988,18 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
             </tr>
             <tr>
               <td>Which ticket a claim spent</td>
-              <td className="no">No</td>
+              <td className="kept">No</td>
             </tr>
             {round.parts > 1 && (
               <tr data-testid="see-parts">
                 <td>Which claims are parts of the same ticket</td>
-                <td className="no">No, unless they go to one address</td>
+                <td className="kept">No, unless they go to one address</td>
               </tr>
             )}
             {round.invitations > 0 && (
               <tr data-testid="see-invitations">
                 <td>Which invitation a paying wallet used, and so who was invited</td>
-                <td className="no">No; the opener knows whom each code came from</td>
+                <td className="kept">No; the opener knows whom each code came from</td>
               </tr>
             )}
           </tbody>
@@ -1994,7 +2012,7 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
       )}
       {state === 'Bought' && round.spent > 0 && <ObserverView round={round} seen={seen} setSeen={setSeen} />}
       <p className="small muted">
-        <a href="#/how">The full privacy model</a>, with what can still give you away.
+        Green is what stays with the holder; what is public is public by design. <a href="#/how">The full privacy model</a>, with what can still give you away.
       </p>
     </div>
   )
@@ -2021,6 +2039,7 @@ const LEADS: Partial<Record<Clue['kind'], string>> = {
   'several-tickets': 'took several tickets, which fewer wallets could have held',
   'relayer-took-part': 'its relayer opened the round or bought tickets in it',
   'rare-choice': 'set apart by how the claim was sent: a relayer, or a choice about the gift, that few claims share',
+  'same-amounts': 'paid with exactly the same fee and gift as another receiving address, amounts that few claims carry',
 }
 
 /// The attacker's side: what someone who only watches the chain can work out about this round, worked out here.
@@ -2144,6 +2163,8 @@ function ObserverView({ round, seen, setSeen }: { round: RoundView; seen: Observ
                 </span>
               ))}
               ; {seen.splits.byGift.map((x) => `${x.claims} ${x.gift ? 'with' : 'without'} a gift of coin`).join(', ')}.
+              {seen.splits.byAmounts.length > 0 &&
+                ` The relayed claims carry ${plural(seen.splits.byAmounts.length, 'different pair')} of fee and gift; claims that share a pair few others carry are listed as a lead.`}
             </p>
           )}
           {apart.length > 0 && (

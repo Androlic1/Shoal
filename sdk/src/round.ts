@@ -186,8 +186,9 @@ export function parseWallets(text: string): { wallets: Address[]; bad: { line: n
 
 const payoutEvents = shoalAbi.filter((x) => x.type === 'event' && x.name === 'Claimed')
 /// `gift` is the coin the relayer added for the receiving address, zero if none.
+/// `fee` is what the relayer took, in tokens, zero for a claim sent directly.
 /// `part` is which part of the share was claimed, counted from 0.
-export type Payout = { nullifier: bigint; to: Address; relayer: Address; block: bigint; tx: Hash; gift: bigint; part: number }
+export type Payout = { nullifier: bigint; to: Address; relayer: Address; block: bigint; tx: Hash; gift: bigint; fee: bigint; part: number }
 const payoutCache = new Map<string, Payout[]>()
 
 /// Every claim of a round, by its mark, with where the share went. A round
@@ -238,7 +239,7 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
         const l = log as unknown as {
           blockNumber: bigint
           transactionHash: Hash
-          args: { id?: bigint; part?: number; nullifier?: bigint; to?: Address; relayer?: Address; gift?: bigint }
+          args: { id?: bigint; part?: number; nullifier?: bigint; to?: Address; relayer?: Address; feeTokens?: bigint; gift?: bigint }
         }
         const a = l.args
         if (a.id === round.id && a.nullifier !== undefined && a.to)
@@ -249,6 +250,7 @@ export async function readPayoutEvents(client: PublicClient, shoal: Address, rou
             block: l.blockNumber,
             tx: l.transactionHash,
             gift: a.gift ?? 0n,
+            fee: a.feeTokens ?? 0n,
             part: a.part ?? 0,
           })
       }

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that the contract tests notice faults put into the contracts.
+# Checks that the tests notice faults put into the contracts, and into the
+# library where a rule of the project lives there and not in a contract.
 #
 # The repository's contracts are copied to a temporary directory outside the
 # repository. For each fault in scripts/faults.txt, one small change is made to
@@ -12,8 +13,12 @@
 # must build and pass, and a changed copy must still build, so that a failure
 # means a test noticed and not that the code stopped compiling.
 #
-# Nothing under the repository's contracts/src is ever written. The script
-# stops if a file there differs after the run.
+# A fault whose file is under sdk/src is a library fault. It is made in a copy
+# of sdk/, the copy must still pass the type check, and the library tests are
+# run there (npx vitest run). Its row has no random-sequence column.
+#
+# Nothing under the repository's contracts/src or sdk/src is ever written. The
+# script stops if a file there differs after the run.
 #
 # Prints a table and exits 0 only if the whole suite caught every fault.
 # The random-sequence test draws new sequences on every run, so its column can
@@ -36,7 +41,7 @@ case "$WORK/" in "$REPO"/*) echo "temporary directory is inside the repository" 
 cleanup() { if [ "${KEEP:-}" = 1 ]; then echo "kept: $WORK"; else rm -rf "$WORK"; fi; }
 trap cleanup EXIT
 
-sources() { (cd "$REPO/contracts/src" && find . -type f -name '*.sol' | sort | xargs sha256sum | sha256sum | cut -d' ' -f1); }
+sources() { (cd "$REPO" && find contracts/src sdk/src -type f \( -name '*.sol' -o -name '*.ts' \) | sort | xargs sha256sum | sha256sum | cut -d' ' -f1); }
 before="$(sources)"
 
 # The copy: sources and tests are copied. The dependency folders and the proof
@@ -49,8 +54,19 @@ ln -s "$REPO/node_modules" "$COPY/node_modules"
 ln -s "$REPO/lib" "$COPY/lib"
 mkdir -p "$COPY/web/public"
 ln -s "$REPO/web/public/artifacts" "$COPY/web/public/artifacts"
+# The library and its tests, for library faults.
+mkdir -p "$COPY/sdk"
+cp -R "$REPO/sdk/src" "$REPO/sdk/test" "$COPY/sdk/"
+[ ! -e "$REPO/sdk/node_modules" ] || ln -s "$REPO/sdk/node_modules" "$COPY/sdk/node_modules"
+cp "$REPO/vitest.config.ts" "$COPY/"
+printf '{ "extends": "%s/tsconfig.json", "include": ["sdk/src", "sdk/test"] }\n' "$REPO" >"$COPY/tsconfig.json"
 cp -R "$COPY/contracts/src" "$WORK/src.orig"
-restore() { rm -rf "$COPY/contracts/src"; cp -R "$WORK/src.orig" "$COPY/contracts/src"; }
+cp -R "$COPY/sdk/src" "$WORK/sdk.orig"
+restore() {
+  rm -rf "$COPY/contracts/src" "$COPY/sdk/src"
+  cp -R "$WORK/src.orig" "$COPY/contracts/src"
+  cp -R "$WORK/sdk.orig" "$COPY/sdk/src"
+}
 cd "$COPY"
 
 # faults.py list           -> one line per fault: name<TAB>what
@@ -72,20 +88,22 @@ def records(path):
         cur[key.strip()] = value.strip()
     for r in out:
         r.setdefault("file", "Shoal.sol")
-        if set(r) != {"fault", "what", "old", "new", "file"} or not r["old"] or "/" in r["file"]:
+        library = r["file"].startswith("sdk/src/") and ".." not in r["file"]
+        if set(r) != {"fault", "what", "old", "new", "file"} or not r["old"] or ("/" in r["file"] and not library):
             sys.exit(f"bad record in {path}: {r}")
     return out
 
 faults = records(sys.argv[1])
 if sys.argv[2] == "list":
     for r in faults:
-        print(r["fault"] + "\t" + r["what"])
+        print(r["fault"] + "\t" + r["what"] + "\t" + ("library" if "/" in r["file"] else "contract"))
 else:
     name, folder = sys.argv[3], sys.argv[4]
     match = [r for r in faults if r["fault"] == name]
     if len(match) != 1:
         sys.exit(f"{name}: {len(match)} records with this name")
-    target = folder + "/" + match[0]["file"]
+    # A contract's file is named inside contracts/src; a library file by its path from the top of the copy.
+    target = folder + "/" + (match[0]["file"] if "/" in match[0]["file"] else "contracts/src/" + match[0]["file"])
     text = open(target, encoding="utf-8").read()
     count = text.count(match[0]["old"])
     if count != 1:
@@ -108,11 +126,37 @@ tail -1 "$WORK/logs/base-suite.log"
 rows=()
 missed=0
 broken=0
-while IFS=$'\t' read -r name what; do
+library_checked=no
+while IFS=$'\t' read -r name what kind; do
   if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
   restore
-  faults apply "$name" "$COPY/contracts/src"
+  faults apply "$name" "$COPY"
   printf '%-28s ' "$name"
+  if [ "$kind" = library ]; then
+    # The unchanged library must pass first, once.
+    if [ "$library_checked" = no ]; then
+      restore
+      npx vitest run >"$WORK/logs/base-library.log" 2>&1 || {
+        tail -20 "$WORK/logs/base-library.log"; echo "the unchanged library does not pass; nothing can be concluded" >&2; exit 2; }
+      library_checked=yes
+      faults apply "$name" "$COPY"
+    fi
+    if ! npx tsc -p "$COPY" --noEmit >"$WORK/logs/$name-build.log" 2>&1; then
+      echo "does not pass the type check"
+      rows+=("$name|$what|BUILD ERROR|BUILD ERROR|-")
+      broken=$((broken + 1))
+      continue
+    fi
+    suite=no; failed=0
+    if ! npx vitest run >"$WORK/logs/$name-suite.log" 2>&1; then
+      suite=yes
+      failed="$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/logs/$name-suite.log" | grep -E '^ *Tests' | grep -Eo '[0-9]+ failed' | tail -1 | cut -d' ' -f1)"
+    fi
+    [ "$suite" = yes ] || missed=$((missed + 1))
+    echo "library tests: $suite (${failed:-?} tests failed)"
+    rows+=("$name|$what|-|$suite|${failed:-?}")
+    continue
+  fi
   if ! run "$name-build.log" build; then
     echo "does not build"
     rows+=("$name|$what|BUILD ERROR|BUILD ERROR|-")

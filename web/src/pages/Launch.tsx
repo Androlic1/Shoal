@@ -225,7 +225,9 @@ function Start() {
                       </button>
                     ))}
                   </div>
-                  <div className="hint">If your round has not bought by then, the token opens to everyone. Your round must close and buy within this time.</div>
+                  <div className="hint">
+                    If your round has not bought by then, the token opens to everyone. The token names only a round whose buy must be made within this time.
+                  </div>
                 </div>
                 <div className="note">
                   <b>This cannot be changed later.</b> The connected wallet becomes the token's opener: the only one that can name its opening round. The token is priced in{' '}

@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "round": {
     "id": "17",
     "token": "0xe34a62fd28D4ed5b962e67Def0A78594c7e6F3df",
@@ -2572,6 +2572,14 @@
         "gift": true,
         "claims": 72
       }
+    ],
+    "byAmounts": [
+      {
+        "relayer": "0xa4B0040bE07128aB55CE813815ADB1aDf694Fea8",
+        "fee": "6893511535034508995227",
+        "gift": "4709272380337",
+        "claims": 72
+      }
     ]
   },
   "summary": {
@@ -2587,5 +2595,5 @@
     "Coin that reached a receiving address from inside another contract call: that needs a tracing node.",
     "Whether a paying wallet was active on the chain around the time of a payout, and coin sent to a receiving address after it was paid: both need an index of every transaction."
   ],
-  "parts": "Shares of this round are paid in 3 parts. Each part is claimed under its own mark, and nothing on the chain says which claims are parts of one ticket; two parts are joined only by what joins any two claims: the same receiving address, the same sender, or money that later moves between them. An address is counted with the fewest tickets that explain what it was paid."
+  "parts": "Shares of this round are paid in 3 parts. Each part is claimed under its own mark, and nothing on the chain says which claims are parts of one ticket; two parts are joined only by what joins any two claims: the same receiving address, the same sender, money that later moves between them, or a fee and a gift that few other claims carry. An address is counted with the fewest tickets that explain what it was paid."
 }

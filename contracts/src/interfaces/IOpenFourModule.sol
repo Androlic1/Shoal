@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.24;
 
 /// What an OpenFour trade module implements. The types and signatures are
 /// those of the public OpenFour sources (four-meme-community/openfour-docs:
@@ -58,7 +58,11 @@ interface IOpenFourTradeModule {
 
     function init(address token, address fourCore, bytes calldata params, string calldata moduleVersion) external;
 
-    /// A refusal is returned as `allowed = false` with the error in `revertData`; the Core reverts with it.
+    /// A refusal is returned as `allowed = false` with the error in `revertData`. What the Core then reverts with
+    /// depends on the Core and on the call. The official Core on BNB Chain reverts with `revertData` unchanged
+    /// for a buy of an exact amount and for a sale, and with `CoreErrBudgetNotExecutable()` for a buy by budget,
+    /// which never carries the module's reason. The Core of OpenFour's fork-deploy kit, as set up on the test
+    /// network, reverts with `CoreErrTradeRejected()` where the official one passes `revertData` on.
     function evaluate(OpenFourTypes.TradeContext calldata ctx)
         external
         view

@@ -1,7 +1,7 @@
 import { encodeFunctionData, erc20Abi, zeroAddress, type Address, type Hash, type Hex, type PublicClient, type WalletClient } from 'viem'
 import { shoalAbi } from './abi.js'
 import { MAX_INVITATIONS_PER_CALL, MAX_INVITES_PER_CALL } from './constants.js'
-import { sealedOpeningAbi } from './openfour.js'
+import { coreRefusalAbi, sealedOpeningAbi } from './openfour.js'
 import type { Proof } from './proof.js'
 
 type Ctx = { publicClient: PublicClient; wallet: WalletClient; shoal: Address }
@@ -207,7 +207,8 @@ export async function buyTickets(ctx: Ctx, id: bigint, commitments: readonly big
 export async function execute(ctx: Ctx, id: bigint): Promise<Hash> {
   const { request } = await ctx.publicClient.simulateContract({
     address: ctx.shoal,
-    abi: shoalAbi,
+    // With the Core's refusals, so that a buy a sealed token refuses is named and not shown as raw data.
+    abi: [...shoalAbi, ...coreRefusalAbi],
     functionName: 'execute',
     args: [id],
     account: account(ctx),
@@ -230,7 +231,7 @@ export async function executePrivately(ctx: Ctx, id: bigint, privateRpcUrl: stri
   if (a.type !== 'local' || !a.signTransaction)
     throw new Error('A private send needs a wallet that signs here. Set the private endpoint in your wallet, or let a relayer make the buy.')
   // Checked against the public node first, so a buy that would fail is never sent.
-  await ctx.publicClient.simulateContract({ address: ctx.shoal, abi: shoalAbi, functionName: 'execute', args: [id], account: a })
+  await ctx.publicClient.simulateContract({ address: ctx.shoal, abi: [...shoalAbi, ...coreRefusalAbi], functionName: 'execute', args: [id], account: a })
   const data = encodeFunctionData({ abi: shoalAbi, functionName: 'execute', args: [id] })
   // Room above the estimate, since the price may move before the block.
   const gas = ((await ctx.publicClient.estimateContractGas({ address: ctx.shoal, abi: shoalAbi, functionName: 'execute', args: [id], account: a })) * 13n) / 10n

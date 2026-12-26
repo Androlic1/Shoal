@@ -716,7 +716,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
       {opening && (
         <div className="note" data-testid="opening-rules">
           <b>Rules for an opening round.</b> It needs at least {OPENING_RULES.minWallets} different wallets, no wallet may take more than a tenth of its tickets, and shares are
-          paid in two or more parts over at least an hour.{' '}
+          paid in two or more parts over at least an hour. Its buy must be made before the token stops being sealed.{' '}
           {launch && !launch.sealed.rules
             ? 'This token was created before its module enforced them; this page holds the round to them all the same.'
             : 'The token refuses to name a round that does not meet them.'}

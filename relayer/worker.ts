@@ -54,6 +54,9 @@ export interface Env {
   GIFT_WEI?: string
   /// "0" when the fee does not have to pay for gas, as on a test network.
   COVER_GAS?: string
+  /// The gas price the fee is reckoned with where it pays for gas, in wei. Set it, so that the quote for a
+  /// round is the same at every moment; without it the network's price of the moment is used.
+  GAS_PRICE_WEI?: string
   ORIGIN?: string
   PER_MINUTE?: string
   /// The longest a request is held, in seconds.
@@ -124,6 +127,7 @@ export class Relayer extends DurableObject<Env> {
         feeBps,
         gift,
         coverGas: env.COVER_GAS !== '0',
+        ...(/^\d{1,30}$/.test(env.GAS_PRICE_WEI ?? '') ? { gasPrice: BigInt(env.GAS_PRICE_WEI!) } : {}),
       } as Parameters<typeof relay>[0]
       const whole = (v: string | undefined): bigint | undefined => (/^\d{1,60}$/.test(v ?? '') ? BigInt(v!) : undefined)
       const [presetId, maxSupply, saleAmount, raiseAmount] = [

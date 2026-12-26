@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.28;
+pragma solidity ^0.8.24;
 
 import {
     IOpenFourTradeModule,
@@ -72,7 +72,11 @@ struct ShoalRound {
 ///   - no wallet may take more than one part in MAX_SHARE_DIVISOR of the
 ///     fewest tickets the round buys with, so of any round that buys;
 ///   - a ticket's share is released in at least MIN_PARTS equal parts, the
-///     last of them no sooner than MIN_RELEASE_TIME after the buy.
+///     last of them no sooner than MIN_RELEASE_TIME after the buy;
+///   - the round can buy only while the token is sealed: the time in which
+///     Shoal lets it buy ends no later than the sealed time. Otherwise the
+///     token would open to everyone first, and a round that buys after its
+///     opener is no opening round.
 /// A wallet is not a person: one owner can hold many wallets, and these
 /// rules do not stop that. They set what it takes, and the wallets that paid
 /// for tickets stay public on Shoal for anyone to examine.
@@ -99,6 +103,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     error OpeningRoundNeedsMoreWallets(uint32 minWallets, uint32 needed);
     error OpeningRoundWalletShareTooLarge(uint32 maxPerWallet, uint32 minTickets);
     error OpeningRoundReleasesTooFast(uint8 parts, uint256 lastPartAfter);
+    error OpeningRoundCanBuyAfterTheSeal(uint64 buysUntil, uint64 sealedUntil);
 
     /// The opener named the one round whose buy opens the launch.
     event OpeningRoundNamed(uint256 indexed id);
@@ -156,7 +161,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     }
 
     function descriptor() external view override returns (bytes8 tagId, string memory tag, string memory version) {
-        tag = "module.trade.shoal_sealed_opening_v3";
+        tag = "module.trade.shoal_sealed_opening_v4";
         return (bytes8(keccak256(bytes(tag))), tag, _moduleVersion);
     }
 
@@ -164,9 +169,10 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     /// round that the opener created on Shoal for this token and whose
     /// tickets are still being sold: a round that has closed, bought or
     /// failed cannot be named. The round's terms must also meet the rules for
-    /// an opening round, see `meetsOpeningRules`. If the named round later
-    /// fails, no other round takes its place, and the token opens when the
-    /// sealed time runs out.
+    /// an opening round, see `meetsOpeningRules`, the last of which is that
+    /// the round cannot buy once the sealed time has run out. If the named
+    /// round later fails, no other round takes its place, and the token opens
+    /// to everyone when the sealed time runs out.
     function nameOpeningRound(uint256 id) external {
         if (msg.sender != opener) revert NotTheOpener();
         if (openingRound != 0) revert OpeningRoundAlreadyNamed(openingRound);
@@ -178,20 +184,25 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
         emit OpeningRoundNamed(id);
     }
 
-    /// Whether a round's terms meet the rules for an opening round. Says
-    /// nothing of who opened it or for which token.
+    /// Whether a round's terms meet the rules for an opening round of this
+    /// token. Says nothing of who opened it or for which token.
     function meetsOpeningRules(uint256 id) external view returns (bool) {
         ShoalRound memory r = IShoalRounds(shoal).roundOf(id);
         return r.minWallets >= MIN_WALLETS && _shareIsCapped(r) && r.parts >= MIN_PARTS
-            && _lastPartAfter(r) >= MIN_RELEASE_TIME;
+            && _lastPartAfter(r) >= MIN_RELEASE_TIME && r.executeEnd <= sealedUntil;
     }
 
-    function _checkOpeningRules(ShoalRound memory r) private pure {
+    function _checkOpeningRules(ShoalRound memory r) private view {
         if (r.minWallets < MIN_WALLETS) revert OpeningRoundNeedsMoreWallets(r.minWallets, MIN_WALLETS);
         if (!_shareIsCapped(r)) revert OpeningRoundWalletShareTooLarge(r.maxPerWallet, r.minTickets);
         if (r.parts < MIN_PARTS || _lastPartAfter(r) < MIN_RELEASE_TIME) {
             revert OpeningRoundReleasesTooFast(r.parts, _lastPartAfter(r));
         }
+        // Shoal lets a round buy at any moment before `executeEnd` and at none
+        // from it on. The seal ends at `sealedUntil`. So a round whose
+        // `executeEnd` is no later can never buy into a token that has
+        // already opened to everyone.
+        if (r.executeEnd > sealedUntil) revert OpeningRoundCanBuyAfterTheSeal(r.executeEnd, sealedUntil);
     }
 
     /// A cap per wallet is set, and ten wallets at the cap cannot hold more
@@ -288,7 +299,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
             optional: false,
             title: "Sealed for (seconds)",
             defaultValue: "86400",
-            hint: "If the round has not bought by then, the token opens to everyone.",
+            hint: "If the round has not bought by then, the token opens to everyone. The opening round must close its buy by then.",
             minValue: "1",
             maxValue: "1209600"
         });

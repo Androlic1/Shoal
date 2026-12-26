@@ -78,6 +78,12 @@ export function reason(e: unknown): string {
     OpeningRoundNeedsMoreWallets: 'This round cannot be the opening round: an opening round must need at least 10 different wallets.',
     OpeningRoundWalletShareTooLarge: 'This round cannot be the opening round: no wallet may take more than a tenth of the fewest tickets it buys with.',
     OpeningRoundReleasesTooFast: 'This round cannot be the opening round: an opening round pays shares in at least two parts, the last an hour or more after the buy.',
+    OpeningRoundCanBuyAfterTheSeal:
+      'This round cannot be the opening round: its buy can still be made after the token has opened to everyone. Open a round whose buy must be made before the seal ends.',
+    SealedUntilTheOpeningRound: 'This token is sealed: until its opening round has bought, or its sealed time has run out, OpenFour refuses every other buy and sale.',
+    CoreErrTradeRejected: 'OpenFour refused the trade. If the token was launched sealed, only its opening round can buy until the seal ends.',
+    CoreErrBudgetNotExecutable:
+      'OpenFour found nothing it may buy for this budget. If the token was launched sealed, only its opening round can buy until the seal ends.',
     BadInviteCount: 'Name between 1 and 300 wallets in one go.',
     TooFewInvited: 'The list names fewer wallets than the round needs to make its buy.',
     ClaimsNotOpen: 'This round keeps its shares for a while after the buy, and that time has not passed yet.',

@@ -16,7 +16,11 @@
     },
     {
       "address": "0xe34a62fd28D4ed5b962e67Def0A78594c7e6F3df",
-      "note": "REEF, launched sealed: its first buy was round 17"
+      "note": "REEF, an earlier sealed launch: round 17"
+    },
+    {
+      "address": "0x5D81Eee4aFdC8704d4D22f4827ab5D5184685C8a",
+      "note": "TIDE, launched sealed: its first buy was round 21"
     },
     {
       "address": "0x632E38D3DBaAf54Cb887D8652858476DfF734d60",
@@ -27,9 +31,9 @@
       "note": "KELP, priced in test dollars"
     }
   ],
-  "launchRound": 17,
+  "launchRound": 21,
   "sealed": {
-    "presetId": "740157422409",
+    "presetId": "265344414115",
     "maxSupply": "10000000000000000000000000000",
     "saleAmount": "8000000000000000000000000000",
     "raiseAmount": "30000000000000000000"

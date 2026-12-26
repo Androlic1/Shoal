@@ -19,17 +19,7 @@ import {
   type WalletClient,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import {
-  coreAbi,
-  openingRuleBroken,
-  readSealedLaunch,
-  registryAbi,
-  sealedOpeningAbi,
-  SEALED_OPENING_TAG,
-  SEALED_OPENING_TAG_BEFORE_RULES,
-  toolsAbi,
-  type SealedLaunch,
-} from './openfour.js'
+import { coreAbi, openingRuleBroken, readSealedLaunch, registryAbi, sealedOpeningAbi, SEALED_OPENING_TAG, toolsAbi, type SealedLaunch } from './openfour.js'
 import { readRounds, type Round } from './round.js'
 
 /// The longest a token may stay sealed, as the module has it.
@@ -280,7 +270,7 @@ export async function readLaunch(client: PublicClient, registry: Address, shoal:
   const now = (await client.getBlock()).timestamp
   const rounds = (await readRounds(client, shoal)).filter((r) => r.token.toLowerCase() === token.toLowerCase() && r.creator.toLowerCase() === sealed.opener.toLowerCase())
   const selling = rounds.filter((r) => r.state === 'Open' && r.commitEnd > now)
-  const broken = (r: Round) => (sealed.rules ? openingRuleBroken(r) : null)
+  const broken = (r: Round) => (sealed.rules ? openingRuleBroken(r, sealed.endRule ? sealed.sealedUntil : undefined) : null)
   const unfit = selling.find((r) => broken(r) !== null)
   return {
     sealed,
@@ -363,7 +353,8 @@ export async function openLaunchDesk(client: PublicClient, registry: Address, sh
     client.readContract({ address: module, abi: sealedOpeningAbi, functionName: 'descriptor' }),
     client.readContract({ address: module, abi: sealedOpeningAbi, functionName: 'shoal' }),
   ]).catch(() => [null, null] as const)
-  if (!d || !bound || (d[1] !== SEALED_OPENING_TAG && d[1] !== SEALED_OPENING_TAG_BEFORE_RULES) || bound.toLowerCase() !== shoal.toLowerCase())
+  // Only the module as it is now: an earlier one would name a round that buys after the token has opened.
+  if (!d || !bound || d[1] !== SEALED_OPENING_TAG || bound.toLowerCase() !== shoal.toLowerCase())
     throw new LaunchRefused("The preset's trade module is not the sealed-opening module of this Shoal contract.")
   if (coreSigner.toLowerCase() !== signer.toLowerCase()) throw new LaunchRefused("OpenFour's Core does not take this signer's signature.")
   return { chainId, core, wrappedNative, signer }

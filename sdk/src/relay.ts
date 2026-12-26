@@ -49,8 +49,9 @@ export type RelayInfo = {
 export type Held = { state: 'waiting' | 'sent' | 'dropped'; by: number; hash?: Hash; error?: string }
 
 /// A relayer holds a claim only if it can be sent within this many seconds.
-/// The fee is fixed when the proof is made, and a price months old says little
-/// about what sending will cost; a later part is handed over nearer its time.
+/// The fee is fixed when the proof is made, and what the token sells for
+/// months later says little about whether that fee still covers the sending;
+/// a later part is handed over nearer its time.
 export const MAX_HOLD_AHEAD = 35 * 86_400
 
 export const TOO_FAR_AHEAD = `This part opens too far ahead for a relayer to hold its claim. Hand it over within ${MAX_HOLD_AHEAD / 86_400} days of its time.`
@@ -85,24 +86,26 @@ export type RelayContext = {
   feeBps: number
   /// The most native coin to add to a claim.
   gift: bigint
-  /// What the relayer adds on top of a gift's value when it prices it.
-  giftMarginBps?: number
+  /// What the relayer adds on top of its costs, the gift and the gas it
+  /// charges for, when it prices them in tokens. It is the room the token's
+  /// price has to fall before the relayer stops serving.
+  marginBps?: number
   /// Whether the fee must also pay for the transaction's gas. On by default.
   /// The relayer built into the test-network demo turns it off: its coin is free.
   coverGas?: boolean
-  /// The gas price to reckon with, in wei; the network's own if not given.
+  /// The gas price to reckon with, in wei; the network's own if not given. A
+  /// relayer that charges for gas sets it, so that its quote for a round is
+  /// the same at every moment.
   gasPrice?: bigint
   /// The most gas one relayed transaction may use. A recipient that runs code
   /// when it is paid cannot make the relayer pay for more than this.
   gasLimit?: bigint
 }
 
-const DEFAULT_MARGIN_BPS = 2_500
+export const DEFAULT_MARGIN_BPS = 2_500
 const DEFAULT_GAS_LIMIT = 700_000n
 /// What a claim with a real proof uses, rounded up; used to price gas before the proof exists.
-const SPEND_GAS = 420_000n
-/// How far the price may move between a quote and the request that uses it.
-const DRIFT_BPS = 1_000n
+export const SPEND_GAS = 420_000n
 
 /// What one relayed spend costs the relayer in gas, in wei; zero if the fee need not cover it.
 async function gasCost(ctx: Pick<RelayContext, 'publicClient' | 'coverGas' | 'gasPrice'>): Promise<bigint> {
@@ -114,6 +117,11 @@ const OTHER_ASSET = 'This round is paid in another asset, which this relayer can
 const ONLY_CLAIMS = 'This relayer sends claims only. A failed round pays each wallet back to itself: anyone may send that call from a wallet.'
 const NO_SUCH_PART = 'This round has no such part.'
 const TOO_SMALL = 'The tickets of this round are too small for this relayer to cover its costs. Send the transaction from a wallet instead.'
+const NO_PRICE = 'This token cannot be priced now, so this relayer cannot tell whether the fee covers its costs. Send the transaction from a wallet instead.'
+const PRICE_FELL_GIFT =
+  'The fee does not cover the gift: at the price the token sells for now, the tokens it adds are worth less than the coin this relayer would add. Claim without the gift, or send the transaction from a wallet.'
+const PRICE_FELL_GAS =
+  'The fee does not cover the cost of sending this: at the price the token sells for now, the tokens it adds are worth less than the gas. Send the transaction from a wallet instead.'
 /// A gift smaller than this pays for nothing and is left out.
 const SMALLEST_GIFT = 10n ** 12n
 
@@ -153,16 +161,86 @@ export function relayFee(feeBps: number, base: bigint): bigint {
   return (base * BigInt(feeBps)) / 10_000n
 }
 
-/// What this relayer asks for the claim of one part of a round's shares: its
-/// own part of what that claim pays out, plus what the transaction's gas
-/// costs it. Gas costs the same for a part as for a whole share, so in a
-/// round with many parts it weighs more against each claim. With `wantGift`, a claim
-/// also carries native coin for the new address; the relayer is paid for it in
-/// tokens, at what OpenFour would pay for them now plus a margin. The whole
-/// fee never exceeds the contract's limit; if costs do not fit under it, the
-/// relayer does not serve the round.
+/// What a relayer asks for the claim of one part of a round's shares, and the
+/// gift it adds, reckoned from values that never move once the round has
+/// bought: the part's share, what the round paid for a ticket, and the
+/// relayer's own settings. No price of the moment goes into it, so every
+/// holder of a round is quoted the same fee and the same gift for the same
+/// part, whenever they ask. A fee that followed the token's price would be
+/// the same for the claims one holder asked for in one sitting and different
+/// for a holder who asked an hour later; published with each claim, it would
+/// tie the parts of a ticket together and date the asking.
+///
+/// The fee is the relayer's own part of the share, plus tokens for its costs:
+/// the gas, if it charges for it, and the gift, both with the margin on top
+/// and both turned into tokens at the price the round itself bought at. Gas
+/// and a gift cost the same for a part as for a whole share, so in a round
+/// with many parts they weigh more against each claim. The whole fee never
+/// exceeds the contract's limit. If the gas does not fit under it the relayer
+/// does not serve the round; if the gift does not fit, the gift is cut to
+/// what the room under the limit pays for, and left out when that is too
+/// little to be worth sending.
+export function fixedQuote(
+  terms: Pick<RelayContext, 'feeBps' | 'gift' | 'marginBps'>,
+  round: Pick<Round, 'parts' | 'quote' | 'ticketSize' | 'backPerTicket' | 'tokensPerTicket'>,
+  part: number,
+  wantGift: boolean,
+  gas: bigint,
+): { fee: bigint; gift: bigint } {
+  if (partOf({ part }, round) === null) throw new RelayRefused(NO_SUCH_PART)
+  // The round's own price is in its own asset. For another asset than the
+  // native coin that says nothing about gas or a gift, so such a round is
+  // served only by a relayer that does not charge for gas, and without a gift.
+  if (round.quote && gas > 0n) throw new RelayRefused(OTHER_ASSET)
+  const { tokens: share } = partShare(round, part)
+  const base = relayFee(terms.feeBps, share)
+  const gift = wantGift && !round.quote ? terms.gift : 0n
+  if (gas === 0n && gift === 0n) return { fee: base, gift: 0n }
+  // What the round paid for one ticket's tokens: the ticket less what the buy left unspent.
+  const paid = round.ticketSize - round.backPerTicket
+  if (paid <= 0n || round.tokensPerTicket === 0n) throw new RelayRefused(NO_PRICE)
+  const margin = BigInt(10_000 + (terms.marginBps ?? DEFAULT_MARGIN_BPS))
+  // Tokens the round paid `wei` and the margin for, rounded up.
+  const tokensFor = (wei: bigint) => (wei * margin * round.tokensPerTicket + (paid * 10_000n - 1n)) / (paid * 10_000n)
+  const limit = (share * MAX_FEE_BPS) / 10_000n
+  const plain = base + tokensFor(gas)
+  if (plain > limit) throw new RelayRefused(TOO_SMALL)
+  if (gift === 0n) return { fee: plain, gift: 0n }
+  const room = limit - plain
+  const cost = tokensFor(gift)
+  if (cost <= room) return { fee: plain + cost, gift }
+  // The coin the room pays for, rounded down.
+  const less = (room * paid * 10_000n) / (round.tokensPerTicket * margin)
+  return less < SMALLEST_GIFT ? { fee: plain, gift: 0n } : { fee: plain + room, gift: less }
+}
+
+/// Refuses unless `extra` tokens of a part's share sell on OpenFour now for at
+/// least `costs`, the coin the relayer lays out. The quote never follows the
+/// price; this is what keeps a relayer from adding coin for tokens that have
+/// lost their worth since the round bought them.
+async function mustCover(
+  ctx: Pick<RelayContext, 'publicClient' | 'registry'>,
+  round: Pick<Round, 'token' | 'quote'>,
+  share: bigint,
+  extra: bigint,
+  costs: bigint,
+  withGift: boolean,
+  me: Address,
+): Promise<void> {
+  if (costs === 0n) return
+  if (round.quote) throw new RelayRefused(OTHER_ASSET)
+  const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, share, me)
+  if (worth === null) throw new RelayRefused(NO_PRICE)
+  if (extra * worth < costs * share) throw new RelayRefused(withGift ? PRICE_FELL_GIFT : PRICE_FELL_GAS)
+}
+
+/// What this relayer asks for the claim of one part of a round's shares, see
+/// `fixedQuote`. With `wantGift`, a claim also carries native coin for the new
+/// address. The answer is the same whenever it is asked. What can change is
+/// whether there is an answer: where the relayer lays out coin, it refuses
+/// while the token sells for too little to cover that coin.
 export async function quoteSpend(
-  ctx: Pick<RelayContext, 'publicClient' | 'registry' | 'feeBps' | 'gift' | 'giftMarginBps' | 'coverGas' | 'gasPrice'> & { relayer: Address },
+  ctx: Pick<RelayContext, 'publicClient' | 'registry' | 'feeBps' | 'gift' | 'marginBps' | 'coverGas' | 'gasPrice'> & { relayer: Address },
   round: Round,
   action: 'claim',
   wantGift: boolean,
@@ -171,31 +249,11 @@ export async function quoteSpend(
   if (action !== 'claim') throw new RelayRefused(ONLY_CLAIMS)
   if (partOf({ part }, round) === null) throw new RelayRefused(NO_SUCH_PART)
   const gas = await gasCost(ctx)
-  // A sale on OpenFour pays in the round's own asset. For another asset than
-  // the native coin that says nothing about gas or a gift, so such a round is
-  // served only by a relayer that does not charge for gas, and without a gift.
-  if (round.quote && gas > 0n) throw new RelayRefused(OTHER_ASSET)
-  const opens = (round.claimDelay > 0 || part > 0) && round.claimsOpenAt > 0n ? { opensAt: Number(partOpensAt(round, part)) } : {}
+  const quote = fixedQuote(ctx, round, part, wantGift, gas)
   const share = partShare(round, part).tokens
-  if (round.quote) return { fee: relayFee(ctx.feeBps, share), gift: 0n, ...opens }
-  const base = relayFee(ctx.feeBps, share)
-  const limit = (share * MAX_FEE_BPS) / 10_000n
-  const needsPrice = gas > 0n || (wantGift && ctx.gift > 0n)
-  const worth = needsPrice ? await estimateSell(ctx.publicClient, ctx.registry, round.token, share, ctx.relayer) : null
-  if (gas > 0n && worth === null)
-    throw new RelayRefused('This token cannot be priced now, so this relayer cannot tell what its costs are in it. Send the transaction from a wallet instead.')
-  // Tokens that sell for the gas, rounded up.
-  const gasTokens = gas > 0n && worth !== null ? (gas * share + worth - 1n) / worth : 0n
-  const plain = base + gasTokens
-  if (plain > limit) throw new RelayRefused(TOO_SMALL)
-  if (!wantGift || ctx.gift === 0n || worth === null) return { fee: plain, gift: 0n, ...opens }
-  const room = limit - plain
-  const margin = BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))
-  // Tokens that sell for the gift plus the margin, rounded up.
-  const cost = (ctx.gift * margin * share + (worth * 10_000n - 1n)) / (worth * 10_000n)
-  if (cost <= room) return { fee: plain + cost, gift: ctx.gift, ...opens }
-  const gift = (room * worth * 10_000n) / (share * margin)
-  return gift < SMALLEST_GIFT ? { fee: plain, gift: 0n, ...opens } : { fee: plain + room, gift, ...opens }
+  await mustCover(ctx, round, share, quote.fee - relayFee(ctx.feeBps, share), quote.gift + gas, quote.gift !== 0n, ctx.relayer)
+  const opens = (round.claimDelay > 0 || part > 0) && round.claimsOpenAt > 0n ? { opensAt: Number(partOpensAt(round, part)) } : {}
+  return { ...quote, ...opens }
 }
 
 export class RelayRefused extends Error {}
@@ -291,16 +349,11 @@ export async function relay(ctx: RelayContext, req: RelayRequest, checkOnly = fa
   if (fee < base) throw new RelayRefused('The fee is below what this relayer asks.')
   if (gift > ctx.gift) throw new RelayRefused('The gift is more than this relayer adds.')
   if (gift !== 0n && gift < SMALLEST_GIFT) throw new RelayRefused('The gift is too small to be worth sending.')
-  // What is paid on top of the relayer's own part must be worth the gift, with
-  // its margin, and the gas; a quote may be a little old, so some drift is allowed.
-  const gas = await gasCost(ctx)
-  const costs = (((gift * BigInt(10_000 + (ctx.giftMarginBps ?? DEFAULT_MARGIN_BPS))) / 10_000n + gas) * (10_000n - DRIFT_BPS)) / 10_000n
-  if (costs > 0n) {
-    if (round.quote) throw new RelayRefused(OTHER_ASSET)
-    const worth = await estimateSell(ctx.publicClient, ctx.registry, round.token, share, me)
-    if (worth === null) throw new RelayRefused('This token cannot be priced now, so the relayer cannot tell whether the fee covers its costs.')
-    if ((fee - base) * worth < costs * share) throw new RelayRefused(gift !== 0n ? 'The fee does not cover the gift.' : 'The fee does not cover the cost of sending this.')
-  }
+  // What is paid on top of the relayer's own part must sell, now, for at least
+  // the coin the relayer lays out: the gift and the gas. Any fee that does is
+  // taken, whenever and however it was reckoned, so a proof made before the
+  // quote was fixed is still served.
+  await mustCover(ctx, round, share, fee - base, gift + (await gasCost(ctx)), gift !== 0n, me)
   if (proof.message !== messageFor(ACTION_CLAIM, req.to, me, fee, gift)) throw new RelayRefused('The proof does not sign this request.')
   if (proof.scope !== spendScope(ctx.chainId, ctx.shoal, id, part)) throw new RelayRefused('The proof is for another round or another part.')
   if (opensIn > 0) {

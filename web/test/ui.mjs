@@ -215,6 +215,8 @@ try {
   // ---- one of them is handed to the relayer, to send at a moment of its own choosing
   await page.getByRole('button', { name: 'One claim fewer' }).click()
   await page.getByTestId('later').check()
+  check('A held claim is spread over the longest time the relayer offers unless another is picked', (await page.getByTestId('later-within').inputValue()) === '600')
+  await page.getByTestId('later-within').selectOption('120')
   check('The form says what holding a claim does', (await page.getByTestId('later-terms').innerText()).includes('picks at random'))
   const handed = Date.now()
   await page.getByTestId('spend').click()

@@ -6,7 +6,8 @@
 //   - nobody can buy the new token directly;
 //   - the opener names one round as the opening round, once, and only a
 //     round whose terms meet the module's rules: at least 10 wallets, no
-//     wallet above a tenth, shares in two or more parts over an hour or more;
+//     wallet above a tenth, shares in two or more parts over an hour or more,
+//     and a buy that must be made before the token's sealed time runs out;
 //   - a Shoal round opened by someone else cannot buy, and nor can a second
 //     round of the opener's own;
 //   - the named round buys, at one price for every ticket;
@@ -26,6 +27,8 @@
 //   [CAP=3]            the most tickets one wallet may take
 //   [GROUPS=4]         the crowd's wallets get their coin from this many separate wallets
 //   [TICKET=0.0005]    the price of a ticket
+//   [SEALED_FOR=7200]  seconds the token stays sealed if the opening round does not buy;
+//                      the opening round's buy must be made by then
 //   [CLAIM_DELAY=0]    seconds after the buy before a claim is accepted
 //   [PARTS=2 PART_INTERVAL=3600]  shares of the opening round are paid in this many equal
 //                      parts, one every PART_INTERVAL seconds; the last must open an hour
@@ -74,6 +77,7 @@ const REGISTRY = need('REGISTRY') as Address
 if (!isAddress(REGISTRY)) throw new Error('REGISTRY must be an address.')
 const SALE = BigInt(process.env.SALE_SECONDS ?? 45)
 const TICKET = parseEther(process.env.TICKET ?? '0.0005')
+const SEALED_FOR = BigInt(process.env.SEALED_FOR ?? 7200)
 const CROWD = Number(process.env.CROWD ?? 24)
 const CAP = Number(process.env.CAP ?? 3)
 const GROUPS = Math.max(1, Number(process.env.GROUPS ?? 4))
@@ -138,6 +142,7 @@ const coreAbi = parseAbi([
   'error SealedUntilTheOpeningRound(uint64 sealedUntil)',
   'error CoreErrBudgetNotExecutable()',
   'error CoreErrTradeRejected()',
+  'error CoreErrTradeMax()',
 ])
 const moduleAbi = parseAbi([
   'function sealedUntil() view returns (uint64)',
@@ -199,9 +204,9 @@ await mined(
       3,
       {
         moduleId: moduleKey,
-        version: '3.0.0',
+        version: '4.0.0',
         name: 'SealedOpening',
-        description: 'The first buy of the launch is a Shoal round that needs at least 10 wallets, none above a tenth; nobody buys before it.',
+        description: 'The first buy of the launch is a Shoal round that needs at least 10 wallets, none above a tenth, and must buy before the seal ends; nobody buys before it.',
         author: me,
         feeShareBps: 0,
       },
@@ -213,7 +218,7 @@ const ids = await publicClient.readContract({ address: REGISTRY, abi: registryAb
 const baseId: bigint | undefined = process.env.BASE_PRESET ? BigInt(process.env.BASE_PRESET) : ids[0]
 if (baseId === undefined) throw new Error('The Registry has no preset to start from.')
 const base = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPreset', args: [baseId] })
-const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v3'))) % 10n ** 12n
+const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v4'))) % 10n ** 12n
 await mined(
   await opener.writeContract({
     address: REGISTRY,
@@ -225,7 +230,7 @@ await mined(
         id: presetId,
         name: 'Shoal sealed opening',
         description: 'A bonding-curve launch that stays shut until a Shoal round has made the first buy.',
-        version: '3.0.0',
+        version: '4.0.0',
         active: true,
         createEnabled: true,
         tradeModuleId: moduleKey,
@@ -237,7 +242,6 @@ await mined(
 console.log(`module ${implementation}\npreset ${presetId} (from ${base.name}, ${baseId})`)
 
 // --- a token made with the preset
-const SEALED_FOR = 3600n
 const tradeParams = encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'uint64' }] }], [[me, SEALED_FOR]])
 const wbnb = await publicClient.readContract({ address: core, abi: coreAbi, functionName: 'wrappedNative' })
 // OpenFour's Core takes a creation signed by its signer: on a developer-owned set the deployer, or the key its owner named.
@@ -262,9 +266,13 @@ check(
     (await publicClient.readContract({ address: tradeModule, abi: moduleAbi, functionName: 'opener' })).toLowerCase() === me.toLowerCase(),
 )
 
+const sealedUntil = await publicClient.readContract({ address: tradeModule, abi: moduleAbi, functionName: 'sealedUntil' })
+
 // --- nobody buys directly
-// The Core refuses a buy of an exact amount because the module rejects the
-// trade, and a buy by budget because it finds nothing it may execute.
+// The Core refuses a buy by budget because it finds nothing it may execute.
+// What it answers to a buy of an exact amount depends on the Core: the one
+// OpenFour's fork-deploy kit sets up answers CoreErrTradeRejected, the
+// official Core on BNB Chain passes the module's own reason on.
 const AMOUNT = parseUnits('1000', 18)
 const failure = (call: Promise<unknown>) =>
   call.then(
@@ -278,14 +286,15 @@ const direct = async (account: Address) => {
   )
   return `${exact}, ${budget}`
 }
-const SEALED = 'CoreErrTradeRejected, CoreErrBudgetNotExecutable'
+const SEALED = ['CoreErrTradeRejected, CoreErrBudgetNotExecutable', 'SealedUntilTheOpeningRound, CoreErrBudgetNotExecutable']
 await mined(await opener.sendTransaction({ to: stranger.account.address, value: TICKET * 2n + parseEther('0.003') }))
-check('A stranger cannot buy the new token', (await direct(stranger.account.address)) === SEALED, await direct(stranger.account.address))
-check('Nor can the opener, from a wallet', (await direct(me)) === SEALED)
+check('A stranger cannot buy the new token', SEALED.includes(await direct(stranger.account.address)), await direct(stranger.account.address))
+check('Nor can the opener, from a wallet', SEALED.includes(await direct(me)))
 
 // --- two rounds: one by a stranger, one by the opener
 const now = (await publicClient.getBlock()).timestamp
-const terms = { token, ticketSize: TICKET, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 16, commitEnd: now + SALE, executeEnd: now + SALE + 3600n }
+// Every round here must make its buy before the seal ends, as the opening round has to.
+const terms = { token, ticketSize: TICKET, minTokensPerTicket: 1n, minTickets: 2, maxTickets: 16, commitEnd: now + SALE, executeEnd: sealedUntil }
 const theirs = { publicClient, wallet: stranger, shoal }
 const ours = { publicClient, wallet: opener, shoal }
 const sneak = await sdk.createRound(theirs, terms)
@@ -341,6 +350,8 @@ let second: { id: bigint }
   const limit = full ? ((full / BigInt(total)) * 90n) / 100n : 1n
   const t0 = (await publicClient.getBlock()).timestamp
   const SALE_CROWD = SALE + BigInt(CROWD) * 12n + BigInt(PRIVATE) * 8n
+  // Shoal gives a round ten minutes or more to make its buy, and the module wants that time to end inside the seal.
+  if (t0 + SALE_CROWD + 600n > sealedUntil) throw new Error(`The sale closes too late for a token sealed for ${SEALED_FOR} seconds. Raise SEALED_FOR.`)
   // The first PRIVATE wallets are invited by a code made from their own ticket key; the opener never sees their address.
   const vaults = await Promise.all(keys.map(async (k) => sdk.vaultFromSignature(await walletOf(k).signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)))
   const codes = vaults.slice(0, PRIVATE).map((v) => sdk.invitationCode(sdk.invitationIdentity(v).commitment))
@@ -353,7 +364,7 @@ let second: { id: bigint }
     maxPerWallet: CAP,
     minWallets: MIN_WALLETS,
     commitEnd: t0 + SALE_CROWD,
-    executeEnd: t0 + SALE_CROWD + 3600n,
+    executeEnd: sealedUntil,
     claimDelay: CLAIM_DELAY,
     parts: PARTS,
     partInterval: PART_INTERVAL,
@@ -366,7 +377,7 @@ let second: { id: bigint }
   // opener would try to buy ahead of the announced round, or to make the
   // first buy with a few wallets. The module refuses to name it, because a
   // round like it could be filled by two wallets.
-  second = await sdk.createRound(ours, { ...terms, executeEnd: terms.commitEnd + 3600n })
+  second = await sdk.createRound(ours, terms)
   check(
     'A round that a few wallets could fill cannot be named the opening round',
     (await naming(opener, second.id)) === 'OpeningRoundNeedsMoreWallets' &&
@@ -377,6 +388,28 @@ let second: { id: bigint }
     'The round the launch opens with meets the rules for an opening round',
     await publicClient.readContract({ address: tradeModule, abi: sdk.sealedOpeningAbi, functionName: 'meetsOpeningRules', args: [round.id] }),
     `${MIN_WALLETS} wallets or more, ${CAP} tickets a wallet against ${MIN_TICKETS}, ${PARTS} parts`,
+  )
+  // The same round but for its last moment to buy, one second after the seal ends: by then anyone could have
+  // bought first, so the module refuses it. It is open to all wallets and nobody takes a ticket of it.
+  const late = await sdk.createRound(ours, {
+    token,
+    ticketSize: TICKET,
+    minTokensPerTicket: limit,
+    minTickets: MIN_TICKETS,
+    maxTickets: total,
+    maxPerWallet: CAP,
+    minWallets: MIN_WALLETS,
+    commitEnd: t0 + SALE_CROWD,
+    executeEnd: sealedUntil + 1n,
+    claimDelay: CLAIM_DELAY,
+    parts: PARTS,
+    partInterval: PART_INTERVAL,
+  })
+  check(
+    'A round that could still buy after the seal ends cannot be named the opening round',
+    (await naming(opener, late.id)) === 'OpeningRoundCanBuyAfterTheSeal' &&
+      !(await publicClient.readContract({ address: tradeModule, abi: sdk.sealedOpeningAbi, functionName: 'meetsOpeningRules', args: [late.id] })),
+    await naming(opener, late.id),
   )
   await nameIt(round.id)
   fs.writeFileSync(process.env.CROWD_FILE!, `${JSON.stringify({ round: round.id.toString(), keys, funders }, null, 2)}\n`, { mode: 0o600 })
@@ -476,7 +509,7 @@ const ahead = await sdk.execute(ours, second.id).then(
 check("A second round of the opener's own cannot make the first buy either", ahead !== 'bought', ahead)
 check(
   'The token is still sealed after both attempts',
-  (await direct(stranger.account.address)) === SEALED && !(await publicClient.readContract({ address: tradeModule, abi: moduleAbi, functionName: 'opened' })),
+  SEALED.includes(await direct(stranger.account.address)) && !(await publicClient.readContract({ address: tradeModule, abi: moduleAbi, functionName: 'opened' })),
 )
 
 const hash = await sdk.execute(ours, round.id)
@@ -505,6 +538,8 @@ const out = {
   round: round.id.toString(),
   strangerRound: sneak.id.toString(),
   secondRound: second.id.toString(),
+  sealedUntil: sealedUntil.toString(),
+  ticket: TICKET.toString(),
   rules: { minWallets: MIN_WALLETS, maxPerWallet: CAP, minTickets: MIN_TICKETS, parts: PARTS, partInterval: PART_INTERVAL, claimDelay: CLAIM_DELAY },
   privateInvitations: PRIVATE,
   firstBuy: hash,

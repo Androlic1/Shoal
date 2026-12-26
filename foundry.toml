@@ -11,7 +11,11 @@ optimizer = true
 optimizer_runs = 200
 via_ir = true
 ffi = true
-fs_permissions = [{ access = "read", path = "./" }]
+fs_permissions = [
+  { access = "read", path = "./" },
+  # The fork test of a sealed token's whole life writes its record here when asked to.
+  { access = "read-write", path = "./docs/openfour-lifecycle.json" },
+]
 remappings = [
   "@semaphore-protocol/contracts/=node_modules/@semaphore-protocol/contracts/",
   "@zk-kit/=node_modules/@zk-kit/",

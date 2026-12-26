@@ -53,6 +53,12 @@ contract RoundsStub {
         r.partInterval = partInterval;
     }
 
+    /// When the round's sale closes and when the time for its buy ends.
+    function setEnds(uint256 id, uint64 commitEnd, uint64 executeEnd) external {
+        _terms[id].commitEnd = commitEnd;
+        _terms[id].executeEnd = executeEnd;
+    }
+
     function roundOf(uint256 id) external view returns (ShoalRound memory r) {
         r = _terms[id];
         r.token = tokenOf[id];
@@ -153,9 +159,11 @@ contract SealedOpeningTest is Test {
     }
 
     /// Terms that meet the rules for an opening round with nothing to spare:
-    /// ten wallets, a cap of three against thirty tickets, two parts an hour apart.
+    /// ten wallets, a cap of three against thirty tickets, two parts an hour
+    /// apart, and a buy that must be made by the second the seal ends.
     function _goodTerms(uint256 id) internal {
         rounds.setTerms(id, 30, 3, 10, 0, 2, 1 hours);
+        rounds.setEnds(id, uint64(block.timestamp + 1 hours), uint64(block.timestamp) + SEALED_FOR);
     }
 
     /// A minimal proxy, as OpenFour makes one copy of a module per token.
@@ -227,7 +235,7 @@ contract SealedOpeningTest is Test {
 
     function test_descriptor_is_stable() public view {
         (bytes8 id, string memory tag, string memory version) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening_v3");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v4");
         assertEq(id, bytes8(keccak256(bytes(tag))));
         assertEq(version, "1.0.0");
     }
@@ -478,6 +486,8 @@ contract SealedOpeningTest is Test {
         r.parts = 8;
         r.partInterval = 9;
         r.backPerTicket = 10;
+        r.commitEnd = 11;
+        r.executeEnd = 12;
         bytes memory answer = abi.encode(r);
         ShoalRound memory m = abi.decode(answer, (ShoalRound));
         assertEq(keccak256(abi.encode(m)), keccak256(answer));
@@ -491,6 +501,8 @@ contract SealedOpeningTest is Test {
         assertEq(m.parts, 8);
         assertEq(m.partInterval, 9);
         assertEq(m.backPerTicket, 10);
+        assertEq(m.commitEnd, 11);
+        assertEq(m.executeEnd, 12);
     }
 
     function test_the_rules_are_fixed_in_the_code() public view {
@@ -548,6 +560,71 @@ contract SealedOpeningTest is Test {
         rounds.setTerms(4, 30, 3, 10, 600, 3, 1500);
         vm.prank(OPENER);
         m.nameOpeningRound(4);
+    }
+
+    function test_a_round_that_can_buy_after_the_seal_ends_cannot_be_named() public {
+        SealedOpening m = _fresh();
+        uint64 sealedUntil = m.sealedUntil();
+        bytes4 why = SealedOpening.OpeningRoundCanBuyAfterTheSeal.selector;
+        // Its buy may still be made in the second the token opens to everyone.
+        rounds.setEnds(4, sealedUntil - 1 hours, sealedUntil + 1);
+        _refusedToName(m, abi.encodeWithSelector(why, sealedUntil + 1, sealedUntil));
+        // Its sale closes in time and its buy may come a day later.
+        rounds.setEnds(4, sealedUntil - 1, sealedUntil + 1 days);
+        _refusedToName(m, abi.encodeWithSelector(why, sealedUntil + 1 days, sealedUntil));
+        // The last second it can buy in is the last second of the seal.
+        rounds.setEnds(4, sealedUntil - 1 hours, sealedUntil);
+        assertTrue(m.meetsOpeningRules(4));
+        vm.prank(OPENER);
+        m.nameOpeningRound(4);
+        assertEq(m.openingRound(), 4);
+    }
+
+    /// What the rule is for. A creator seals for ten minutes and opens a
+    /// round that meets every other rule and closes tomorrow. Named, it would
+    /// be the "opening round" of a token the creator bought alone ten minutes
+    /// after creation, a day before the round.
+    function test_a_short_seal_with_a_round_that_buys_tomorrow_names_nothing() public {
+        SealedOpening m = _copy();
+        m.init(TOKEN, CORE, _params(OPENER, 10 minutes), "1.0.0");
+        uint64 tomorrow = uint64(block.timestamp + 1 days);
+        rounds.setEnds(4, tomorrow, tomorrow + 1 hours);
+        _refusedToName(
+            m,
+            abi.encodeWithSelector(
+                SealedOpening.OpeningRoundCanBuyAfterTheSeal.selector, tomorrow + 1 hours, m.sealedUntil()
+            )
+        );
+        // The token still opens when its ten minutes are over, to the creator
+        // as to anyone, and no round of it is called the opening round.
+        vm.warp(m.sealedUntil());
+        assertTrue(m.evaluate(_ctx(OPENER, true, 0)).allowed);
+        vm.prank(OPENER);
+        vm.expectRevert();
+        m.nameOpeningRound(4);
+        assertEq(m.openingRound(), 0);
+        assertFalse(m.opened());
+    }
+
+    /// While a named round can still buy, nobody else can: the two times never overlap.
+    function testFuzz_a_named_round_buys_only_while_everyone_else_is_refused(uint64 sealedFor, uint64 ends, uint64 at)
+        public
+    {
+        sealedFor = uint64(bound(sealedFor, 1, 14 days));
+        ends = uint64(bound(ends, block.timestamp + 1, block.timestamp + 30 days));
+        SealedOpening m = _copy();
+        m.init(TOKEN, CORE, _params(OPENER, sealedFor), "1.0.0");
+        rounds.setEnds(4, ends - 1, ends);
+        bool late = ends > m.sealedUntil();
+        vm.prank(OPENER);
+        if (late) vm.expectRevert();
+        m.nameOpeningRound(4);
+        if (m.openingRound() == 0) return;
+        // Shoal lets the round buy at any moment before `ends`.
+        at = uint64(bound(at, block.timestamp, ends - 1));
+        vm.warp(at);
+        assertFalse(m.evaluate(_ctx(STRANGER, true, 0)).allowed);
+        assertFalse(m.evaluate(_ctx(OPENER, true, 0)).allowed);
     }
 
     function testFuzz_only_a_round_that_meets_every_rule_is_named(

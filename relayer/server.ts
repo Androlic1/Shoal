@@ -60,13 +60,15 @@ import { shoalAbi } from '../sdk/src/abi.js'
 export type RelayerOptions = {
   rpcUrl: string
   shoal: Address
-  /// OpenFour's Registry, used to price a gift.
+  /// OpenFour's Registry, used to ask what the fee's tokens sell for before coin is laid out for a claim.
   registry: Address
   key: Hex
   feeBps: number
   /// The most native coin added to a claim for the new address, in wei.
   gift: bigint
-  /// Whether the fee must also pay for gas (default: yes), and the gas price to reckon with (default: the network's).
+  /// Whether the fee must also pay for gas (default: yes), and the gas price to reckon with. The price is one
+  /// number for as long as the relayer runs, so that its quote for a round never moves: the one given, or else
+  /// the network's when the relayer starts.
   coverGas?: boolean
   gasPrice?: bigint
   origin: string
@@ -119,7 +121,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     feeBps: o.feeBps,
     gift: o.gift,
     coverGas: o.coverGas,
-    gasPrice: o.gasPrice,
+    gasPrice: o.gasPrice ?? (o.coverGas === false ? undefined : await publicClient.getGasPrice()),
   }
 
   const launches = makeLaunchSigner(ctx.publicClient, o.registry, o.shoal, o.launch ?? {})

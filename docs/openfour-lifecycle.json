@@ -1,0 +1,40 @@
+{
+  "basePresetId": 1778027615724,
+  "chainId": 56,
+  "claimAfterMigration": "174057520105484387945957",
+  "core": "0xebe7b6C1089D9F72aD07f34E36d898e44E5e27f3",
+  "forkedAtBlock": 141619782,
+  "migration": {
+    "migrateExecutedEmitted": true,
+    "migratedByTheBuyThatSoldOut": true,
+    "soldOutBuyPaid": "17835330893458339968",
+    "totalRaised": "17722999999999999998",
+    "vaultPhaseAfter": 3
+  },
+  "note": "Run on a local copy of BNB Chain against the official OpenFour Registry and Core. The module and the preset were registered on the copy as the Registry's owner; nothing was sent to the real network, and the token and round exist on the copy only.",
+  "openingBuy": {
+    "paid": "39999994369957380",
+    "remainingForSaleAfter": "793037699195780624482161720",
+    "round": 1,
+    "tickets": 20,
+    "tokensPerTicket": "348115040210968775891914",
+    "totalRaisedAfter": "39603954821739969",
+    "wallets": 10
+  },
+  "publicBuy": {
+    "paid": "49999992884783724",
+    "remainingForSaleAfter": "784460744677007117181158682",
+    "tokens": "8576954518773507301003038",
+    "totalRaisedAfter": "89108898272020884"
+  },
+  "raiseAmount": "17723000000000000000",
+  "registry": "0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94",
+  "saleAmount": "800000000000000000000000000",
+  "sell": {
+    "received": "24603833570247775",
+    "remainingForSaleAfter": "788749221936393870831660201",
+    "tokens": "4288477259386753650501519",
+    "totalRaisedAfter": "64256541130356465"
+  },
+  "tradeModuleTag": "module.trade.shoal_sealed_opening_v4"
+}
