@@ -184,6 +184,8 @@ try {
   await go('/round/1')
   await page.getByTestId('spend-panel').waitFor()
   await page.getByTestId('ticket-status').waitFor()
+  check('A bought round keeps its terms one press away', (await page.getByTestId('terms').count()) === 1 && !(await page.getByTestId('wallet-count').isVisible()))
+  await page.getByTestId('terms').locator('summary').click()
   check('A bought round says how many wallets were in it', /wallets? took this round's \d+ tickets/.test(await page.getByTestId('wallet-count').innerText()))
   check('Demo wallet 1 holds three unclaimed tickets in round 1', /3 ticket.*3 still/s.test(await page.getByTestId('ticket-status').innerText()))
   check('Claiming is blocked until a destination is set', await page.getByTestId('spend').isDisabled())

@@ -118,48 +118,56 @@ export function RoundPage({ id }: { id: bigint }) {
             </div>
           </div>
         )}
-        {round.bought && round.spent < claimsInAll(round) && (
-          <p className="small muted" data-testid="claims-note">
-            {round.parts > 1 ? `Each of the ${round.tickets} tickets is paid in ${round.parts} parts, ${claimsInAll(round)} claims in all. ` : ''}
-            The {claimsInAll(round) - round.spent} not claimed yet {claimsInAll(round) - round.spent === 1 ? 'is' : 'are'} held by the contract for{' '}
-            {claimsInAll(round) - round.spent === 1 ? 'its' : 'their'} ticket
-            {claimsInAll(round) - round.spent === 1 ? '' : 's'}: a share waits until its holder claims it, and never expires.
+        {/* Before the buy the terms are what a buyer decides on, so they stand open; after it they are a record, kept one press away. */}
+        <Terms open={state !== 'Bought' && state !== 'Failed'}>
+          {round.bought && round.spent < claimsInAll(round) && (
+            <p className="small muted" data-testid="claims-note">
+              {round.parts > 1 ? `Each of the ${round.tickets} tickets is paid in ${round.parts} parts, ${claimsInAll(round)} claims in all. ` : ''}
+              The {claimsInAll(round) - round.spent} not claimed yet {claimsInAll(round) - round.spent === 1 ? 'is' : 'are'} held by the contract for{' '}
+              {claimsInAll(round) - round.spent === 1 ? 'its' : 'their'} ticket
+              {claimsInAll(round) - round.spent === 1 ? '' : 's'}: a share waits until its holder claims it, and never expires.
+            </p>
+          )}
+          <p className="small muted">
+            Price limit: the buy is made only if each ticket gets at least{' '}
+            <b className="num" style={{ color: 'var(--text)' }}>
+              {amount(round.minTokensPerTicket, round.tokenInfo.decimals)} {sym}
+            </b>
+            . Otherwise every ticket is paid back in full. Token <Addr address={round.token} />.
           </p>
-        )}
-        <p className="small muted">
-          Price limit: the buy is made only if each ticket gets at least{' '}
-          <b className="num" style={{ color: 'var(--text)' }}>
-            {amount(round.minTokensPerTicket, round.tokenInfo.decimals)} {sym}
-          </b>
-          . Otherwise every ticket is paid back in full. Token <Addr address={round.token} />.
-        </p>
-        {(state === 'Bought' || state === 'Failed') && round.wallets > 0 && (
-          <p className="small muted" data-testid="wallet-count">
-            {round.wallets} wallet{round.wallets === 1 ? '' : 's'} took this round's {round.tickets} ticket{round.tickets === 1 ? '' : 's'}
-            {round.minWallets > 0 ? `; it would not have bought with fewer than ${round.minWallets} wallets.` : '.'}
-          </p>
-        )}
-        {round.invited > 0 && round.invitations === 0 && (
-          <p className="small muted" data-testid="invited-line">
-            Invited wallets only: {round.invited} invited{state === 'Open' ? '; the opener can add wallets, and cannot take one off.' : '.'}
-          </p>
-        )}
-        {round.invitations > 0 && (
-          <p className="small muted" data-testid="invitations-line">
-            By invitation only: {round.invitations} private invitation{round.invitations === 1 ? '' : 's'}
-            {round.invited > 0 ? ` and ${round.invited} wallet${round.invited === 1 ? '' : 's'} named by address` : ''}. A private invitation names no wallet; the chain shows that
-            an invited person paid, not which invitation it was.
-          </p>
-        )}
-        {round.parts > 1 && (
-          <p className="small muted" data-testid="parts-line">
-            Shares are paid in {round.parts} equal parts, one every {span(round.partInterval)}
-            {round.bought
-              ? `: the first ${now >= Number(round.claimsOpenAt) ? 'since' : 'from'} ${when(round.claimsOpenAt)}, the last from ${when(partOpensAt(round, round.parts - 1))}.`
-              : `, the first ${round.claimDelay > 0 ? `${span(round.claimDelay)} after the buy` : 'right after the buy'}.`}{' '}
-            Each part can go to an address of its own.
-          </p>
-        )}
+          {(state === 'Bought' || state === 'Failed') && round.wallets > 0 && (
+            <p className="small muted" data-testid="wallet-count">
+              {round.wallets} wallet{round.wallets === 1 ? '' : 's'} took this round's {round.tickets} ticket{round.tickets === 1 ? '' : 's'}
+              {round.minWallets > 0 ? `; it would not have bought with fewer than ${round.minWallets} wallets.` : '.'}
+            </p>
+          )}
+          {round.invited > 0 && round.invitations === 0 && (
+            <p className="small muted" data-testid="invited-line">
+              Invited wallets only: {round.invited} invited{state === 'Open' ? '; the opener can add wallets, and cannot take one off.' : '.'}
+            </p>
+          )}
+          {round.invitations > 0 && (
+            <p className="small muted" data-testid="invitations-line">
+              By invitation only: {round.invitations} private invitation{round.invitations === 1 ? '' : 's'}
+              {round.invited > 0 ? ` and ${round.invited} wallet${round.invited === 1 ? '' : 's'} named by address` : ''}. A private invitation names no wallet; the chain shows
+              that an invited person paid, not which invitation it was.
+            </p>
+          )}
+          {round.parts > 1 && (
+            <p className="small muted" data-testid="parts-line">
+              Shares are paid in {round.parts} equal parts, one every {span(round.partInterval)}
+              {round.bought
+                ? `: the first ${now >= Number(round.claimsOpenAt) ? 'since' : 'from'} ${when(round.claimsOpenAt)}, the last from ${when(partOpensAt(round, round.parts - 1))}.`
+                : `, the first ${round.claimDelay > 0 ? `${span(round.claimDelay)} after the buy` : 'right after the buy'}.`}{' '}
+              Each part can go to an address of its own.
+            </p>
+          )}
+          {round.runner && (
+            <p className="small muted" data-testid="runner-line">
+              For five minutes after the sale closes only this round's runner, <Addr address={round.runner} />, may make the buy; after that, anyone.
+            </p>
+          )}
+        </Terms>
         {round.claimDelay > 0 && (
           <p className="small muted" data-testid="claim-delay-line">
             {round.bought
@@ -167,11 +175,6 @@ export function RoundPage({ id }: { id: bigint }) {
                 ? `Claims opened ${when(round.claimsOpenAt)}, ${span(round.claimDelay)} after the buy.`
                 : `Claims open in ${duration(Number(round.claimsOpenAt) - now)}, at ${when(round.claimsOpenAt)}.`
               : `Claims open ${span(round.claimDelay)} after the buy.`}
-          </p>
-        )}
-        {round.runner && (
-          <p className="small muted" data-testid="runner-line">
-            For five minutes after the sale closes only this round's runner, <Addr address={round.runner} />, may make the buy; after that, anyone.
           </p>
         )}
         <SealedNote round={round} state={state} />
@@ -215,6 +218,17 @@ export function RoundPage({ id }: { id: bigint }) {
 }
 
 // ------------------------------------------------------------ shared bits
+
+/// The round's terms. Shown in full while they can still decide a purchase, folded once the round has bought or failed.
+function Terms(props: { open: boolean; children: ReactNode }) {
+  if (props.open) return <>{props.children}</>
+  return (
+    <details className="more" data-testid="terms">
+      <summary>The round's terms</summary>
+      {props.children}
+    </details>
+  )
+}
 
 /// Shown when the token was launched with the SealedOpening module: nobody can
 /// buy it on OpenFour before the one round its opener named does.
