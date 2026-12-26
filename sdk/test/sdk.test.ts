@@ -863,3 +863,36 @@ describe('the signer of sealed launches', () => {
     expect((await here.sign('b', good)).createArgs).not.toBe(signed.createArgs)
   })
 })
+
+describe('a held claim whose sending failed', () => {
+  const to = getAddress('0x00000000000000000000000000000000000000aa')
+  const req = { round: '7', to, proof: { nullifier: '5' } } as unknown as sdk.RelayRequest
+  const ctx = (paidTo: Address, calls: unknown[] = []) => ({
+    shoal: zeroAddress,
+    publicClient: { readContract: async (c: { args: unknown[] }) => (calls.push(c.args), paidTo) } as unknown as PublicClient,
+  })
+
+  it('is tried again after a failure of the network, a few times at most', async () => {
+    const calls: unknown[] = []
+    expect(await sdk.afterFailure(ctx(zeroAddress, calls), req, new Error('socket hang up'), 1)).toBe('again')
+    expect(calls).toEqual([[7n, 5n]])
+    expect(await sdk.afterFailure(ctx(zeroAddress), req, new Error('socket hang up'), 3)).toBe('again')
+    expect(await sdk.afterFailure(ctx(zeroAddress), req, new Error('socket hang up'), 4)).toBe('dropped')
+  })
+
+  it('counts as sent when the chain already paid the address it names', async () => {
+    expect(await sdk.afterFailure(ctx(to), req, new Error('timeout'), 1)).toBe('sent')
+    expect(await sdk.afterFailure(ctx(to), req, new sdk.RelayRefused('The contract refuses: TicketAlreadySpent.'), 2)).toBe('sent')
+    // Paid to another address, it was somebody else's claim.
+    expect(await sdk.afterFailure(ctx(getAddress('0x00000000000000000000000000000000000000bb')), req, new sdk.RelayRefused('The contract refuses: TicketAlreadySpent.'), 2)).toBe(
+      'dropped',
+    )
+  })
+
+  it('is dropped at once when the relayer refuses it', async () => {
+    const calls: unknown[] = []
+    expect(await sdk.afterFailure(ctx(to, calls), req, new sdk.RelayRefused('The fee is below what this relayer asks.'), 1)).toBe('dropped')
+    expect(await sdk.afterFailure(ctx(to, calls), req, new sdk.RelayRefused('The contract refuses: TicketAlreadySpent.'), 1)).toBe('dropped')
+    expect(calls).toEqual([])
+  })
+})

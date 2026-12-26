@@ -26,6 +26,7 @@ import { createPublicClient, createWalletClient, http, type Address, type Hex } 
 import { privateKeyToAccount } from 'viem/accounts'
 import {
   ClaimsNotOpen,
+  afterFailure,
   MAX_HOLD_AHEAD,
   quoteSpend,
   randomDelay,
@@ -76,7 +77,9 @@ const MAX_BODY = 16_384
 const MAX_HELD = 500
 const DAY = 86_400_000
 
-type Kept = Held & { due: number; body?: RelayRequest; tries?: number }
+type Kept = Held & { due: number; body?: RelayRequest; tries?: number; fails?: number }
+/// How long a held request waits after the network failed it, in milliseconds.
+const AGAIN_AFTER = 15_000
 
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
@@ -339,11 +342,16 @@ export class Relayer extends DurableObject<Env> {
         const body = h.body
         const done: Kept = await this.inOrder(() => relay(ctx, body)).then(
           (hash): Kept => ({ state: 'sent', by: h.by, due: h.due, hash }),
-          (e: unknown): Kept =>
+          async (e: unknown): Promise<Kept> => {
             // The chain's clock can run behind this one: the request waits out what is left, a few times at most.
-            e instanceof ClaimsNotOpen && (h.tries ?? 0) < 5
-              ? { ...h, due: Date.now() + (e.opensIn + 2) * 1000, tries: (h.tries ?? 0) + 1 }
-              : { state: 'dropped', by: h.by, due: h.due, error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' },
+            if (e instanceof ClaimsNotOpen && (h.tries ?? 0) < 5) return { ...h, due: Date.now() + (e.opensIn + 2) * 1000, tries: (h.tries ?? 0) + 1 }
+            // A failure of the network is tried again; a transaction that went out all the same is found on the chain.
+            const fails = (h.fails ?? 0) + 1
+            const then = await afterFailure(ctx, body, e, fails)
+            if (then === 'sent') return { state: 'sent', by: h.by, due: h.due }
+            if (then === 'again') return { ...h, due: Date.now() + AGAIN_AFTER, fails }
+            return { state: 'dropped', by: h.by, due: h.due, error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' }
+          },
         )
         await this.ctx.storage.put(key, done)
         next = Math.min(next, done.state === 'waiting' ? done.due : h.due + DAY)

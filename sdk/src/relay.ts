@@ -229,6 +229,24 @@ export async function requestOpensIn(ctx: Pick<RelayContext, 'publicClient' | 's
   return claimsOpenIn(ctx.publicClient, round, partOf(req, round) ?? 0)
 }
 
+/// Whether the claim a request asks for is already on the chain, paid to the address it names.
+export async function alreadyPaid(ctx: Pick<RelayContext, 'publicClient' | 'shoal'>, req: RelayRequest): Promise<boolean> {
+  const paidTo = await ctx.publicClient.readContract({ address: ctx.shoal, abi: shoalAbi, functionName: 'paidTo', args: [BigInt(req.round), BigInt(req.proof.nullifier)] })
+  return BigInt(paidTo) !== 0n && BigInt(paidTo) === BigInt(req.to)
+}
+
+/// What a relayer does with a held request whose sending failed for the
+/// `fails`-th time. A failure that is not a refusal is the network's, not the
+/// request's: the transaction may have gone out all the same, so the chain is
+/// asked first, and otherwise the request is tried again, a few times at most.
+export async function afterFailure(ctx: Pick<RelayContext, 'publicClient' | 'shoal'>, req: RelayRequest, e: unknown, fails: number): Promise<'sent' | 'again' | 'dropped'> {
+  const refused = e instanceof RelayRefused
+  if (refused && !(fails > 1 && /TicketAlreadySpent/.test(e.message))) return 'dropped'
+  const paid = await alreadyPaid(ctx, req).catch(() => false)
+  if (paid) return 'sent'
+  return !refused && fails <= 3 ? 'again' : 'dropped'
+}
+
 /// Checks a request and sends it. Used by the relayer service and by the
 /// relayer built into the test-network demo; both pay gas and take the fee the
 /// proof names. A relayer cannot change where the money goes: the proof would

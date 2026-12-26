@@ -67,7 +67,7 @@ Run them: `forge test --match-contract SealedOpening` and, with `BSC_RPC_URL` se
 
 ## What has run on a real network
 
-On BNB Chain testnet the module is registered on an OpenFour Registry that we own (the public one takes modules only from OpenFour), in a preset that is OpenFour's bonding preset with the trade slot changed to this module. The token TIDE was created through the real Core contract code with the module as it was before the rules on the opening round's wallets and shares (tag `module.trade.shoal_sealed_opening_v2`). Its first buy was a Shoal round; the buys that wallets tried before it were refused by the Core. Addresses and transactions are in [TESTNET.md](TESTNET.md), and `npm run launch` repeats the whole sequence and checks each claim.
+On BNB Chain testnet the module is registered on an OpenFour Registry that we own (the public one takes modules only from OpenFour), in a preset that is OpenFour's bonding preset with the trade slot changed to this module. The token REEF (`0xe34a62fd28D4ed5b962e67Def0A78594c7e6F3df`) was created through the real Core contract code with this module (tag `module.trade.shoal_sealed_opening_v3`, implementation `0xe3582767c3d1b7390484065622d8cc6f8b40763f`). The module refused to name a round that a few wallets could fill and named round 17, which meets its rules. The token's first buy was that round; the buys that wallets and two other rounds tried before it were refused by the Core. An earlier token, TIDE, carries the module as it was before the rules on the opening round's wallets and shares (`..._v2`). Addresses and transactions are in [TESTNET.md](TESTNET.md), and `npm run launch` repeats the whole sequence and checks each claim.
 
 ## What to weigh
 

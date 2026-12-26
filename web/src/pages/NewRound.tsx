@@ -414,7 +414,15 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
       {network.tokens.length > 0 && (
         <div className="row" style={{ marginTop: 8 }}>
           {network.tokens.map((t) => (
-            <button key={t.address} type="button" className="btn small ghost" onClick={() => setTokenText(t.address)} title={t.address}>
+            <button
+              key={t.address}
+              type="button"
+              className="btn small ghost"
+              style={{ whiteSpace: 'normal', textAlign: 'left', height: 'auto', maxWidth: '100%' }}
+              onClick={() => setTokenText(t.address)}
+              title={t.address}
+              data-testid="token-suggestion"
+            >
               {t.note}
             </button>
           ))}

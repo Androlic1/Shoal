@@ -40,6 +40,7 @@ import { randomBytes } from 'node:crypto'
 import {
   after,
   ClaimsNotOpen,
+  afterFailure,
   MAX_HOLD_AHEAD,
   quoteSpend,
   randomDelay,
@@ -297,16 +298,20 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
               const wait = opensIn * 1000 + randomDelay(within)
               const entry: Held = { state: 'waiting', by: Math.ceil(Date.now() / 1000) + opensIn + Math.ceil(within) }
               held.set(handle, entry)
-              const send = (triesLeft: number) =>
+              const send = (triesLeft: number, fails: number): Promise<void> =>
                 inOrder(() => relay(ctx, body)).then(
                   (hash) => void Object.assign(entry, { state: 'sent', hash }),
-                  (e: unknown) => {
+                  async (e: unknown) => {
                     // The chain's clock can run behind this one: wait out what is left, a few times at most.
-                    if (e instanceof ClaimsNotOpen && triesLeft > 0) return after((e.opensIn + 2) * 1000, () => void send(triesLeft - 1))
+                    if (e instanceof ClaimsNotOpen && triesLeft > 0) return after((e.opensIn + 2) * 1000, () => void send(triesLeft - 1, fails))
+                    // A failure of the network is tried again; a transaction that went out all the same is found on the chain.
+                    const then = await afterFailure(ctx, body, e, fails + 1)
+                    if (then === 'sent') return void Object.assign(entry, { state: 'sent' })
+                    if (then === 'again') return after(15_000, () => void send(triesLeft, fails + 1))
                     Object.assign(entry, { state: 'dropped', error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' })
                   },
                 )
-              after(wait, () => void send(5))
+              after(wait, () => void send(5, 0))
               // What became of a request is kept for a day.
               after(wait + 86_400_000, () => void held.delete(handle))
               reply(202, { held: handle, by: entry.by })

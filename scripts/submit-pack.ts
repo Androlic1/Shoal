@@ -49,6 +49,8 @@ if (!(await client.getCode({ address: MODULE }))) throw new Error('The module ha
 const boundTo = await client.readContract({ address: MODULE, abi: moduleAbi, functionName: 'shoal' }).catch(() => null)
 if (boundTo?.toLowerCase() !== net.shoal.toLowerCase()) throw new Error('The module is bound to another Shoal.')
 
+const symbol = await client.readContract({ address: TOKEN, abi: parseAbi(['function symbol() view returns (string)']), functionName: 'symbol' })
+
 const pack = {
   kind: 'openfour-submit-pack',
   version: '1',
@@ -82,7 +84,7 @@ const pack = {
   },
   forkRegistry: net.registry,
   dependsOn: { shoal: net.shoal },
-  tokens: [{ address: TOKEN, symbol: 'TIDE', presetId: presetId.toString(), note: 'Launched with the preset; its first trade was the buy of the round its opener ran.' }],
+  tokens: [{ address: TOKEN, symbol, presetId: presetId.toString(), note: 'Launched with the preset; its first trade was the buy of the round its opener ran.' }],
   notes: [
     'The Registry above is developer-owned. Nothing here was written to an official OpenFour Registry.',
     'The one slot this preset changes is the trade module; every other module is the bonding preset of the fork, unchanged.',

@@ -1225,6 +1225,13 @@ try {
       const wide = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
       check('On a 390 px phone /new with the open choice does not scroll sideways', wide.page <= wide.screen, `${wide.page} px of content on ${wide.screen} px`)
       await shot('phone-new-open')
+      // A token's note can be a whole sentence: the buttons that suggest tokens must wrap, not push the page wide.
+      const long = await page.evaluate(() => {
+        const buttons = [...document.querySelectorAll('[data-testid="token-suggestion"]')]
+        for (const b of buttons) b.textContent = 'REEF, launched sealed under the rules for an opening round: its first buy was round 17'
+        return { buttons: buttons.length, page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }
+      })
+      check('Nor with long notes on the suggested tokens', long.buttons > 0 && long.page <= long.screen, `${long.buttons} buttons, ${long.page} px of content on ${long.screen} px`)
       await page.getByTestId('preset-sealed').click()
       await shot('phone-new-sealed')
       await page.getByTestId('preset-invited').click()

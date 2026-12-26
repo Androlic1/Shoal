@@ -1,13 +1,13 @@
 {
   "kind": "openfour-submit-pack",
   "version": "1",
-  "gitRev": "23337e0f7d91a78a5d769f588f810494ccbd2870",
+  "gitRev": "d8a1ebfee3eec1460c5d0570178a8e8e72ad5498",
   "chainId": 97,
   "preset": {
-    "id": "shoal-sealed-opening-v2",
+    "id": "shoal-sealed-opening-v3",
     "name": "Shoal sealed opening",
     "description": "A bonding-curve launch that stays shut until a Shoal round has made the first buy.",
-    "version": "2.0.0",
+    "version": "3.0.0",
     "modules": {
       "token": {
         "reuse": "fork",
@@ -23,9 +23,9 @@
       },
       "trade": {
         "contract": "SealedOpening",
-        "tag": "module.trade.shoal_sealed_opening_v2",
-        "moduleId": "0xdd70097e31e17aeff9b4995f8c446f4882cc04a3ac57160d0c15e593e122acf5",
-        "implementation": "0x4e5c0fb156edbfb485a9840bf823ddd8ae7d13a6"
+        "tag": "module.trade.shoal_sealed_opening_v3",
+        "moduleId": "0x05abd305177040366019cd4a9ccbca3240e311dd04ddb3bbfff5738020955f6b",
+        "implementation": "0xe3582767c3d1b7390484065622D8Cc6F8b40763f"
       },
       "migrate": {
         "reuse": "fork",
@@ -45,10 +45,10 @@
     "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
     "registryOwner": "0xEbdC0ad32E04A76E3e302CE50834457c8D8B95ff",
     "core": "0x758CE1505aF88ed451Bd9FFc3969bcc9AF2B42ff",
-    "presetId": "475484303159",
+    "presetId": "740157422409",
     "tokenImplId": "0x2b5b4abf986db939c949935971f5f7455d608538c86cb2537b616ef1755b7d47",
     "moduleKeys": {
-      "trade": "0xdd70097e31e17aeff9b4995f8c446f4882cc04a3ac57160d0c15e593e122acf5"
+      "trade": "0x05abd305177040366019cd4a9ccbca3240e311dd04ddb3bbfff5738020955f6b"
     }
   },
   "forkRegistry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
@@ -57,9 +57,9 @@
   },
   "tokens": [
     {
-      "address": "0x632E38D3DBaAf54Cb887D8652858476DfF734d60",
-      "symbol": "TIDE",
-      "presetId": "475484303159",
+      "address": "0xe34a62fd28D4ed5b962e67Def0A78594c7e6F3df",
+      "symbol": "REEF",
+      "presetId": "740157422409",
       "note": "Launched with the preset; its first trade was the buy of the round its opener ran."
     }
   ],

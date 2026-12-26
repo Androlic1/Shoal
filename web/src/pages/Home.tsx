@@ -13,14 +13,19 @@ export function Home() {
   const [all, setAll] = useState(false)
   // What a visitor came to see comes first: the launch that was run in full, then rounds that still take tickets or
   // wait for their buy, then rounds that bought. Rounds that closed without a buy, and all but the newest finished
-  // run of the live demo, are folded away, however many visitors open.
+  // run of the live demo, are folded away, however many visitors open. So are the other rounds for the launch's token
+  // whose sale closed while the token was still sealed: they were opened to show that OpenFour refuses them the first
+  // buy, and would read as rounds waiting for a buy next to the launch itself.
   const demoOpener = network.demo ? privateKeyToAccount(network.demo.wallets[0]!).address.toLowerCase() : null
   const pinned = (r: RoundView) => network.launchRound !== undefined && Number(r.id) === network.launchRound
   const live = (r: RoundView) => ['Open', 'Ready'].includes(liveState(r, now))
+  const launch = (data ?? []).find(pinned)
+  const sealedOut = (r: RoundView) =>
+    launch !== undefined && launch.bought && !pinned(r) && !r.bought && r.token.toLowerCase() === launch.token.toLowerCase() && r.commitEnd <= launch.boughtAt
   const rank = (r: RoundView) => (pinned(r) ? 0 : live(r) ? 1 : 2)
   const sorted = [...(data ?? [])].sort((a, b) => rank(a) - rank(b) || Number(b.id - a.id))
   const demoRuns = sorted.filter((r) => !live(r) && !pinned(r) && r.creator.toLowerCase() === demoOpener)
-  const older = sorted.filter((r) => !pinned(r) && !live(r) && (!r.bought || demoRuns.indexOf(r) > 0))
+  const older = sorted.filter((r) => !pinned(r) && (sealedOut(r) || (!live(r) && (!r.bought || demoRuns.indexOf(r) > 0))))
   const shown = all ? sorted : sorted.filter((r) => !older.includes(r))
   return (
     <>
@@ -72,7 +77,9 @@ export function Home() {
             <p className="small muted" style={{ marginTop: 14 }} data-testid="rounds-older">
               {all
                 ? `Showing all ${data.length} rounds. `
-                : `${older.length} older round${older.length === 1 ? ' is' : 's are'} not shown: rounds that closed without a buy, and earlier runs of the live demo. `}
+                : `${older.length} older round${older.length === 1 ? ' is' : 's are'} not shown: rounds that closed without a buy${
+                    older.some(sealedOut) ? ', rounds that closed while the launch token was still sealed' : ''
+                  }, and earlier runs of the live demo. `}
               <button type="button" className="btn small" onClick={() => setAll(!all)} data-testid="rounds-all">
                 {all ? 'Hide older' : 'Show older'}
               </button>

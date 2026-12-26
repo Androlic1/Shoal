@@ -11,10 +11,11 @@
 // not. Run again with the same file to pick up where it stopped.
 //
 //   RPC=...  RELAYER_URL=https://...  ROUND=<round id>  CROWD_FILE=/path/outside/the/repo
-//   [NETWORK=bscTestnet] [SPREAD=3600]
+//   [NETWORK=bscTestnet] [SPREAD=3600] [FEE_COIN_KEY_FILE=/path/outside/the/repo]
 // CROWD_FILE is the file scripts/sealed-launch.ts or crowd-round.ts keeps the
 // round's wallets in. The keys of the new addresses are test-network keys and
-// are added to it.
+// are added to it. Where the gift is too small for a transfer, the wallet in
+// FEE_COIN_KEY_FILE sends the difference; without it the run stops there.
 import fs from 'node:fs'
 import { createPublicClient, createWalletClient, erc20Abi, http, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
@@ -126,19 +127,36 @@ check(
 // address, and the fee comes out of the coin the claim carried.
 const gasPrice = await publicClient.getGasPrice()
 let acted = 0
+let helped = 0
+const feeCoinFile = process.env.FEE_COIN_KEY_FILE
+const feeCoin = feeCoinFile ? walletOf(fs.readFileSync(feeCoinFile, 'utf8').trim() as Hex) : null
 for (const [n, h] of crowd.handed.entries()) {
   if (n % 3 !== 0) continue
   if (!h.moved) {
     const has = await publicClient.readContract({ address: round.token, abi: erc20Abi, functionName: 'balanceOf', args: [h.to] })
     if (has === 0n) continue
     const on = privateKeyToAccount(generatePrivateKey()).address
-    const hash = await walletOf(h.key).writeContract({ address: round.token, abi: erc20Abi, functionName: 'transfer', args: [on, has / 2n], gasPrice })
+    // With very small tickets the gift can be less than one transfer costs.
+    // FEE_COIN_KEY_FILE names a wallet that then sends the difference; that
+    // transfer is public, and the run says how many addresses needed it.
+    const gas = await publicClient.estimateContractGas({ address: round.token, abi: erc20Abi, functionName: 'transfer', args: [on, has / 2n], account: h.to })
+    const short = ((gas * 12n) / 10n) * gasPrice - (await publicClient.getBalance({ address: h.to }))
+    if (short > 0n) {
+      if (!feeCoin) throw new Error(`The gift does not pay for a transfer from ${h.to}: ${short} wei short. Set FEE_COIN_KEY_FILE to a wallet that sends the difference.`)
+      await publicClient.waitForTransactionReceipt({ hash: await feeCoin.sendTransaction({ to: h.to, value: short, gasPrice }) })
+      helped++
+    }
+    const hash = await walletOf(h.key).writeContract({ address: round.token, abi: erc20Abi, functionName: 'transfer', args: [on, has / 2n], gas: (gas * 12n) / 10n, gasPrice })
     await publicClient.waitForTransactionReceipt({ hash })
     h.moved = hash
     save()
   }
   acted++
 }
-check('A third of the new addresses moved tokens on, paying the fee from the gift they were given', acted === Math.ceil(crowd.handed.length / 3), `${acted}`)
+check(
+  'A third of the new addresses moved tokens on, paying the fee from the gift they were given',
+  acted === Math.ceil(crowd.handed.length / 3),
+  helped ? `${acted}; the gift was too small for ${helped} of them in this run, and another wallet sent the difference` : `${acted}`,
+)
 console.log(failed ? `${failed} FAILED` : 'all checks passed')
 process.exit(failed ? 1 : 0)

@@ -1096,10 +1096,11 @@ function ClaimPanel({ round, tickets, reload }: { round: RoundView; tickets: big
   settle.current = (w, h) => {
     if (h.state === 'waiting') return
     putWaiting((all) => all.filter((x) => x.id !== w.id))
-    if (h.state === 'sent' && h.hash) {
+    if (h.state === 'sent') {
+      // A relayer that found the claim on the chain after a failed send has no transaction to name.
       const hash = h.hash
       markSpent(w.unit)
-      setDone((d) => (d.some((x) => x.hash === hash) ? d : [...d, { unit: w.unit, to: w.to, hash }]))
+      if (hash) setDone((d) => (d.some((x) => x.hash === hash) ? d : [...d, { unit: w.unit, to: w.to, hash }]))
       toast({ kind: 'good', text: 'The relayer sent a claim it was holding.' })
       reload()
     } else {

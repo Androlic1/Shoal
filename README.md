@@ -4,7 +4,7 @@ A launch on OpenFour whose first buy is one pooled buy: wallets take equal ticke
 
 Sealed-bid and encrypted-order designs hide your bid and leave your wallet as the public holder. Shoal hides the holder.
 
-Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Chain Privacy Hackathon.
+Built for the Four.meme track, "Private Moves, Public Memes", of the BNB Privacy Hackathon.
 
 [![checks](https://github.com/Androlic1/shoal/actions/workflows/check.yml/badge.svg)](https://github.com/Androlic1/shoal/actions/workflows/check.yml)
 
@@ -25,18 +25,18 @@ The main use is a token launch. A creator launches on OpenFour with Shoal's trad
 5. **Claims come in parts, and can open later.** The round releases each share in two to eight equal parts over a set schedule, so nobody sells everything in the first hour, and can keep all shares back for a set time, so no claim follows the buy by minutes. Each part is claimed with a proof of its own and can go to an address of its own. A relayer holds each claim and sends it at a moment of its own choosing.
 6. **Holders end at addresses nobody can tie to them.** A claim names any address. The proof does not say which ticket it spends, and the relayer adds a little coin for fees, so the new address is never funded by its owner.
 
-**Round 5 on the test network is this, run in full** ([the round](https://androlic1.github.io/Shoal/#/round/5), [its transactions](docs/TESTNET.md#round-5-the-sealed-launch)). Nobody could buy the token directly, and OpenFour refused a stranger's round for it and the creator's own second round. A wallet that was not invited was refused a ticket. 24 invited wallets, 8 of them invited privately, took all 48 tickets, one to three each. [The buy](https://testnet.bscscan.com/tx/0xd7a8110c20a4a7a9d785bfd159ca90a5720eb57dd2853bde0fe1a5650f68dd21) was the token's first, inside a limit of nine tenths of the opening price for a full round. Claims opened 30 minutes later, in three parts 20 minutes apart; each wallet had handed the hosted relayer one claim for each part of one ticket, each to a new address of its own, and the relayer sent the 72 within 50 minutes of each part opening. 24 of the new addresses then moved tokens on; the gift was too small for that fee on tickets this small, so the relayer's wallet sent those 24 a little more coin first.
+**Round 17 on the test network is this, run in full** ([the round](https://androlic1.github.io/Shoal/#/round/17), [its transactions](docs/TESTNET.md#round-17-the-sealed-launch)). Nobody could buy the token directly, and OpenFour refused a stranger's round for it and the creator's own second round. The module refused to name a round that a few wallets could fill, and named round 17: it buys only with 16 wallets or more, a wallet may take 3 tickets where the round needs 30, and shares come in three parts. A wallet that was not invited was refused a ticket. 24 invited wallets, 8 of them invited privately, took all 48 tickets, one to three each. [The buy](https://testnet.bscscan.com/tx/0xc9e9669ff04433a49307fabab503cb447291090a45571137cdd9be5e1cb8276a) was the token's first, inside a limit of nine tenths of the opening price for a full round. Claims opened 30 minutes later, in three parts 20 minutes apart; each wallet had handed the hosted relayer one claim for each part of one ticket, each to a new address of its own, and the relayer sent the 72 within 55 minutes of each part opening. Every third new address then moved half of its tokens on to another new address. On tickets this small the gift did not cover that fee, so the relayer's wallet sent each of the 24 the difference first; that transfer is public, and it comes from the relayer, not from a paying wallet.
 
-An observer with public data only ([`docs/observer-launch.json`](docs/observer-launch.json), or the button on the round's page) ties **0 of the 72** receiving addresses to a paying wallet, and nothing on the chain says which of them hold parts of one ticket. 24 have acted since being paid and are still not tied; 48 have done nothing yet, so for them there was nothing to test. Its best guess at the paying wallet is right 6.3% of the time, where a blind guess among the 24 wallets is right 4.2%. Its best guess at the owner group is right 25.0%, which is no better than a blind guess among the four equal groups.
+An observer with public data only ([`docs/observer-launch.json`](docs/observer-launch.json), or the button on the round's page) ties **0 of the 72** receiving addresses to a paying wallet, and nothing on the chain says which of them hold parts of one ticket. 24 of the 72 have acted since being paid and are still not tied; the other 48 have done nothing yet, and an address that has done nothing gives an observer nothing to test. The observer's best guess at the paying wallet is right 6.3% of the time, where a blind guess among the 24 wallets is right 4.2%. Its best guess at the owner group is right 25.0%, which is no better than a blind guess among the four equal groups.
 
-What this evidence is. All wallets in this round are the author's own test wallets, funded through four separate wallets on purpose so that the observer's grouping by owner shows, and every claim went through one relayer that the author runs. Nobody independent has tried to break it. The claims were spread at random over 50 minutes, and 66 of the 72 payouts still came within two minutes of another; the observer reports each. The round shows what the chain gives away about a launch of this shape. It does not show that a crowd came, or how strangers would behave.
+What this evidence is. All wallets in this round are the author's own test wallets, funded through four separate wallets on purpose so that the observer's grouping by owner shows, and every claim went through one relayer that the author runs. Nobody independent has tried to break it. The claims were spread at random over 55 minutes, and 70 of the 72 payouts still came within two minutes of another; the observer reports each. The round shows what the chain gives away about a launch of this shape. It does not show that a crowd came, or how strangers would behave.
 
-Round 5 was run before the module held its opening round to the rules in step 2: it had a floor of 16 wallets and a cap of 3 tickets a wallet, and would not pass the rule of a tenth. Which module each token on the test network carries is in [docs/TESTNET.md](docs/TESTNET.md).
+An earlier launch, round 5 with the token TIDE, was run before the module held its opening round to the rules in step 2, and would not pass the rule of a tenth; it is described in [docs/TESTNET.md](docs/TESTNET.md#round-5-an-earlier-launch).
 
 ## In one minute
 
 1. **[The live demo](https://androlic1.github.io/Shoal/#/demo).** One button: three demo wallets take tickets, the round buys once on OpenFour, and the shares are claimed to new addresses through a relayer. It ends with two lists side by side, the wallets that paid and the addresses that hold. No wallet extension is needed.
-2. **[Round 5](https://androlic1.github.io/Shoal/#/round/5), the sealed launch.** Press **Try to join the two lists**: the page plays the observer against the round and shows what it could and could not tie. Press **Run the checks**: the browser rebuilds the round from the contract and reckons what the contract owes against what it holds.
+2. **[Round 17](https://androlic1.github.io/Shoal/#/round/17), the sealed launch.** Press **Try to join the two lists**: the page plays the observer against the round and shows what it could and could not tie. Press **Run the checks**: the browser rebuilds the round from the contract and reckons what the contract owes against what it holds.
 3. **[Round 3](https://androlic1.github.io/Shoal/#/round/3), an open round.** Connect a demo wallet and take a ticket.
 4. **[The sealed-launch guide](https://androlic1.github.io/Shoal/#/launch).** Three steps, one transaction each: create the token, open its round, name it as the opening round.
 
@@ -47,7 +47,7 @@ Round 5 was run before the module held its opening round to the rules in step 2:
 | Privacy and threat model (30%) | Who sees what; a threat model by attacker; an observer program that tries to join payers to holders from public data and reports owner groups, receivers that never acted and choices that set a claim apart; every threat with its test; five reviews                                                                  | [What is hidden](#what-is-hidden-and-from-whom), [THREAT_MODEL.md](THREAT_MODEL.md), [docs/THREAT_TESTS.md](docs/THREAT_TESTS.md), [LIMITS.md](LIMITS.md), [SECURITY_REVIEW.md](SECURITY_REVIEW.md) |
 | Ecosystem fit (25%)            | Every buy goes through OpenFour's Core; an OpenFour trade module of our own, registered on a developer-owned Registry and used in a launch; whole rounds with a live token of 9 of OpenFour's 15 presets; a page written for OpenFour's reviewer                                                                        | [docs/OPENFOUR.md](docs/OPENFOUR.md), [docs/OPENFOUR_REVIEW.md](docs/OPENFOUR_REVIEW.md), `contracts/test/Fork.t.sol`, `contracts/test/SealedFork.t.sol`                                            |
 | Innovation (20%)               | Paying into a launch separated from holding its token; a launch whose first buy is a pooled round for invited wallets; invitations that name no wallet; vesting whose parts go to unlinked addresses; proofs that bind relayer, fee and a gift of fee coin; a count of who really buys first on Four.meme over 72 hours | [What is new](#prior-work-and-what-is-new), [docs/WHY.md](docs/WHY.md)                                                                                                                              |
-| Execution (15%)                | Deployed on BNB Chain testnet with source verified on Sourcify; 210 contract tests, 12 against live OpenFour, 72 library tests, end-to-end, relayer, observer and browser runs; 36 planted faults all caught                                                                                                            | [Checks](#checks), [docs/TESTS.md](docs/TESTS.md), [docs/TESTNET.md](docs/TESTNET.md)                                                                                                               |
+| Execution (15%)                | Deployed on BNB Chain testnet with source verified on Sourcify; 210 contract tests, 12 against live OpenFour, 75 library tests, end-to-end, relayer, observer and browser runs; 36 planted faults all caught                                                                                                            | [Checks](#checks), [docs/TESTS.md](docs/TESTS.md), [docs/TESTNET.md](docs/TESTNET.md)                                                                                                               |
 | UX (10%)                       | A live site that needs no wallet: demo wallets, one button that runs a whole round on chain, an observer button and a check button on every finished round                                                                                                                                                              | [The live site](https://androlic1.github.io/Shoal/)                                                                                                                                                 |
 
 ## How a round works
@@ -101,13 +101,13 @@ Details, the preset table and the module's rules are in [docs/OPENFOUR.md](docs/
 | Shoal                                 | [`0x031ea4f5fd069a66dc1439d3485a751e25b117f7`](https://testnet.bscscan.com/address/0x031ea4f5fd069a66dc1439d3485a751e25b117f7) |
 | Semaphore verifier                    | [`0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e`](https://testnet.bscscan.com/address/0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e) |
 | OpenFour Registry (developer-owned)   | [`0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335`](https://testnet.bscscan.com/address/0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335) |
-| SealedOpening module (implementation) | [`0x4e5c0fb156edbfb485a9840bf823ddd8ae7d13a6`](https://testnet.bscscan.com/address/0x4e5c0fb156edbfb485a9840bf823ddd8ae7d13a6) |
-| TIDE, the sealed launch's token       | [`0x632E38D3DBaAf54Cb887D8652858476DfF734d60`](https://testnet.bscscan.com/address/0x632E38D3DBaAf54Cb887D8652858476DfF734d60) |
+| SealedOpening module (implementation) | [`0xe3582767c3d1b7390484065622d8cc6f8b40763f`](https://testnet.bscscan.com/address/0xe3582767c3d1b7390484065622d8cc6f8b40763f) |
+| REEF, the sealed launch's token       | [`0xe34a62fd28D4ed5b962e67Def0A78594c7e6F3df`](https://testnet.bscscan.com/address/0xe34a62fd28D4ed5b962e67Def0A78594c7e6F3df) |
 | Hosted relayer                        | `https://shoal-relayer.shoal.workers.dev`                                                                                      |
 
 The OpenFour contracts on the test network are OpenFour's own code on a developer-owned set, because OpenFour's public testnet set had no token to trade and takes tokens and modules only from OpenFour. Against the official Registry and Core, Shoal and the module are tested on a copy of BNB Chain.
 
-The rounds that show something are listed with their transactions in [docs/TESTNET.md](docs/TESTNET.md): one that bought, one that failed and paid back, an open one, a stranger's attempt at the sealed token, the sealed launch, the creator's own second attempt, a round paid in a test dollar, a round with a runner and a wallet floor, and an open round in test dollars. Visitors open further rounds from the site; the site reads every round from the contract. The same page gives what each step costs in gas, measured on round 5; at mainnet prices every step is under four cents.
+The rounds that show something are listed with their transactions in [docs/TESTNET.md](docs/TESTNET.md): one that bought, one that failed and paid back, an open one, a round paid in a test dollar, a round with a runner and a wallet floor, an open round in test dollars, and the sealed launch with the two rounds that were refused its first buy, a stranger's and the creator's own second. An earlier launch, made before the module had its rules for an opening round, is there too. Visitors open further rounds from the site; the site reads every round from the contract. The same page gives what each step costs in gas, measured on round 17; at mainnet prices every step is under four cents.
 
 ## Checks
 
@@ -124,20 +124,20 @@ BSC_RPC_URL=https://bsc-rpc.publicnode.com TOKEN=0xbaa810e59a711160cdfe55656efd0
 1. formatting (`prettier --check`);
 2. types of the library, the site and the relayer;
 3. the 210 contract tests that need no network;
-4. the 72 library tests;
+4. the 75 library tests;
 5. the site build;
 6. the 12 contract tests against the live OpenFour, on a copy of BNB Chain;
 7. a whole round end to end against the live OpenFour (147 checks);
 8. the relayer service over HTTP (87 checks);
 9. the observer against a local round of 30 wallets (38 checks);
-10. every flow of the site in a real browser (234 checks).
+10. every flow of the site in a real browser (235 checks).
 
 Steps 6 to 10 need `BSC_RPC_URL` and `TOKEN` and are skipped without them. Each of them talks to a public node and is tried a second time before it counts as failed. A step that fails prints the end of its output, the steps after it still run, and the command ends with a list of what failed and a non-zero status.
 
 Two things are separate commands and are not part of `npm run check`:
 
 - `npm run presets` runs a whole round with a live token of every OpenFour preset. It depends on which tokens are trading that day.
-- `scripts/faults.sh` plants 36 faults in a copy of the contracts, one at a time, and runs the tests against each. All 36 are caught; it takes about three hours.
+- `scripts/faults.sh` plants 36 faults in a copy of the contracts, one at a time, and runs the tests against each; a full run takes about three hours. Every fault was caught when it was last run: 33 before the module's rules for an opening round were written, and the 3 that plant faults in those rules after.
 
 What each part covers is in [docs/TESTS.md](docs/TESTS.md). To run the site against a local copy of BNB Chain, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#run-it), which also describes the layout of the repository, the relayer and what is simulated.
 
