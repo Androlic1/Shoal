@@ -24,9 +24,12 @@ run() {
       return 0
     fi
     if [ "$n" -ge "$tries" ]; then break; fi
+    # What failed, so that a second try that passes still leaves a trace of the first.
+    grep -E '^(FAIL|not ok|Error)' "$log" | head -n 20 || true
     echo "did not pass, trying once more"
     n=$((n + 1))
   done
+  grep -E '^(FAIL|not ok|Error)' "$log" | head -n 20 || true
   tail -n 30 "$log"
   echo "FAILED: $name"
   failed+=("$name")
