@@ -1001,6 +1001,10 @@ try {
     // Two wallets hold three tickets: the round needs ten wallets and thirty tickets. Nine more wallets take three each.
     for (let i = 0; i < 9; i++) await takeTickets(roundId, 3)
     await page.waitForFunction(() => document.querySelector('[data-testid="tickets-sold"]')?.textContent === '30')
+    // The line is read from the chain a moment after the count of tickets.
+    await page
+      .waitForFunction(() => /11 wallets so far.*took 2 of 30/.test(document.querySelector('[data-testid="opening-holders"]')?.textContent ?? ''), null, { timeout: 20_000 })
+      .catch(() => undefined)
     check(
       'The opening round says who paid for its tickets, and how many the opener took',
       /11 wallets so far, at most 3 tickets each; the opener's own wallet took 2 of 30/.test(await page.getByTestId('opening-holders').innerText()),
