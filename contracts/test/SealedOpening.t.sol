@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {SealedOpening, ShoalRound} from "../src/SealedOpening.sol";
 import {Shoal} from "../src/Shoal.sol";
+import {Rosters} from "../src/Rosters.sol";
 import {OpenFourTypes, ModuleEncodeSchema} from "../src/interfaces/IOpenFourModule.sol";
 
 /// Stands in for Shoal: says which round is buying and who opened it.
@@ -142,7 +143,7 @@ contract SealedOpeningTest is Test {
     function setUp() public {
         vm.warp(1_800_000_000);
         rounds = new RoundsStub();
-        impl = new SealedOpening(address(rounds));
+        impl = new SealedOpening(address(rounds), address(new Rosters()));
         module = _copy();
         module.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1.0.0");
         rounds.set(1, TOKEN, OPENER);
@@ -179,7 +180,7 @@ contract SealedOpeningTest is Test {
     }
 
     function _params(address opener, uint64 sealedFor) internal pure returns (bytes memory) {
-        return abi.encode(SealedOpening.Params(opener, sealedFor));
+        return abi.encode(SealedOpening.Params(opener, sealedFor, 0));
     }
 
     function _ctx(address trader, bool isBuy, uint256 raised)
@@ -235,7 +236,7 @@ contract SealedOpeningTest is Test {
 
     function test_descriptor_is_stable() public view {
         (bytes8 id, string memory tag, string memory version) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening_v4");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v5");
         assertEq(id, bytes8(keccak256(bytes(tag))));
         assertEq(version, "1.0.0");
     }
@@ -243,14 +244,16 @@ contract SealedOpeningTest is Test {
     function test_schema_matches_the_params() public view {
         ModuleEncodeSchema memory s = module.moduleEncodeSchema();
         assertEq(s.kind, "trade");
-        assertEq(s.params.length, 2);
+        assertEq(s.params.length, 3);
         assertEq(s.params[0].abiType, "address");
         assertEq(s.params[1].abiType, "uint64");
+        assertEq(s.params[2].abiType, "uint256");
         // Encoded as one tuple of those types, the way OpenFour's tools do, it decodes to the params.
-        bytes memory raw = abi.encode(OPENER, SEALED_FOR);
+        bytes memory raw = abi.encode(OPENER, SEALED_FOR, uint256(7));
         SealedOpening.Params memory p = abi.decode(raw, (SealedOpening.Params));
         assertEq(p.opener, OPENER);
         assertEq(p.sealedFor, SEALED_FOR);
+        assertEq(p.roster, 7);
     }
 
     function test_wrong_token_is_rejected() public {
@@ -311,8 +314,11 @@ contract SealedOpeningTest is Test {
     function test_the_module_is_tied_to_one_shoal() public {
         assertEq(module.shoal(), address(rounds));
         assertEq(impl.shoal(), address(rounds));
+        address lists = address(new Rosters());
         vm.expectRevert("SealedOpening: shoal is not a contract");
-        new SealedOpening(address(0x1234));
+        new SealedOpening(address(0x1234), lists);
+        vm.expectRevert("SealedOpening: rosters is not a contract");
+        new SealedOpening(address(rounds), address(0x1234));
         // Another contract that says "my round is buying" is just another trader.
         RoundsStub lookalike = new RoundsStub();
         lookalike.set(1, TOKEN, OPENER);
@@ -334,7 +340,7 @@ contract SealedOpeningTest is Test {
 
     function test_a_shoal_that_cannot_be_read_opens_nothing() public {
         BrokenRounds broken = new BrokenRounds();
-        impl = new SealedOpening(address(broken));
+        impl = new SealedOpening(address(broken), address(new Rosters()));
         SealedOpening m = _copy();
         m.init(TOKEN, CORE, _params(OPENER, SEALED_FOR), "1");
 

@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Test, Vm} from "forge-std/Test.sol";
 import {Shoal} from "../src/Shoal.sol";
+import {Rosters} from "../src/Rosters.sol";
 import {SealedOpening} from "../src/SealedOpening.sol";
 import {IOpenFourRegistry, IOpenFourCore} from "../src/interfaces/IOpenFour.sol";
 import {OpenFourTypes} from "../src/interfaces/IOpenFourModule.sol";
@@ -145,7 +146,7 @@ contract CappedTrades {
 /// nothing is sent to the real network. Runs when BSC_RPC_URL is set.
 contract SealedForkTest is ProofMaker {
     address constant REGISTRY = 0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94;
-    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v4");
+    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v5");
     uint256 constant PRESET = 880_000_000_001;
     uint256 constant SIZE = 0.002 ether;
 
@@ -181,7 +182,9 @@ contract SealedForkTest is ProofMaker {
         uint256 saleAmount;
         uint256 raiseAmount;
         (,, basePreset,,,, maxSupply, saleAmount, raiseAmount,,,,,,,,,,,) = IOpenFourCore(address(core)).tokens(live);
-        _register(PRESET, KEY, address(new SealedOpening(address(shoal))), "Shoal sealed opening");
+        _register(
+            PRESET, KEY, address(new SealedOpening(address(shoal), address(new Rosters()))), "Shoal sealed opening"
+        );
 
         // A creation is signed by the Core's signer; on the copy that is a key of the test.
         address signer;
@@ -195,7 +198,7 @@ contract SealedForkTest is ProofMaker {
         init.saleAmount = saleAmount;
         init.raiseAmount = raiseAmount;
         init.quoteAsset = IOpenFourCore(address(core)).wrappedNative();
-        init.tradeParams = abi.encode(SealedOpening.Params(opener, 1 days));
+        init.tradeParams = abi.encode(SealedOpening.Params(opener, 1 days, 0));
         vm.deal(opener, 1 ether);
         vm.deal(stranger, 1 ether);
 
@@ -330,7 +333,7 @@ contract SealedForkTest is ProofMaker {
         }
         assertEq(block.chainid, 56);
         (, string memory tag,) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening_v4");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v5");
         assertEq(module.boundToken(), token);
         assertEq(module.fourCore(), address(core));
         assertEq(module.shoal(), address(shoal));

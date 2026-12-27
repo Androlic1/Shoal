@@ -15,6 +15,13 @@ interface IShoalRounds {
     /// 0 none, 1 open, 2 ready, 3 bought, 4 failed.
     function stateOf(uint256 id) external view returns (uint8);
     function roundOf(uint256 id) external view returns (ShoalRound memory);
+    /// The round's tree of private invitations: all zero if it has none.
+    function invitationTreeOf(uint256 id) external view returns (uint256 root, uint256 depth, uint256 size);
+}
+
+interface IRosters {
+    function keeperOf(uint256 id) external view returns (address);
+    function wasRootOf(uint256 id, uint256 root) external view returns (bool);
 }
 
 /// A round as Shoal's `roundOf` returns it. The module reads the terms the
@@ -80,6 +87,17 @@ struct ShoalRound {
 /// A wallet is not a person: one owner can hold many wallets, and these
 /// rules do not stop that. They set what it takes, and the wallets that paid
 /// for tickets stay public on Shoal for anyone to examine.
+///
+/// A launch can also be bound to a roster: a list of members kept by an
+/// address other than the opener's, on `Rosters`. The roster is named when
+/// the token is created and never changes. The opening round of such a
+/// launch must carry the roster's list and nothing else: no wallet invited
+/// by address, and private invitations that are exactly the roster's codes
+/// in the roster's order. The list is checked when the round is named and
+/// again inside the round's buy, so a code the opener adds afterwards keeps
+/// the round from buying. Each member can then take tickets from one wallet,
+/// up to the round's limit, and the chain does not learn which member it was.
+/// The opener chooses the roster and nothing on it.
 contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     /// The longest a launch may stay sealed.
     uint64 public constant MAX_SEALED_TIME = 14 days;
@@ -104,6 +122,8 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     error OpeningRoundWalletShareTooLarge(uint32 maxPerWallet, uint32 minTickets);
     error OpeningRoundReleasesTooFast(uint8 parts, uint256 lastPartAfter);
     error OpeningRoundCanBuyAfterTheSeal(uint64 buysUntil, uint64 sealedUntil);
+    error OpeningRoundInvitesByAddress(uint32 invited);
+    error OpeningRoundIsNotTheRoster(uint256 roster, uint256 listRoot);
 
     /// The opener named the one round whose buy opens the launch.
     event OpeningRoundNamed(uint256 indexed id);
@@ -114,6 +134,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     struct Params {
         address opener; // who may open the round on Shoal
         uint64 sealedFor; // seconds from creation after which the token opens anyway
+        uint256 roster; // the roster whose members alone take tickets in the opening round; zero for none
     }
 
     address public boundToken;
@@ -123,6 +144,11 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     /// The one round on Shoal that may make the first buy. Zero until the
     /// opener names it; fixed from then on.
     uint256 public openingRound;
+    /// The roster this launch is bound to, on `rosters`; zero for none.
+    uint256 public roster;
+    /// The root of the opening round's list when it was named: a root the
+    /// roster had. The round buys only while its list still has this root.
+    uint256 public rosterRoot;
 
     bool private _initialized;
     bytes private _initParams;
@@ -133,11 +159,16 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     /// point a launch at a look-alike that lets a chosen wallet in first: a
     /// token that carries this module is sealed by this Shoal and no other.
     address public immutable shoal;
+    /// The contract whose rosters a launch can be bound to, fixed in the
+    /// module's code for the same reason.
+    address public immutable rosters;
 
     /// The implementation itself is never a module; only its copies are.
-    constructor(address shoal_) {
+    constructor(address shoal_, address rosters_) {
         require(shoal_.code.length != 0, "SealedOpening: shoal is not a contract");
+        require(rosters_.code.length != 0, "SealedOpening: rosters is not a contract");
         shoal = shoal_;
+        rosters = rosters_;
         _initialized = true;
     }
 
@@ -151,17 +182,24 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
         Params memory p = abi.decode(params, (Params));
         require(p.opener != address(0), "SealedOpening: zero opener");
         require(p.sealedFor != 0 && p.sealedFor <= MAX_SEALED_TIME, "SealedOpening: bad sealed time");
+        if (p.roster != 0) {
+            address keeper = IRosters(rosters).keeperOf(p.roster);
+            require(keeper != address(0), "SealedOpening: no such roster");
+            // A roster the opener keeps would be the opener's own list under another name.
+            require(keeper != p.opener, "SealedOpening: the opener keeps the roster");
+        }
 
         boundToken = token;
         fourCore = fourCore_;
         opener = p.opener;
         sealedUntil = uint64(block.timestamp) + p.sealedFor;
+        roster = p.roster;
         _initParams = params;
         _moduleVersion = moduleVersion_;
     }
 
     function descriptor() external view override returns (bytes8 tagId, string memory tag, string memory version) {
-        tag = "module.trade.shoal_sealed_opening_v4";
+        tag = "module.trade.shoal_sealed_opening_v5";
         return (bytes8(keccak256(bytes(tag))), tag, _moduleVersion);
     }
 
@@ -179,17 +217,34 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
         (address token, address creator) = IShoalRounds(shoal).openerOf(id);
         if (id == 0 || token != boundToken || creator != opener) revert NotTheOpenersRoundForThisToken();
         if (IShoalRounds(shoal).stateOf(id) != ROUND_OPEN) revert RoundIsNotSelling();
-        _checkOpeningRules(IShoalRounds(shoal).roundOf(id));
+        ShoalRound memory r = IShoalRounds(shoal).roundOf(id);
+        _checkOpeningRules(r);
+        if (roster != 0) rosterRoot = _checkRoster(id, r);
         openingRound = id;
         emit OpeningRoundNamed(id);
     }
 
     /// Whether a round's terms meet the rules for an opening round of this
-    /// token. Says nothing of who opened it or for which token.
+    /// token, and its list is the roster's if the launch is bound to one.
+    /// Says nothing of who opened it or for which token.
     function meetsOpeningRules(uint256 id) external view returns (bool) {
         ShoalRound memory r = IShoalRounds(shoal).roundOf(id);
         return r.minWallets >= MIN_WALLETS && _shareIsCapped(r) && r.parts >= MIN_PARTS
-            && _lastPartAfter(r) >= MIN_RELEASE_TIME && r.executeEnd <= sealedUntil;
+            && _lastPartAfter(r) >= MIN_RELEASE_TIME && r.executeEnd <= sealedUntil
+            && (roster == 0 || _carriesRoster(id, r));
+    }
+
+    /// The root of the round's list, if the list is the roster's and nothing else; refused otherwise.
+    function _checkRoster(uint256 id, ShoalRound memory r) private view returns (uint256 root) {
+        if (r.invited != 0) revert OpeningRoundInvitesByAddress(r.invited);
+        (root,,) = IShoalRounds(shoal).invitationTreeOf(id);
+        if (root == 0 || !IRosters(rosters).wasRootOf(roster, root)) revert OpeningRoundIsNotTheRoster(roster, root);
+    }
+
+    function _carriesRoster(uint256 id, ShoalRound memory r) private view returns (bool) {
+        if (r.invited != 0) return false;
+        (uint256 root,,) = IShoalRounds(shoal).invitationTreeOf(id);
+        return root != 0 && IRosters(rosters).wasRootOf(roster, root);
     }
 
     function _checkOpeningRules(ShoalRound memory r) private view {
@@ -276,11 +331,20 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     function _isOpeningRound(address trader) private view returns (bool) {
         uint256 id = openingRound;
         if (trader != shoal || id == 0) return false;
-        return IShoalRounds(shoal).buying() == id;
+        if (IShoalRounds(shoal).buying() != id) return false;
+        // A launch bound to a roster opens only with the list the round was
+        // named with. Shoal lets a round's opener add invitations while
+        // tickets are sold; one more wallet or code changes what is read
+        // here, and the round then does not buy.
+        if (roster != 0) {
+            (uint256 root,,) = IShoalRounds(shoal).invitationTreeOf(id);
+            if (root != rosterRoot || IShoalRounds(shoal).roundOf(id).invited != 0) return false;
+        }
+        return true;
     }
 
     function moduleEncodeSchema() external pure override returns (ModuleEncodeSchema memory) {
-        ParamDescriptor[] memory p = new ParamDescriptor[](2);
+        ParamDescriptor[] memory p = new ParamDescriptor[](3);
         p[0] = ParamDescriptor({
             name: "opener",
             abiType: "address",
@@ -303,7 +367,18 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
             minValue: "1",
             maxValue: "1209600"
         });
-        return ModuleEncodeSchema("trade", 2, p);
+        p[2] = ParamDescriptor({
+            name: "roster",
+            abiType: "uint256",
+            decimals: 0,
+            optional: false,
+            title: "Roster",
+            defaultValue: "0",
+            hint: "The number of a roster whose members alone take tickets in the opening round, kept by another address than the opener; 0 for none.",
+            minValue: "0",
+            maxValue: ""
+        });
+        return ModuleEncodeSchema("trade", 3, p);
     }
 
     function getInitParams() external view override returns (bytes memory) {
