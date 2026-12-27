@@ -1626,6 +1626,7 @@ try {
       /^1 · Reef divers\s+kept by 0x[0-9a-fA-F]+…[0-9a-fA-F]+ · 12 members$/.test((await page.getByTestId('roster-row-1').innerText()).trim()),
       await page.getByTestId('roster-row-1').innerText(),
     )
+    await shot('rosters')
 
     await useDemo(2)
     await go('/launch')
@@ -1643,6 +1644,7 @@ try {
       ),
       await page.getByTestId('roster-line').innerText(),
     )
+    await shot('launch-roster')
     await page.getByTestId('min-wallets').fill('13')
     await page.waitForFunction(() => document.querySelector('[data-testid="roster-problem"]')?.textContent?.includes('fewer than'))
     check(
