@@ -52,7 +52,9 @@ This removes the first-block race from a launch: there is no first buyer to be, 
 
 What a reviewer at OpenFour would check before registering it, claim by claim with the test for each, is in [`docs/OPENFOUR_REVIEW.md`](OPENFOUR_REVIEW.md).
 
-The module's tag is `module.trade.shoal_sealed_opening_v4`, and that is the module registered on the test network. The one before it, `..._v3`, which has every rule above except the one on time, stays registered there beside it with the token that was launched with it.
+The module takes a third parameter, `roster`. With 0 it does everything above and nothing more. With the number of a roster on the Rosters contract it was deployed with, the token is bound to that roster for good: `init` refuses a roster that does not exist and one the opener keeps, and the opening round must carry exactly the roster's list, in order, and invite no wallet by address (`OpeningRoundIsNotTheRoster`, `OpeningRoundInvitesByAddress`). The module keeps the root of the list the round was named with, and the round's buy is the opening buy only while its list still has that root, so a list added to after the naming cannot buy.
+
+The module's tag is `module.trade.shoal_sealed_opening_v5`, and it is registered on the test network, where round 26 was launched with it bound to roster 1. The one before it, `..._v4`, is the same module without rosters; round 21 was launched with it and it stays registered. The one before that, `..._v3`, which has every rule above except the one on time, stays registered there beside it with the token that was launched with it.
 
 ### What the Core answers when the module refuses
 

@@ -151,6 +151,10 @@ Checked and found sound: a creator cannot buy inside the creation of a sealed to
 
 The module with the rule on time, `module.trade.shoal_sealed_opening_v4`, is registered on the test network now, with its source verified, and the launch shown there, round 21, was made with it. Before naming round 21 the opener asked it to name a round that could buy one second after the seal ended, and it refused with `OpeningRoundCanBuyAfterTheSeal`. The launch made with the module before it, round 17, stays on the chain as an earlier run.
 
+## Rosters: added after the reviews
+
+The roster rule and the Rosters contract were written after the two readers above had finished, and nobody but the author has read them. What stands behind them is the tests: 14 for Rosters, the roster cases among the module's tests, three against the live OpenFour on a copy of BNB Chain (`RosterFork.t.sol`), and round 26 on the test network. The main contract was not changed for rosters, so what the readers checked there still stands as they left it. The module with rosters is registered as `module.trade.shoal_sealed_opening_v5`; the one the readers saw stays registered as `..._v4`.
+
 ## After round 21: the price a relayer sends at
 
 Not found by a reviewer; found by the run. In round 21 the node twice answered a gas price of nothing, and the relayer, which left the price to the wallet library's default, sent two transactions priced at nothing. They were never included, every later transaction of the relayer waited behind them, and 11 held claims were not paid until the two were replaced by hand ([docs/TESTNET.md](docs/TESTNET.md#round-21-the-sealed-launch)). No money was at risk: the claims were unspent and were paid in the end. The harm was to timing, since the 11 payouts landed together, and to the relayer's coin, since 29 repeated sendings were refused by the contract when the line moved.
