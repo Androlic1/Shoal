@@ -143,7 +143,7 @@ Steps 6 to 10 need `BSC_RPC_URL` and `TOKEN` and are skipped without them. Each 
 Two things are separate commands and are not part of `npm run check`:
 
 - `npm run presets` runs a whole round with a live token of every OpenFour preset. It depends on which tokens are trading that day.
-- `scripts/faults.sh` plants 52 faults, one at a time, and runs the tests against each: 45 in a copy of the contracts and 7 in a copy of the library, where the relayer's quote, the price it sends at and the observer live. A full run takes about three hours. Every fault was caught when it was last run: 33 before the module's rules for an opening round were written, the 3 that plant faults in those rules after, and the 9 newest, for the rule that the opening round buys before the seal ends, for the relayer's fixed quote and for the lowest price the relayer sends at, after those were written, and the 7 for rosters with the roster rule as it now stands. The other 36 have not been run again since the module changed.
+- `scripts/faults.sh` plants 52 faults, one at a time, and runs the tests against each: 45 in a copy of the contracts and 7 in a copy of the library, where the relayer's quote, the price it sends at and the observer live. A full run takes about three hours. The tests failed on every one of the 52 when all were last run, on the code as it stands.
 
 What each part covers is in [docs/TESTS.md](docs/TESTS.md). To run the site against a local copy of BNB Chain, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#run-it), which also describes the layout of the repository, the relayer and what is simulated.
 
