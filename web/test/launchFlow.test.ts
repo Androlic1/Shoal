@@ -107,6 +107,12 @@ describe('what is checked before the first transaction', () => {
     expect(confirmations(['round', 'name'], { invited: 301, perInviteCall: 300 })).toBe(3)
     expect(confirmations(['round', 'name'], { invited: 901, perInviteCall: 300, codes: 70, perCodeCall: 32 })).toBe(2 + 3 + 2)
     expect(confirmations(['name'], { invited: 901, perInviteCall: 300 })).toBe(1)
+    // A roster's codes are the round's private invitations, a hundred to a transaction: the round's own carries the first hundred.
+    expect(confirmations(['create', 'round', 'name'], { invited: 0, perInviteCall: 300, codes: 12, perCodeCall: 100 })).toBe(3)
+    expect(confirmations(['create', 'round', 'name'], { invited: 0, perInviteCall: 300, codes: 100, perCodeCall: 100 })).toBe(3)
+    expect(confirmations(['create', 'round', 'name'], { invited: 0, perInviteCall: 300, codes: 101, perCodeCall: 100 })).toBe(4)
+    expect(confirmations(['create', 'round', 'name'], { invited: 0, perInviteCall: 300, codes: 250, perCodeCall: 100 })).toBe(5)
+    expect(confirmations(['round', 'name'], { codes: 4095, perCodeCall: 100 })).toBe(2 + 40)
   })
 
   it('takes the price limit from the quote unless one was typed', () => {
@@ -141,6 +147,14 @@ describe('the terms kept for a launch that stopped part-way', () => {
     expect(readTerms(JSON.stringify(terms))).toEqual(terms)
     const listed = { ...terms, invited: [TOKEN], invitations: ['12345'], runner: TOKEN, limitText: '1500.5' }
     expect(readTerms(JSON.stringify(listed))).toEqual(listed)
+  })
+
+  it('keeps the roster a launch is bound to, and no list beside it', () => {
+    const bound = { ...terms, roster: 3 }
+    expect(readTerms(JSON.stringify(bound))).toEqual(bound)
+    expect(readTerms(JSON.stringify(terms))?.roster).toBeUndefined()
+    for (const bad of [{ roster: 0 }, { roster: -1 }, { roster: 1.5 }, { roster: '3' }, { roster: null }, { roster: 3, invited: [TOKEN] }, { roster: 3, invitations: ['12345'] }])
+      expect(readTerms(JSON.stringify({ ...terms, ...bad })), JSON.stringify(bad)).toBeNull()
   })
 
   it('reads nothing from what is missing or damaged', () => {

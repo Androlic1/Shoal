@@ -4,12 +4,13 @@
 //   anvil --fork-url <bsc rpc> --port 8547 --block-time 1
 //   TOKEN=0x... npx tsx scripts/local.ts
 import fs from 'node:fs'
-import { createPublicClient, createTestClient, createWalletClient, http, keccak256, parseAbi, parseEther, parseUnits, toBytes, toHex, type Address, type Hex } from 'viem'
+import { createPublicClient, createTestClient, createWalletClient, http, keccak256, parseAbi, parseEther, parseUnits, toHex, type Address, type Hex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
 import { artifact, deployShoal, link } from './lib/deploy.js'
 import { launchToken } from './lib/openfour.js'
+import { registryAdminAbi, sealOnLocalCopy } from './lib/sealed.js'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8547'
 const TOKEN = process.env.TOKEN as Address
@@ -104,56 +105,13 @@ const tokens = [{ address: TOKEN, note: 'A token trading on OpenFour' }]
 // On this private copy the Core is told to accept creations signed by a local key, and the Registry is given the
 // SealedOpening module with a preset that uses it: the live token's own preset with the trade slot changed, so that
 // the amounts of that token are ones its validator accepts. On BNB Chain itself both are OpenFour's to do.
-const adminAbi = parseAbi([
-  'struct Meta { bytes32 moduleId; string version; string name; string description; address author; uint16 feeShareBps; }',
-  'struct Preset { uint256 id; string name; string description; string version; bool active; bool createEnabled; address validator; bytes32 tokenModuleId; bytes32 vaultModuleId; bytes32 curveModuleId; bytes32 tradeModuleId; bytes32 migrateModuleId; bytes32 tokenImplId; bytes32 customDataId; address author; }',
-  'function owner() view returns (address)',
-  'function setSigner(address signer)',
-  'function openFourCore() view returns (address)',
-  'function getPreset(uint256 presetId) view returns (Preset)',
-  'function upsertModule(bytes32 moduleKey, address implementation, uint8 kind, Meta metadata, bool active)',
-  'function upsertPreset(Preset preset)',
-])
-const core = await publicClient.readContract({ address: REGISTRY, abi: adminAbi, functionName: 'openFourCore' })
-/// Sends calls as the owner of an OpenFour contract, which on this copy anyone may stand in for.
-const asOwnerOf = async (target: Address, send: (owner: ReturnType<typeof createWalletClient>) => Promise<Hex>) => {
-  const owner = await publicClient.readContract({ address: target, abi: adminAbi, functionName: 'owner' })
-  await test.setBalance({ address: owner, value: parseEther('1') })
-  await test.impersonateAccount({ address: owner })
-  await publicClient.waitForTransactionReceipt({ hash: await send(createWalletClient({ account: owner, chain, transport: http(RPC) })) })
-  await test.stopImpersonatingAccount({ address: owner })
-}
 const signer = walletOf(keys.signer)
-await asOwnerOf(core, (owner) => owner.writeContract({ address: core, abi: adminAbi, functionName: 'setSigner', args: [signer.account.address], account: owner.account!, chain }))
-const live = await publicClient.readContract({ address: core, abi: sdk.coreAbi, functionName: 'tokens', args: [TOKEN] })
-const sealedPreset = BigInt(keccak256(toBytes('shoal.sealed_opening.v4'))) % 10n ** 12n
-{
-  const m = artifact('SealedOpening')
-  const made = await publicClient.waitForTransactionReceipt({ hash: await deployer.deployContract({ abi: m.abi, bytecode: m.bytecode.object as Hex, args: [shoal] } as never) })
-  const moduleKey = keccak256(toBytes(sdk.SEALED_OPENING_TAG))
-  const meta = {
-    moduleId: moduleKey,
-    version: '4.0.0',
-    name: 'SealedOpening',
-    description: 'The first buy of the launch is a Shoal round.',
-    author: deployer.account.address,
-    feeShareBps: 0,
-  }
-  await asOwnerOf(REGISTRY, (owner) =>
-    owner.writeContract({
-      address: REGISTRY,
-      abi: adminAbi,
-      functionName: 'upsertModule',
-      args: [moduleKey, made.contractAddress as Address, 3, meta, true],
-      account: owner.account!,
-      chain,
-    }),
-  )
-  const base = await publicClient.readContract({ address: REGISTRY, abi: adminAbi, functionName: 'getPreset', args: [live[2]] })
-  const preset = { ...base, id: sealedPreset, name: 'Shoal sealed opening', version: '4.0.0', active: true, createEnabled: true, tradeModuleId: moduleKey }
-  await asOwnerOf(REGISTRY, (owner) => owner.writeContract({ address: REGISTRY, abi: adminAbi, functionName: 'upsertPreset', args: [preset], account: owner.account!, chain }))
-  console.log(`sealed-opening module ${made.contractAddress}, preset ${sealedPreset}`)
-}
+const liveCore = await publicClient.readContract({ address: REGISTRY, abi: registryAdminAbi, functionName: 'openFourCore' })
+const live = await publicClient.readContract({ address: liveCore, abi: sdk.coreAbi, functionName: 'tokens', args: [TOKEN] })
+const sealed = await sealOnLocalCopy({ publicClient, test, chain, rpc: RPC }, deployer, { registry: REGISTRY, shoal, basePreset: live[2], signer: signer.account.address })
+const { core, rosters } = sealed
+const sealedPreset = sealed.presetId
+console.log(`rosters ${rosters}, sealed-opening module ${sealed.module}, preset ${sealedPreset}`)
 // A token priced in a dollar token, as Stock Meme tokens are priced in another
 // asset, and an open round for it with a limit of two tickets a wallet.
 if (process.env.SEED !== '0') {
@@ -254,6 +212,7 @@ const file = {
   registry: REGISTRY,
   verifier: d.verifier,
   shoal,
+  rosters,
   tokens,
   sealed: { presetId: sealedPreset.toString(), maxSupply: live[6].toString(), saleAmount: live[7].toString(), raiseAmount: live[8].toString(), signerKey: keys.signer },
   relayerUrl: process.env.RELAYER_URL ?? '',

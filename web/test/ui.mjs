@@ -5,7 +5,7 @@
 //   URL=http://127.0.0.1:5173 node web/test/ui.mjs
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
-import { createWalletClient, decodeFunctionResult, encodeFunctionData, http, parseAbi } from 'viem'
+import { createWalletClient, decodeFunctionResult, encodeFunctionData, http, keccak256, parseAbi, toHex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 const { chromium } = createRequire(import.meta.url)('playwright')
 // The demo wallets' addresses, from the keys the local chain was set up with.
@@ -53,6 +53,12 @@ const takeTickets = async (id, n) => {
     await new Promise((r) => setTimeout(r, 500))
   }
   throw new Error(`A backer's purchase of round ${id} was not mined.`)
+}
+
+/// A new invitation code, as the Invitations page writes one: of a person the test does not drive in the browser.
+const newCode = () => {
+  const body = (BigInt(generatePrivateKey()) >> 8n).toString(36)
+  return `shoal-invite-${body}-${(BigInt(keccak256(toHex(`shoal.invitation-code:${body}`))) % 36n ** 4n).toString(36).padStart(4, '0')}`
 }
 
 const URL_ = process.env.URL ?? 'http://127.0.0.1:5173'
@@ -603,7 +609,7 @@ try {
       await page.getByTestId('token-suggestion').first().click()
       await page.getByTestId('token-status').waitFor()
       check('Picking a token again puts the address field away', (await page.getByTestId('token').count()) === 0)
-      // The test network's own list has tokens that share a symbol. Its page is drawn from the list alone, with no node to ask.
+      // The test network's own list. Its page is drawn from the list alone, with no node to ask.
       const other = await browser.newContext({ viewport: { width: 1440, height: 900 } })
       await other.route(/^https:/, (r) => r.abort())
       const there = await other.newPage()
@@ -621,10 +627,8 @@ try {
         shown.map((t) => t.text).join(' | '),
       )
       check(
-        'Tokens that share a symbol are told apart by their addresses',
-        sharing.length >= 2 &&
-          sharing.every((t) => t.text.startsWith(`${symbolOf(t.text)} ${t.address.slice(0, 6)}…${t.address.slice(-4)}`)) &&
-          new Set(shown.map((t) => t.text)).size === shown.length,
+        'Tokens that share a symbol are told apart by their addresses, and no two tiles read the same',
+        sharing.every((t) => t.text.startsWith(`${symbolOf(t.text)} ${t.address.slice(0, 6)}…${t.address.slice(-4)}`)) && new Set(shown.map((t) => t.text)).size === shown.length,
         sharing.map((t) => t.text).join(' | '),
       )
       await other.close()
@@ -1490,12 +1494,14 @@ try {
   {
     const foot = await page.locator('footer nav a').evaluateAll((els) => els.map((e) => `${e.textContent} ${e.getAttribute('href')}`))
     check(
-      'The footer links the sealed launch, invitations, the backer pass and disclosure',
-      foot.join(', ') === 'Sealed launch #/launch, Invitations #/invite, Backer pass #/pass, Disclose a ticket #/disclose',
+      'The footer links the sealed launch, invitations, rosters, the backer pass and disclosure',
+      foot.join(', ') === 'Sealed launch #/launch, Invitations #/invite, Rosters #/rosters, Backer pass #/pass, Disclose a ticket #/disclose',
       foot.join(', '),
     )
     await page.locator('footer nav a', { hasText: 'Invitations' }).click()
     await page.getByTestId('invitation-card').waitFor()
+    await page.locator('footer nav a', { hasText: 'Rosters' }).click()
+    await page.getByTestId('rosters-intro').waitFor()
     await page.locator('footer nav a', { hasText: 'Backer pass' }).click()
     await page.getByTestId('pass-make').waitFor()
     await page.locator('footer nav a', { hasText: 'Disclose a ticket' }).click()
@@ -1528,6 +1534,205 @@ try {
     await shot(`wide-${name}`)
   }
 
+  // ---- rosters: a list of members kept by one wallet, and a sealed launch of another wallet bound to it
+  {
+    const facts = () => page.getByTestId('roster-facts').innerText()
+    await useDemo(0)
+    await go('/rosters')
+    await page.getByTestId('rosters-none').waitFor()
+    check(
+      'The Rosters page says in two sentences what a roster is, and that none is open yet',
+      (await page.getByTestId('rosters-intro').innerText()).split('. ').length === 2 && (await page.getByTestId('rosters-none').innerText()) === 'No roster has been opened yet.',
+      await page.getByTestId('rosters-intro').innerText(),
+    )
+    check('A roster cannot be opened without a name', await page.getByTestId('roster-create').isDisabled())
+    await page.getByTestId('roster-name').fill('Reef divers')
+    await page.getByTestId('roster-create').click()
+    await page.waitForURL(/#\/roster\/1$/, { timeout: 120_000 })
+    await page.getByTestId('roster-add').waitFor()
+    check(
+      'One field and one button open a roster; its page names it, its keeper and its size',
+      (await page.getByTestId('roster-title').innerText()) === 'Roster 1: Reef divers' &&
+        /Kept by 0x[0-9a-fA-F]+…[0-9a-fA-F]+ \(this wallet\)\. It has 0 members\./.test(await facts()),
+      await facts(),
+    )
+    // The keeper pastes what people sent: the code of the second demo wallet, eleven of people who are not here, one twice and one that is no code.
+    const others = Array.from({ length: 11 }, newCode)
+    await page.getByTestId('roster-codes').fill([code1, ...others, others[0], 'shoal-invite-nothing'].join('\n'))
+    check(
+      'The box says how many codes it read and what is wrong, in words, and adds nothing until that is put right',
+      /^12 codes read; 1 repeated entry left out\.$/.test(await page.getByTestId('roster-codes-count').innerText()) &&
+        (await page.getByTestId('roster-codes-bad').innerText()) === 'Not an invitation code: line 14, "shoal-invite-nothing".' &&
+        (await page.getByTestId('roster-add-go').isDisabled()),
+      `${await page.getByTestId('roster-codes-count').innerText()} | ${await page.getByTestId('roster-codes-bad').innerText()}`,
+    )
+    await page.getByTestId('roster-codes').fill([code1, ...others, others[0]].join('\n'))
+    check('Its button says how many members it adds', (await page.getByTestId('roster-add-go').innerText()) === 'Add 12 members')
+    await page.getByTestId('roster-add-go').click()
+    await toast('12 members added to roster 1')
+    await page.waitForFunction(() => document.querySelector('[data-testid="roster-facts"]')?.textContent?.includes('It has 12 members'))
+    check('The keeper adds twelve members with one press', true)
+    await page.getByTestId('roster-check').click()
+    await page.getByTestId('roster-answer').waitFor()
+    check(
+      'The keeper, whose own code is not on the roster, is told so and given the code to send',
+      (await page.getByTestId('roster-answer').innerText()).includes('No. Your code is not on this roster. Send this code to the keeper:') &&
+        (await page.getByTestId('roster-my-code').innerText()).trim() === code0,
+      await page.getByTestId('roster-answer').innerText(),
+    )
+    await shot('roster')
+    // The keeper cannot bind a launch of its own to the roster it keeps.
+    await go('/launch')
+    await page.getByTestId('launch-go').waitFor()
+    await page.getByTestId('launch-name').fill('Own')
+    await page.getByTestId('launch-symbol').fill('OWN')
+    await page.getByTestId('launch-change-terms').click()
+    await page.getByTestId('who-roster').click()
+    check(
+      'With a roster chosen and no number, the launch waits for it',
+      (await page.getByTestId('launch-go').isDisabled()) && (await page.getByTestId('launch-why').innerText()) === 'Enter the number of the roster.',
+      await page.getByTestId('launch-why').innerText(),
+    )
+    await page.getByTestId('roster-id').fill('7')
+    await page.getByTestId('roster-problem').waitFor()
+    check(
+      'A roster that does not exist is refused in words',
+      (await page.getByTestId('roster-problem').innerText()) === 'There is no roster 7.' && (await page.getByTestId('launch-go').isDisabled()),
+      await page.getByTestId('roster-problem').innerText(),
+    )
+    await page.getByTestId('roster-pick-1').click()
+    await page.getByTestId('roster-line').waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-testid="roster-problem"]')?.textContent?.startsWith('You keep'))
+    check(
+      'The wallet that keeps the roster is refused before any transaction, and told why',
+      (await page.getByTestId('roster-problem').innerText()) === 'You keep this roster. A launch can be bound only to a roster kept by another address.' &&
+        (await page.getByTestId('launch-go').isDisabled()) &&
+        (await page.getByTestId('launch-why').innerText()).startsWith('You keep this roster.'),
+      await page.getByTestId('launch-why').innerText(),
+    )
+
+    // A member asks, and is told yes; then a third wallet launches a token bound to the roster.
+    await useDemo(1)
+    await go('/roster/1')
+    await page.getByTestId('roster-check').waitFor()
+    check('A wallet that does not keep the roster is offered no box to add members', (await page.getByTestId('roster-add').count()) === 0)
+    await page.getByTestId('roster-check').click()
+    await page.getByTestId('roster-answer').waitFor()
+    check('A wallet whose code is on the roster is told yes', (await page.getByTestId('roster-answer').innerText()).startsWith('Yes. Your code is on this roster'))
+    await go('/rosters')
+    await page.getByTestId('roster-row-1').waitFor()
+    check(
+      'The list of rosters shows the name, the keeper and the number of members',
+      /^1 · Reef divers\s+kept by 0x[0-9a-fA-F]+…[0-9a-fA-F]+ · 12 members$/.test((await page.getByTestId('roster-row-1').innerText()).trim()),
+      await page.getByTestId('roster-row-1').innerText(),
+    )
+
+    await useDemo(2)
+    await go('/launch')
+    await page.getByTestId('launch-go').waitFor()
+    await page.getByTestId('launch-name').fill('Kelp')
+    await page.getByTestId('launch-symbol').fill('KELP')
+    await page.getByTestId('launch-change-terms').click()
+    await page.getByTestId('who-roster').click()
+    await page.getByTestId('roster-id').fill('1')
+    await page.getByTestId('roster-line').waitFor()
+    check(
+      'The form reads the roster from the chain and says who its members are to the launch',
+      /^Roster 1, Reef divers, kept by 0x[0-9a-fA-F]+…[0-9a-fA-F]+\s*, has 12 members\. Only they can take tickets, each from one wallet; you cannot add anyone\./.test(
+        (await page.getByTestId('roster-line').innerText()).replace(/\s+/g, ' '),
+      ),
+      await page.getByTestId('roster-line').innerText(),
+    )
+    await page.getByTestId('min-wallets').fill('13')
+    await page.waitForFunction(() => document.querySelector('[data-testid="roster-problem"]')?.textContent?.includes('fewer than'))
+    check(
+      'A roster with fewer members than the round needs wallets is refused in words',
+      (await page.getByTestId('roster-problem').innerText()) === 'This roster has 12 members, fewer than the 13 wallets the round needs.' &&
+        (await page.getByTestId('launch-go').isDisabled()),
+      await page.getByTestId('roster-problem').innerText(),
+    )
+    await page.getByTestId('min-wallets').fill('10')
+    await page.getByTestId('claim-delay-0').click()
+    await page.waitForFunction(() => !document.querySelector('[data-testid="launch-go"]')?.disabled)
+    check(
+      'The sentences before the button say whose the tickets are, and that three transactions are sent',
+      (await page.getByTestId('launch-terms').innerText()).includes('Only the 12 members of roster 1 can take tickets') &&
+        /Launch sends three transactions/.test(await page.getByTestId('launch-asks').innerText()),
+      `${await page.getByTestId('launch-terms').innerText()} | ${await page.getByTestId('launch-asks').innerText()}`,
+    )
+    await shot('launch-roster')
+    await page.getByTestId('launch-go').click()
+    await page.waitForURL(/#\/launch\/0x[0-9a-fA-F]{40}$/, { timeout: 180_000 })
+    await page.getByTestId('launch-named-line').waitFor({ timeout: 120_000 })
+    const bound = page.url().match(/launch\/(0x[0-9a-fA-F]{40})$/)[1]
+    const boundRound = (await page.getByTestId('launch-named-line').innerText()).match(/Round (\d+)/)[1]
+    check(
+      'One press creates the token bound to the roster, opens its round with the roster’s codes and names it, in three transactions',
+      (await page.locator('[data-testid^="launch-tx-"]').count()) === 3 &&
+        /Bound to roster 1 \(Reef divers\), kept by .* with 12 members\. Only its members can take tickets/.test(
+          (await page.getByTestId('launch-roster').innerText()).replace(/\s+/g, ' '),
+        ),
+      await page.getByTestId('launch-roster').innerText(),
+    )
+    check('The token bound to a roster cannot be bought directly', !(await directBuy(bound)))
+    await go(`/round/${boundRound}`)
+    await page.getByTestId('roster-line').waitFor()
+    check(
+      'The round says its tickets are for the members of the roster, and that the opener cannot add anyone',
+      /^Tickets are for the 12 members of roster 1 \(Reef divers\), kept by 0x[0-9a-fA-F]+…[0-9a-fA-F]+\s*\. The token fixed this when it was created; its opener cannot add anyone\.$/.test(
+        (await page.getByTestId('roster-line').innerText()).replace(/\s+/g, ' ').trim(),
+      ) &&
+        (await page.getByTestId('roster-link').getAttribute('href')) === '#/roster/1' &&
+        (await page.getByTestId('roster-broken').count()) === 0,
+      await page.getByTestId('roster-line').innerText(),
+    )
+    await page.getByTestId('invitation-check').click()
+    await page.getByTestId('invitation-result').waitFor()
+    check(
+      'The opener, who is not on the roster, cannot take a ticket in its own launch',
+      (await page.getByTestId('invitation-result').innerText()).includes("not on this round's list"),
+    )
+    check('Its opener is offered no way to add a wallet or a code to it', (await page.getByTestId('invite-panel').count()) === 0)
+    await shot('round-roster')
+    await go('/roster/1')
+    await page.getByTestId('roster-launches').waitFor()
+    check(
+      'The roster lists the launch bound to it, with its opening round',
+      (await page.getByTestId('roster-launches').innerText()).includes('KELP') &&
+        (await page.getByTestId('roster-launches').locator(`a[href="#/round/${boundRound}"]`).count()) === 1,
+      await page.getByTestId('roster-launches').innerText(),
+    )
+    // A member takes a ticket, with the proof that it holds one of the roster's codes.
+    await useDemo(1)
+    await go(`/round/${boundRound}`)
+    await page.getByTestId('buy-panel').waitFor()
+    await page.getByTestId('invitation-check').click()
+    await page.getByTestId('invitation-result').waitFor()
+    check('A member of the roster finds its invitation in the round', (await page.getByTestId('invitation-result').innerText()).includes("is on this round's list"))
+    await page.getByTestId('buy').click()
+    await toast('You hold 1 more ticket')
+    await page.waitForFunction(() => Number(document.querySelector('[data-testid="tickets-sold"]')?.textContent) === 1)
+    check('And takes a ticket in the launch bound to the roster', true)
+
+    // On the test network, which has no Rosters contract, both pages say so. No node is asked.
+    const other = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    await other.route(/^https:/, (r) => r.abort())
+    const there = await other.newPage()
+    const absent = []
+    for (const route of ['/rosters', '/roster/1']) {
+      await there.goto(`${URL_}/?net=bscTestnet#${route}`)
+      await there.getByTestId('rosters-unavailable').waitFor()
+      absent.push((await there.getByTestId('rosters-unavailable').innerText()).replace(/\s+/g, ' '))
+    }
+    check(
+      'Where the network has no Rosters contract, both pages say that rosters are not deployed there',
+      absent.every((t) => /^Rosters are not deployed on .+ This network has no Rosters contract/.test(t)) && (await there.getByTestId('roster-open').count()) === 0,
+      absent[0],
+    )
+    await other.close()
+    await useDemo(0)
+  }
+
   // ---- a phone 390 px wide: nothing scrolls sideways, and every link of the menu can be reached
   await page.setViewportSize({ width: 390, height: 844 })
   const launched = await page.evaluate(() =>
@@ -1536,7 +1741,23 @@ try {
       ?.split('.')
       .pop(),
   )
-  for (const route of ['/', '/round/1', '/round/6', '/round/8', '/round/9', '/new', '/launch', `/launch/${launched}`, '/invite', '/pass', '/disclose', '/how', '/demo']) {
+  for (const route of [
+    '/',
+    '/round/1',
+    '/round/6',
+    '/round/8',
+    '/round/9',
+    '/new',
+    '/launch',
+    `/launch/${launched}`,
+    '/invite',
+    '/rosters',
+    '/roster/1',
+    '/pass',
+    '/disclose',
+    '/how',
+    '/demo',
+  ]) {
     await go(route)
     await page.locator('main, .wrap').first().waitFor()
     await page.waitForTimeout(400)

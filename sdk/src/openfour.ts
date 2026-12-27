@@ -227,6 +227,18 @@ const sealedAbi = [
     ],
   },
   { type: 'error', name: 'SealedUntilTheOpeningRound', inputs: [{ name: 'sealedUntil', type: 'uint64' }] },
+  { type: 'function', name: 'roster', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint256' }] },
+  { type: 'function', name: 'rosterRoot', stateMutability: 'view', inputs: [], outputs: [{ type: 'uint256' }] },
+  { type: 'function', name: 'rosters', stateMutability: 'view', inputs: [], outputs: [{ type: 'address' }] },
+  { type: 'error', name: 'OpeningRoundInvitesByAddress', inputs: [{ name: 'invited', type: 'uint32' }] },
+  {
+    type: 'error',
+    name: 'OpeningRoundIsNotTheRoster',
+    inputs: [
+      { name: 'roster', type: 'uint256' },
+      { name: 'listRoot', type: 'uint256' },
+    ],
+  },
 ] as const
 export const sealedOpeningAbi = sealedAbi
 
@@ -244,8 +256,12 @@ export const coreRefusalAbi = [
 ] as const
 
 /// The module as it is now: it names a round only if the round's terms meet the rules for an opening round,
-/// the last of which is that the round cannot buy once the token's sealed time has run out.
-export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v4'
+/// the last of which is that the round cannot buy once the token's sealed time has run out, and a launch
+/// can be bound to a roster whose list its opening round must carry.
+export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v5'
+/// The module with every rule on the round's terms and without rosters. A token launched with it is a sealed
+/// launch bound to no roster.
+export const SEALED_OPENING_TAG_BEFORE_ROSTERS = 'module.trade.shoal_sealed_opening_v4'
 /// The module with the rules on wallets and shares and without the rule on time: it would name a round that
 /// can still buy after the token has opened to everyone. A token launched with it is read as a sealed launch.
 export const SEALED_OPENING_TAG_BEFORE_END_RULE = 'module.trade.shoal_sealed_opening_v3'
@@ -308,6 +324,12 @@ export type SealedLaunch = {
   rules: boolean
   /// Whether the module also refuses a round that can buy after the sealed time. False for a token launched before that rule.
   endRule: boolean
+  /// The roster the launch is bound to: only its members take tickets in the opening round. Zero for none, and for a token launched before rosters.
+  roster: bigint
+  /// The root of the opening round's list when it was named, for a launch bound to a roster; zero otherwise. The round buys only while its list still has this root.
+  rosterRoot: bigint
+  /// The contract the roster is on; null for a token launched before rosters.
+  rosters: Address | null
 }
 
 /// If the token was launched with the SealedOpening trade module bound to this
@@ -327,8 +349,32 @@ export async function readSealedLaunch(client: PublicClient, registry: Address, 
       client.readContract({ address: module, abi: sealedAbi, functionName: 'openingRound' }),
       client.readContract({ address: module, abi: sealedAbi, functionName: 'opened' }),
     ])
-    if (![SEALED_OPENING_TAG, SEALED_OPENING_TAG_BEFORE_END_RULE, SEALED_OPENING_TAG_BEFORE_RULES].includes(d[1]) || bound.toLowerCase() !== shoal.toLowerCase()) return null
-    return { module, opener, sealedUntil, openingRound, opened, rules: d[1] !== SEALED_OPENING_TAG_BEFORE_RULES, endRule: d[1] === SEALED_OPENING_TAG }
+    if (
+      ![SEALED_OPENING_TAG, SEALED_OPENING_TAG_BEFORE_ROSTERS, SEALED_OPENING_TAG_BEFORE_END_RULE, SEALED_OPENING_TAG_BEFORE_RULES].includes(d[1]) ||
+      bound.toLowerCase() !== shoal.toLowerCase()
+    )
+      return null
+    // A module from before rosters has none of these three; a read of them that fails means the launch is bound to no roster.
+    const [roster, rosterRoot, rosters] =
+      d[1] === SEALED_OPENING_TAG
+        ? await Promise.all([
+            client.readContract({ address: module, abi: sealedAbi, functionName: 'roster' }).catch(() => 0n),
+            client.readContract({ address: module, abi: sealedAbi, functionName: 'rosterRoot' }).catch(() => 0n),
+            client.readContract({ address: module, abi: sealedAbi, functionName: 'rosters' }).catch(() => null),
+          ])
+        : [0n, 0n, null]
+    return {
+      module,
+      opener,
+      sealedUntil,
+      openingRound,
+      opened,
+      rules: d[1] !== SEALED_OPENING_TAG_BEFORE_RULES,
+      endRule: d[1] === SEALED_OPENING_TAG || d[1] === SEALED_OPENING_TAG_BEFORE_ROSTERS,
+      roster: rosters === null ? 0n : roster,
+      rosterRoot: rosters === null ? 0n : rosterRoot,
+      rosters,
+    }
   } catch {
     return null
   }

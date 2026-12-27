@@ -1,8 +1,8 @@
 // A launch on OpenFour whose first buy is a Shoal round.
 //
-// Registers the SealedOpening trade module and a preset that uses it on a
-// developer-owned OpenFour Registry, creates a token with that preset, and
-// shows the whole mechanism against the real Core:
+// Deploys Rosters, registers the SealedOpening trade module and a preset that
+// uses it on a developer-owned OpenFour Registry, creates a token with that
+// preset, and shows the whole mechanism against the real Core:
 //   - nobody can buy the new token directly;
 //   - the opener names one round as the opening round, once, and only a
 //     round whose terms meet the module's rules: at least 10 wallets, no
@@ -16,6 +16,14 @@
 //   RPC=...  REGISTRY=0x...  DEPLOYER_KEY_FILE=/path/outside/the/repo
 //   [SIGNER_KEY_FILE=...]  the key of the Core's signer, if its owner named one other than the deployer
 //   [SHOAL=0x...]      an existing Shoal; a new one is deployed if not given
+//   [ROSTERS=0x...]    an existing Rosters contract; without it the one NETWORK's file names,
+//                      and a new one is deployed if there is none
+//   [REGISTER_ONLY=1]  stop once Rosters and the module are deployed and the module and its
+//                      preset are registered: no token is created and no round is run.
+//                      CROWD_FILE is not needed then
+//   [NETWORK=bscTestnet]  also write the Rosters address and the preset into
+//                      web/src/deployments/<NETWORK>.json, which the site reads; SHOAL must be
+//                      the contract that file names
 //   [BASE_PRESET=...]  the bonding preset to start from; the first one on the Registry if not given
 //   [SALE_SECONDS=45]  how long each round sells tickets
 //   [OUT=file.json]    where to write the addresses
@@ -36,6 +44,10 @@
 //   [PRIVATE=0]        this many of the crowd's wallets are invited privately,
 //                      by a code and not by address, and take their tickets with a proof;
 //                      the rest are named by address
+//   [ROSTER=1]         the launch is bound to a roster: every wallet of the crowd makes an
+//                      invitation code, a separate keeper key opens a roster and adds the
+//                      codes, the token is created bound to it, and the opening round
+//                      carries the roster's codes and no wallet by address
 //
 // The caller must be the Registry's owner, which on a set made with OpenFour's
 // fork-deploy kit is its deployer. It is not for BNB Chain itself: there
@@ -45,17 +57,14 @@ import {
   createPublicClient,
   createWalletClient,
   decodeErrorResult,
-  encodeAbiParameters,
   encodePacked,
   formatEther,
   formatUnits,
   http,
   isAddress,
-  keccak256,
   parseAbi,
   parseEther,
   parseUnits,
-  toBytes,
   zeroAddress,
   zeroHash,
   type Address,
@@ -64,8 +73,9 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
-import { artifact, deployShoal } from './lib/deploy.js'
+import { deployRosters, deploySealedOpening, deployShoal } from './lib/deploy.js'
 import { creationSigner, launchToken } from './lib/openfour.js'
+import { registerSealedOpening, registryAdminAbi, SEALED_MODULE_KEY } from './lib/sealed.js'
 
 const need = (name: string): string => {
   const v = process.env[name]
@@ -84,9 +94,12 @@ const GROUPS = Math.max(1, Number(process.env.GROUPS ?? 4))
 const CLAIM_DELAY = Number(process.env.CLAIM_DELAY ?? 0)
 const PARTS = Number(process.env.PARTS ?? 2)
 const PART_INTERVAL = PARTS > 1 ? Number(process.env.PART_INTERVAL ?? 3600) : 0
-const PRIVATE = Math.min(CROWD, Number(process.env.PRIVATE ?? 0))
+const ROSTER = process.env.ROSTER === '1'
+const REGISTER_ONLY = process.env.REGISTER_ONLY === '1'
+// With a roster every wallet of the crowd comes by its code: the round may name no wallet by address.
+const PRIVATE = ROSTER ? CROWD : Math.min(CROWD, Number(process.env.PRIVATE ?? 0))
 const ARTIFACTS = { base: new URL('../web/public/artifacts', import.meta.url).pathname }
-if (!process.env.CROWD_FILE) throw new Error('Set CROWD_FILE.')
+if (!process.env.CROWD_FILE && !REGISTER_ONLY) throw new Error('Set CROWD_FILE.')
 // The round the launch opens with, checked against the module's rules before anything is sent.
 const took = Array.from({ length: CROWD }, (_, i) => 1 + (i % CAP))
 const total = took.reduce((x, y) => x + y, 0)
@@ -98,6 +111,8 @@ const MIN_WALLETS = Math.max(sdk.OPENING_RULES.minWallets, Math.min(Math.floor(C
   if (broken) throw new Error(broken)
   if (total < MIN_TICKETS || CROWD < MIN_WALLETS)
     throw new Error(`CROWD=${CROWD} wallets take ${total} tickets; the round needs ${MIN_TICKETS} tickets from ${MIN_WALLETS} wallets. Raise CROWD.`)
+  const short = ROSTER ? sdk.rosterListProblem(CROWD, MIN_WALLETS) : null
+  if (short) throw new Error(short)
 }
 
 const chainId = await createPublicClient({ transport: http(RPC) }).getChainId()
@@ -124,16 +139,7 @@ const mined = async (hash: Hex) => {
   return r
 }
 
-const registryAbi = parseAbi([
-  'struct Meta { bytes32 moduleId; string version; string name; string description; address author; uint16 feeShareBps; }',
-  'struct Preset { uint256 id; string name; string description; string version; bool active; bool createEnabled; address validator; bytes32 tokenModuleId; bytes32 vaultModuleId; bytes32 curveModuleId; bytes32 tradeModuleId; bytes32 migrateModuleId; bytes32 tokenImplId; bytes32 customDataId; address author; }',
-  'function owner() view returns (address)',
-  'function openFourCore() view returns (address)',
-  'function getPresetIds() view returns (uint256[])',
-  'function getPreset(uint256 presetId) view returns (Preset)',
-  'function upsertModule(bytes32 moduleKey, address implementation, uint8 kind, Meta metadata, bool active)',
-  'function upsertPreset(Preset preset)',
-])
+const registryAbi = registryAdminAbi
 const coreAbi = parseAbi([
   'function createToken(bytes createArgs, bytes signature) payable returns (address)',
   'function buy(address token, uint256 amount, uint256 maxPayAmount, uint256 options, bytes proof) payable',
@@ -187,71 +193,112 @@ if (!shoal) {
   console.log(`Shoal ${shoal}, verifier ${d.verifier}`)
 }
 
-// --- the module and its preset
-const a = artifact('SealedOpening')
-const implementation = (await mined(await opener.deployContract({ abi: a.abi, bytecode: a.bytecode.object as Hex, args: [shoal], account: opener.account, chain } as never)))
-  .contractAddress as Address
+// --- Rosters, the module and its preset
+const networkFile = process.env.NETWORK ? new URL(`../web/src/deployments/${process.env.NETWORK}.json`, import.meta.url) : null
+const network = networkFile ? (JSON.parse(fs.readFileSync(networkFile, 'utf8')) as Record<string, unknown> & { chainId: number; shoal: string; rosters?: string }) : null
+if (network && (network.chainId !== chainId || network.shoal.toLowerCase() !== shoal.toLowerCase()))
+  throw new Error(`${process.env.NETWORK}.json is for another chain or another Shoal contract.`)
+// The Rosters contract named here, or the one the network's file already names; a new one otherwise.
+let rosters = (process.env.ROSTERS ?? network?.rosters) as Address | undefined
+if (rosters && !isAddress(rosters)) throw new Error('ROSTERS must be an address.')
+if (!rosters) {
+  rosters = await deployRosters(publicClient, opener)
+  console.log(`Rosters ${rosters}`)
+}
+const implementation = await deploySealedOpening(publicClient, opener, shoal, rosters)
 const TAG = sdk.SEALED_OPENING_TAG
-const moduleKey = keccak256(toBytes(TAG))
-await mined(
-  await opener.writeContract({
-    address: REGISTRY,
-    abi: registryAbi,
-    functionName: 'upsertModule',
-    args: [
-      moduleKey,
-      implementation,
-      3,
-      {
-        moduleId: moduleKey,
-        version: '4.0.0',
-        name: 'SealedOpening',
-        description: 'The first buy of the launch is a Shoal round that needs at least 10 wallets, none above a tenth, and must buy before the seal ends; nobody buys before it.',
-        author: me,
-        feeShareBps: 0,
-      },
-      true,
-    ],
-  }),
-)
+const moduleKey = SEALED_MODULE_KEY
 const ids = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPresetIds' })
 const baseId: bigint | undefined = process.env.BASE_PRESET ? BigInt(process.env.BASE_PRESET) : ids[0]
 if (baseId === undefined) throw new Error('The Registry has no preset to start from.')
-const base = await publicClient.readContract({ address: REGISTRY, abi: registryAbi, functionName: 'getPreset', args: [baseId] })
-const presetId = BigInt(keccak256(toBytes('shoal.sealed_opening.v4'))) % 10n ** 12n
-await mined(
-  await opener.writeContract({
-    address: REGISTRY,
-    abi: registryAbi,
-    functionName: 'upsertPreset',
-    args: [
-      {
-        ...base,
-        id: presetId,
-        name: 'Shoal sealed opening',
-        description: 'A bonding-curve launch that stays shut until a Shoal round has made the first buy.',
-        version: '4.0.0',
-        active: true,
-        createEnabled: true,
-        tradeModuleId: moduleKey,
-        author: me,
-      },
-    ],
-  }),
-)
-console.log(`module ${implementation}\npreset ${presetId} (from ${base.name}, ${baseId})`)
+const registered = await registerSealedOpening(publicClient, REGISTRY, { implementation, basePreset: baseId, author: me }, async (call) => {
+  await mined(await opener.writeContract({ address: REGISTRY, abi: registryAbi, ...call } as never))
+})
+const presetId = registered.presetId
+console.log(`module ${implementation}\npreset ${presetId} (from ${registered.baseName}, ${baseId})`)
+const SUPPLY = { maxSupply: parseUnits('10000000000', 18), saleAmount: parseUnits('8000000000', 18), raiseAmount: parseUnits(process.env.RAISE_AMOUNT ?? '30', 18) }
+// What the site needs to offer sealed launches and rosters on this network.
+if (network && networkFile) {
+  const file = network
+  const path = networkFile
+  const sealed = { presetId: presetId.toString(), maxSupply: SUPPLY.maxSupply.toString(), saleAmount: SUPPLY.saleAmount.toString(), raiseAmount: SUPPLY.raiseAmount.toString() }
+  // The Rosters address goes right after Shoal's; the rest of the file stays in its order.
+  const next: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(file)) {
+    if (k === 'rosters') continue
+    next[k] = k === 'sealed' ? { ...(v as object), ...sealed } : v
+    if (k === 'shoal') next.rosters = rosters
+  }
+  if (!('sealed' in next)) next.sealed = sealed
+  fs.writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`)
+  console.log(`wrote web/src/deployments/${process.env.NETWORK}.json`)
+}
+if (REGISTER_ONLY) {
+  const out = { chainId, registry: REGISTRY, shoal, rosters, module: implementation, moduleKey, moduleTag: TAG, presetId: presetId.toString(), basePreset: baseId.toString() }
+  if (process.env.OUT) fs.writeFileSync(process.env.OUT, `${JSON.stringify(out, null, 2)}\n`)
+  console.log(JSON.stringify(out, null, 2))
+  console.log(`spent ${formatEther(start - (await publicClient.getBalance({ address: me })))}`)
+  process.exit(0)
+}
+
+// --- the round's wallets, and with ROSTER=1 the roster they are members of
+const keys = Array.from({ length: CROWD }, () => generatePrivateKey())
+const funders = Array.from({ length: GROUPS }, () => generatePrivateKey())
+// Each wallet's ticket key, from its own signature; its invitation code is made from it.
+const vaults = await Promise.all(keys.map(async (k) => sdk.vaultFromSignature(await walletOf(k).signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)))
+const wbnb = await publicClient.readContract({ address: core, abi: coreAbi, functionName: 'wrappedNative' })
+let rosterId = 0n
+// The keeper of the roster: a key of its own, which is not the opener's.
+const keeperKey = ROSTER ? generatePrivateKey() : null
+if (keeperKey) {
+  const keeper = walletOf(keeperKey)
+  const kept = { publicClient, wallet: keeper, rosters }
+  const memberCodes = vaults.map((v) => sdk.invitationCode(sdk.invitationIdentity(v).commitment))
+  const gasPrice = await publicClient.getGasPrice()
+  // Opening a roster, and adding members a hundred at a time; each code costs a few writes.
+  await mined(await opener.sendTransaction({ to: keeper.account.address, value: gasPrice * (400_000n + 150_000n * BigInt(CROWD)) }))
+  const made = await sdk.createRoster(kept, process.env.ROSTER_NAME ?? 'Tide members')
+  rosterId = made.id
+  // As the keeper receives them: codes, read back into the commitments the roster lists.
+  await sdk.addMembers(
+    kept,
+    rosterId,
+    memberCodes.map((c) => sdk.parseInvitationCode(c)),
+  )
+  const roster = await sdk.readRoster(publicClient, rosters, rosterId)
+  check(
+    `A keeper who is not the opener opens roster ${rosterId} and adds ${CROWD} members by their codes`,
+    roster !== null && roster.size === CROWD && roster.keeper.toLowerCase() === keeper.account.address.toLowerCase() && roster.keeper.toLowerCase() !== me.toLowerCase(),
+    roster ? `"${roster.name}", kept by ${roster.keeper}` : '',
+  )
+  const notKeeper = await sdk.addMembers({ publicClient, wallet: opener, rosters }, rosterId, [sdk.invitationIdentity(sdk.randomVault(chainId, shoal)).commitment]).then(
+    () => 'added',
+    (e: unknown) => errorName(e),
+  )
+  check('The opener cannot add a member to the roster', notKeeper === 'NotTheKeeper', notKeeper)
+  // A creation bound to a roster that does not exist, asked of the Core without sending it.
+  const none = (await sdk.readRosterCount(publicClient, rosters)) + 1n
+  const args = sdk.encodeCreateArgs(
+    { presetId, name: 'Nowhere', symbol: 'NOWHERE', ...SUPPLY, quoteAsset: wbnb, tradeParams: sdk.sealedTradeParams(me, Number(SEALED_FOR), none) },
+    BigInt(Date.now()),
+    (await publicClient.getBlock()).timestamp + 3600n,
+  )
+  const signature = await signer.signMessage({ account: signer.account, message: { raw: sdk.creationDigest(chainId, me, args) } })
+  const unbound = await publicClient.simulateContract({ address: core, abi: coreAbi, functionName: 'createToken', args: [args, signature], account: me }).then(
+    () => 'created',
+    () => 'refused',
+  )
+  check('A token cannot be bound to a roster that does not exist', unbound === 'refused', `roster ${none}`)
+}
 
 // --- a token made with the preset
-const tradeParams = encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'uint64' }] }], [[me, SEALED_FOR]])
-const wbnb = await publicClient.readContract({ address: core, abi: coreAbi, functionName: 'wrappedNative' })
+const tradeParams = sdk.sealedTradeParams(me, Number(SEALED_FOR), rosterId)
 // OpenFour's Core takes a creation signed by its signer: on a developer-owned set the deployer, or the key its owner named.
 const token = await launchToken(publicClient, opener, signer, core, {
   presetId,
   name: process.env.TOKEN_NAME ?? 'Tide',
   symbol: process.env.TOKEN_SYMBOL ?? 'TIDE',
-  maxSupply: parseUnits('10000000000', 18),
-  saleAmount: parseUnits('8000000000', 18),
-  raiseAmount: parseUnits(process.env.RAISE_AMOUNT ?? '30', 18),
+  ...SUPPLY,
   quoteAsset: wbnb,
   tradeParams,
 })
@@ -267,6 +314,14 @@ check(
 )
 
 const sealedUntil = await publicClient.readContract({ address: tradeModule, abi: moduleAbi, functionName: 'sealedUntil' })
+if (ROSTER) {
+  const bound = await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal)
+  check(
+    'The token is bound to the roster, on the Rosters contract its module names',
+    bound?.roster === rosterId && bound.rosters?.toLowerCase() === rosters.toLowerCase(),
+    `roster ${rosterId}`,
+  )
+}
 
 // --- nobody buys directly
 // The Core refuses a buy by budget because it finds nothing it may execute.
@@ -326,8 +381,6 @@ let second: { id: bigint }
   // The opening round as a launch would run it: only invited wallets, a cap
   // per wallet, a least number of wallets, a price limit, and claims that
   // open some time after the buy.
-  const keys = Array.from({ length: CROWD }, () => generatePrivateKey())
-  const funders = Array.from({ length: GROUPS }, () => generatePrivateKey())
   // The token cannot be quoted while it is sealed. A second token made on the
   // base preset with the same supply and raise has the same curve and nothing
   // sold, so its price for the full pot is this token's opening price.
@@ -335,9 +388,7 @@ let second: { id: bigint }
     presetId: baseId,
     name: 'Tide twin',
     symbol: 'TWIN',
-    maxSupply: parseUnits('10000000000', 18),
-    saleAmount: parseUnits('8000000000', 18),
-    raiseAmount: parseUnits(process.env.RAISE_AMOUNT ?? '30', 18),
+    ...SUPPLY,
     quoteAsset: wbnb,
     tradeParams: '0x',
   })
@@ -353,8 +404,34 @@ let second: { id: bigint }
   // Shoal gives a round ten minutes or more to make its buy, and the module wants that time to end inside the seal.
   if (t0 + SALE_CROWD + 600n > sealedUntil) throw new Error(`The sale closes too late for a token sealed for ${SEALED_FOR} seconds. Raise SEALED_FOR.`)
   // The first PRIVATE wallets are invited by a code made from their own ticket key; the opener never sees their address.
-  const vaults = await Promise.all(keys.map(async (k) => sdk.vaultFromSignature(await walletOf(k).signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)))
   const codes = vaults.slice(0, PRIVATE).map((v) => sdk.invitationCode(sdk.invitationIdentity(v).commitment))
+  // With a roster the round's list is not the opener's to write: it is read from the roster, in the roster's order.
+  const fromRoster = ROSTER ? await sdk.rosterInvitations(publicClient, rosters, rosterId, MIN_WALLETS) : null
+  if (fromRoster) {
+    // The same round with one code more, the opener's own: the list is no longer the roster's, and the token refuses it.
+    const own = sdk.invitationIdentity(sdk.randomVault(chainId, shoal)).commitment
+    const padded = await sdk.createRound(ours, {
+      token,
+      ticketSize: TICKET,
+      minTokensPerTicket: limit,
+      minTickets: MIN_TICKETS,
+      maxTickets: total,
+      maxPerWallet: CAP,
+      minWallets: MIN_WALLETS,
+      commitEnd: t0 + SALE_CROWD,
+      executeEnd: sealedUntil,
+      claimDelay: CLAIM_DELAY,
+      parts: PARTS,
+      partInterval: PART_INTERVAL,
+      invitations: [...fromRoster.invitations, own],
+    })
+    check(
+      "A round that carries the roster's codes and one more of the opener's cannot be named the opening round",
+      (await naming(opener, padded.id)) === 'OpeningRoundIsNotTheRoster' &&
+        !(await publicClient.readContract({ address: tradeModule, abi: sdk.sealedOpeningAbi, functionName: 'meetsOpeningRules', args: [padded.id] })),
+      await naming(opener, padded.id),
+    )
+  }
   round = await sdk.createRound(ours, {
     token,
     ticketSize: TICKET,
@@ -369,8 +446,8 @@ let second: { id: bigint }
     parts: PARTS,
     partInterval: PART_INTERVAL,
     invited: keys.slice(PRIVATE).map((k) => privateKeyToAccount(k).address),
-    // As the opener receives them: codes, read back into the commitments the round lists.
-    invitations: codes.map((c) => sdk.parseInvitationCode(c)),
+    // As the opener receives them: codes, read back into the commitments the round lists. With a roster, the roster's own list.
+    invitations: fromRoster ? fromRoster.invitations : codes.map((c) => sdk.parseInvitationCode(c)),
   })
   terms.commitEnd = t0 + SALE_CROWD
   // A second round of the opener's own, small and open to all: the way an
@@ -412,7 +489,19 @@ let second: { id: bigint }
     await naming(opener, late.id),
   )
   await nameIt(round.id)
-  fs.writeFileSync(process.env.CROWD_FILE!, `${JSON.stringify({ round: round.id.toString(), keys, funders }, null, 2)}\n`, { mode: 0o600 })
+  fs.writeFileSync(process.env.CROWD_FILE!, `${JSON.stringify({ round: round.id.toString(), keys, funders, ...(keeperKey ? { keeper: keeperKey } : {}) }, null, 2)}\n`, {
+    mode: 0o600,
+  })
+  if (ROSTER) {
+    const named = await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal)
+    check(
+      "The module keeps the root of the list the round was named with, and it is the roster's",
+      named !== null &&
+        named.rosterRoot !== 0n &&
+        named.rosterRoot === (await sdk.readInvitationRoot(publicClient, shoal, round.id)) &&
+        named.rosterRoot === (await sdk.readRoster(publicClient, rosters, rosterId))?.root,
+    )
+  }
   // Coin reaches the crowd through separate wallets, a few wallets each, the
   // way a handful of unrelated people would each fund their own.
   const gasPrice = await publicClient.getGasPrice()
@@ -530,9 +619,11 @@ const out = {
   chainId,
   registry: REGISTRY,
   shoal,
+  rosters,
   module: implementation,
   moduleKey,
   presetId: presetId.toString(),
+  ...(ROSTER ? { roster: rosterId.toString(), rosterKeeper: privateKeyToAccount(keeperKey!).address } : {}),
   token,
   tradeModule,
   round: round.id.toString(),

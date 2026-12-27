@@ -9,6 +9,12 @@
 // Run it again with SHOAL=0x... to keep the deployed contract and only top up
 // the demo wallets and write the file.
 //
+// Rosters, the contract a sealed launch can be bound to a roster on, is deployed
+// with a new Shoal, and beside a kept one if the file names none yet; ROSTERS=0x...
+// keeps one that is already deployed. The SealedOpening module that reads it, and
+// its preset, are registered by scripts/sealed-launch.ts, which takes the address
+// from the file.
+//
 // The demo keys are published in the site on purpose, and only on a test
 // network: this script refuses to make them on a network whose coin is real.
 import fs from 'node:fs'
@@ -16,7 +22,7 @@ import { createPublicClient, createWalletClient, formatEther, http, isAddress, p
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
-import { deployShoal } from './lib/deploy.js'
+import { deployRosters, deployShoal } from './lib/deploy.js'
 
 const need = (name: string): string => {
   const v = process.env[name]
@@ -52,6 +58,13 @@ if (!shoal) {
   shoal = d.shoal
   verifier = d.verifier
   console.log(`verifier ${verifier}\nShoal ${shoal} at block ${d.block}`)
+}
+// A kept Shoal keeps the Rosters the file names for it; a new one gets its own.
+let rosters = (process.env.ROSTERS ?? (process.env.SHOAL ? file.rosters : undefined)) as Address | undefined
+if (rosters !== undefined && !isAddress(rosters)) throw new Error('ROSTERS must be an address.')
+if (!rosters) {
+  rosters = await deployRosters(publicClient, deployer)
+  console.log(`Rosters ${rosters}`)
 }
 
 let demo: { relayerKey: Hex; wallets: Hex[]; feeBps: number; gift: string } | null = null
@@ -121,11 +134,13 @@ if (process.env.DEMO_KEYS_FILE) {
   }
 }
 
+const { rosters: _before, ...rest } = file
 const out = {
-  ...file,
+  ...rest,
   registry: REGISTRY,
   verifier,
   shoal,
+  rosters,
   tokens: [{ address: TOKEN, note: `${token.symbol}, a test token on OpenFour` }, ...(JSON.parse(process.env.MORE_TOKENS ?? '[]') as { address: Address; note: string }[])],
   relayerUrl: process.env.RELAYER_URL ?? '',
   demo,

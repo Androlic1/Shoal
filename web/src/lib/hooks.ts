@@ -21,7 +21,7 @@ export function useNow(): number {
 type Loaded<T> = { data: T | null; error: string | null; reload: () => void }
 
 /// Loads with `load` now and again every `every` ms while the page is visible.
-function usePolled<T>(load: () => Promise<T>, every: number, deps: unknown[]): Loaded<T> {
+export function usePolled<T>(load: () => Promise<T>, every: number, deps: unknown[]): Loaded<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
   const turn = useRef(0)

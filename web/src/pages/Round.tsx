@@ -17,6 +17,7 @@ import { ARTIFACTS, network } from '../config'
 import { publicClient } from '../lib/chain'
 import { amount, duration, readAddress, reason, short, span, when } from '../lib/format'
 import { liveState, useNow, useRound, type RoundView } from '../lib/hooks'
+import { useRosterBinding } from '../lib/rosters'
 import { getRelayer } from '../lib/relayer'
 import { download, listFresh, makeFresh, obtainVault, useVault, type Fresh } from '../lib/vault'
 import { useWallet, type Session } from '../lib/wallet'
@@ -153,6 +154,7 @@ export function RoundPage({ id }: { id: bigint }) {
               that an invited person paid, not which invitation it was.
             </p>
           )}
+          <RosterLine round={round} state={state} />
           {round.parts > 1 && (
             <p className="small muted" data-testid="parts-line">
               Shares are paid in {round.parts} equal parts, one every {span(round.partInterval)}
@@ -230,6 +232,33 @@ function Terms(props: { open: boolean; children: ReactNode }) {
   )
 }
 
+/// Shown when the round is the opening round, or a round that can still be named one, of a token bound to a
+/// roster: whose members the tickets are for, and whether the round's list is still the roster's.
+function RosterLine({ round, state }: { round: RoundView; state: RoundView['state'] }) {
+  const binding = useRosterBinding(round)
+  if (!binding) return null
+  const { roster, opening, broken } = binding
+  const over = state === 'Bought' || state === 'Failed'
+  // The round lists the roster as it was when the round was opened; the roster may have grown since.
+  const count = broken === null ? round.invitations : roster.size
+  return (
+    <>
+      <p className="small muted" data-testid="roster-line">
+        Tickets {over ? 'were' : 'are'} for the {count} member{count === 1 ? '' : 's'} of{' '}
+        <a href={`#/roster/${roster.id}`} data-testid="roster-link">
+          roster {roster.id.toString()}
+        </a>{' '}
+        ({roster.name}), kept by <Addr address={roster.keeper} />. The token fixed this when it was created; its opener cannot add anyone.
+      </p>
+      {broken !== null && !round.bought && (
+        <div className="note warn" data-testid="roster-broken">
+          {opening ? `${broken} The token will not let this round buy, and every ticket will be paid back.` : `${broken} The token will not take this round as its opening round.`}
+        </div>
+      )}
+    </>
+  )
+}
+
 /// Shown when the token was launched with the SealedOpening module: nobody can
 /// buy it on OpenFour before the one round its opener named does.
 function SealedNote({ round, state }: { round: RoundView; state: RoundView['state'] }) {
@@ -248,6 +277,8 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
       live = false
     }
   }, [round.token, tick])
+  // For a token bound to a roster: whether this round carries the roster's list, which the token asks of the round it names.
+  const binding = useRosterBinding(round)
   const openerOfLaunch = sealed && sealed.openingRound === round.id ? sealed.opener : null
   useEffect(() => {
     setOpenerTook(null)
@@ -273,8 +304,10 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
   const byOpener = sealed.opener.toLowerCase() === round.creator.toLowerCase()
   const couldName = !named && byOpener && state === 'Open' && !over && session?.address.toLowerCase() === sealed.opener.toLowerCase()
   // The token's module refuses a round whose terms do not meet its rules; the page says so and offers no button.
-  const unfit = couldName && sealed.rules && broken !== null
-  const mayName = couldName && !unfit
+  // Until that is read, the page neither offers the button nor says the round is unfit.
+  const listUnread = sealed.roster !== 0n && !binding
+  const unfit = couldName && !listUnread && ((sealed.rules && broken !== null) || (binding !== null && binding.broken !== null))
+  const mayName = couldName && !unfit && !listUnread
   const name = async () => {
     if (!session) return
     setBusy(true)
@@ -334,7 +367,7 @@ function SealedNote({ round, state }: { round: RoundView; state: RoundView['stat
       )}
       {unfit && (
         <div className="small" style={{ marginTop: 6 }} data-testid="opening-unfit">
-          This round cannot be named the opening round. {broken} <a href={`#/launch/${round.token}`}>Open one that can in the launch guide.</a>
+          This round cannot be named the opening round. {broken ?? binding?.broken ?? ''} <a href={`#/launch/${round.token}`}>Open one that can in the launch guide.</a>
         </div>
       )}
       {mayName && (
@@ -882,7 +915,9 @@ function InvitePanel({ round, reload }: { round: RoundView; reload: () => void }
   const list = useMemo(() => parseWallets(text), [text])
   const [codeText, setCodeText] = useState('')
   const codes = useMemo(() => parseInvitationCodes(codeText), [codeText])
-  if (!session || session.address.toLowerCase() !== round.creator.toLowerCase()) return null
+  // A round that carries a roster for its token takes no more: one wallet or code added would keep it from buying.
+  const binding = useRosterBinding(round)
+  if (!session || session.address.toLowerCase() !== round.creator.toLowerCase() || binding) return null
   const give = async () => {
     setBusy(true)
     try {

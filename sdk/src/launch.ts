@@ -19,7 +19,19 @@ import {
   type WalletClient,
 } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { coreAbi, openingRuleBroken, readSealedLaunch, registryAbi, sealedOpeningAbi, SEALED_OPENING_TAG, toolsAbi, type SealedLaunch } from './openfour.js'
+import { shoalAbi } from './abi.js'
+import {
+  coreAbi,
+  openingRuleBroken,
+  readSealedLaunch,
+  registryAbi,
+  sealedOpeningAbi,
+  SEALED_OPENING_TAG,
+  SEALED_OPENING_TAG_BEFORE_ROSTERS,
+  toolsAbi,
+  type SealedLaunch,
+} from './openfour.js'
+import { readRoster, wasRosterRoot } from './rosters.js'
 import { readRounds, type Round } from './round.js'
 
 /// The longest a token may stay sealed, as the module has it.
@@ -118,8 +130,16 @@ export function creationDigest(chainId: number, creator: Address, createArgs: He
 }
 
 /// The module's parameters for a sealed launch: who names the opening round,
-/// and after how many seconds the token opens by itself.
-export function sealedTradeParams(opener: Address, sealedFor: number): Hex {
+/// after how many seconds the token opens by itself, and the roster whose
+/// members alone take tickets in the opening round, zero for none.
+export function sealedTradeParams(opener: Address, sealedFor: number, roster = 0n): Hex {
+  if (!Number.isInteger(sealedFor) || sealedFor < 1 || sealedFor > MAX_SEALED_TIME) throw new Error('A launch can stay sealed for up to 14 days.')
+  if (roster < 0n) throw new Error('A roster is named by its number.')
+  return encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'uint64' }, { type: 'uint256' }] }], [[opener, BigInt(sealedFor), roster]])
+}
+
+/// The same for the module as it was before rosters, which takes the opener and the sealed time and nothing else.
+export function sealedTradeParamsBeforeRosters(opener: Address, sealedFor: number): Hex {
   if (!Number.isInteger(sealedFor) || sealedFor < 1 || sealedFor > MAX_SEALED_TIME) throw new Error('A launch can stay sealed for up to 14 days.')
   return encodeAbiParameters([{ type: 'tuple', components: [{ type: 'address' }, { type: 'uint64' }] }], [[opener, BigInt(sealedFor)]])
 }
@@ -188,6 +208,8 @@ export type SealedTokenTerms = {
   raiseAmount: bigint
   /// Seconds after which the token opens to everyone if its round has not bought.
   sealedFor: number
+  /// The roster the launch is bound to, for good: only its members take tickets in the opening round. None if left out or zero.
+  roster?: bigint
 }
 
 /// Creates a token with the SealedOpening preset, priced in the native coin,
@@ -204,8 +226,12 @@ export async function createSealedToken(
   return createToken(ctx, terms.core, sealedLaunchOf(terms.wrappedNative, t, opener), sign)
 }
 
-/// The creation a sealed launch names: the preset, the amounts, the native coin as the price, and the opener.
-export function sealedLaunchOf(wrappedNative: Address, t: SealedTokenTerms, opener: Address): Launch {
+/// The creation a sealed launch names: the preset, the amounts, the native coin as the price, the opener, and
+/// the roster if the launch is bound to one. `beforeRosters` writes the parameters for a preset whose module
+/// is the one from before rosters; such a launch cannot be bound to one.
+export function sealedLaunchOf(wrappedNative: Address, t: SealedTokenTerms, opener: Address, beforeRosters = false): Launch {
+  const roster = t.roster ?? 0n
+  if (beforeRosters && roster !== 0n) throw new Error('This preset is from before rosters: a launch with it cannot be bound to one.')
   return {
     presetId: t.presetId,
     name: t.name,
@@ -214,7 +240,7 @@ export function sealedLaunchOf(wrappedNative: Address, t: SealedTokenTerms, open
     saleAmount: t.saleAmount,
     raiseAmount: t.raiseAmount,
     quoteAsset: wrappedNative,
-    tradeParams: sealedTradeParams(opener, t.sealedFor),
+    tradeParams: beforeRosters ? sealedTradeParamsBeforeRosters(opener, t.sealedFor) : sealedTradeParams(opener, t.sealedFor, roster),
   }
 }
 
@@ -240,7 +266,10 @@ export async function estimateOpeningBuy(
       functionName: 'estimateBuyByBudget',
       args: [token, trader, budget, 0n, '0x'],
       account: trader,
-      // The module keeps its opener and the end of the sealed time in one slot; the copy keeps the opener and has no sealed time.
+      // The module keeps its opener and the end of the sealed time in one slot (the third: after the token and the
+      // Core, before the opening round, the roster and the roster's root); the copy keeps the opener and has no
+      // sealed time. A token whose time is over is open to any buyer, so the module asks nothing more of this one:
+      // not which round buys, and for a launch bound to a roster, not what list that round carries.
       stateOverride: [{ address: sealed.module, stateDiff: [{ slot: pad('0x02', { size: 32 }), value: pad(sealed.opener, { size: 32 }) }] }],
     })
     return result.tokenAmount === 0n ? null : result.tokenAmount
@@ -257,8 +286,37 @@ export type LaunchState = {
   opening: Round | null
   /// A round of the opener's that still sells tickets and so can still be named; the newest one.
   candidate: Round | null
-  /// A round of the opener's that still sells tickets but whose terms the module would refuse, with the rule it does not meet.
+  /// A round of the opener's that still sells tickets but that the module would refuse, with the rule it does not meet:
+  /// a rule on its terms or, for a launch bound to a roster, that it must carry the roster's list and nothing else.
   unfit: { round: Round; why: string } | null
+}
+
+/// Why a round does not carry a roster's list, in words; null if it does. `listRoot` is the root of the round's
+/// tree of private invitations, zero if it has none, and `wasRoot` whether the roster has had that root.
+export function rosterRuleBroken(roster: bigint, round: Pick<Round, 'invited' | 'invitations'>, listRoot: bigint, wasRoot: boolean): string | null {
+  if (round.invited > 0) return `This token is bound to roster ${roster}: its opening round must invite no wallet by address, and this round invites ${round.invited}.`
+  if (round.invitations === 0 || listRoot === 0n)
+    return `This token is bound to roster ${roster}: its opening round must carry the roster's codes as its private invitations, and this round has none.`
+  if (!wasRoot) return `This token is bound to roster ${roster}: its opening round must carry exactly the roster's codes in the roster's order, and this round's list is another.`
+  return null
+}
+
+/// The root of a round's tree of private invitations; zero if it has none.
+export async function readInvitationRoot(client: PublicClient, shoal: Address, id: bigint): Promise<bigint> {
+  const [root] = await client.readContract({ address: shoal, abi: shoalAbi, functionName: 'invitationTreeOf', args: [id] })
+  return root
+}
+
+/// Why a round of a launch bound to a roster does not carry the roster's list; null if it does, or if the launch is bound to none.
+export async function readRosterRuleBroken(
+  client: PublicClient,
+  shoal: Address,
+  sealed: Pick<SealedLaunch, 'roster' | 'rosters'>,
+  round: Pick<Round, 'id' | 'invited' | 'invitations'>,
+): Promise<string | null> {
+  if (sealed.roster === 0n || !sealed.rosters) return null
+  const root = await readInvitationRoot(client, shoal, round.id)
+  return rosterRuleBroken(sealed.roster, round, root, await wasRosterRoot(client, sealed.rosters, sealed.roster, root))
 }
 
 /// How far a sealed launch has come, read from the chain alone: the token's
@@ -270,7 +328,13 @@ export async function readLaunch(client: PublicClient, registry: Address, shoal:
   const now = (await client.getBlock()).timestamp
   const rounds = (await readRounds(client, shoal)).filter((r) => r.token.toLowerCase() === token.toLowerCase() && r.creator.toLowerCase() === sealed.opener.toLowerCase())
   const selling = rounds.filter((r) => r.state === 'Open' && r.commitEnd > now)
-  const broken = (r: Round) => (sealed.rules ? openingRuleBroken(r, sealed.endRule ? sealed.sealedUntil : undefined) : null)
+  // What the module would refuse each round for: a rule on its terms first, then the roster's list.
+  const why = new Map<bigint, string | null>()
+  for (const r of selling) {
+    const rule = sealed.rules ? openingRuleBroken(r, sealed.endRule ? sealed.sealedUntil : undefined) : null
+    why.set(r.id, rule ?? (await readRosterRuleBroken(client, shoal, sealed, r)))
+  }
+  const broken = (r: Round) => why.get(r.id) ?? null
   const unfit = selling.find((r) => broken(r) !== null)
   return {
     sealed,
@@ -311,16 +375,20 @@ export type LaunchRequest = {
   symbol: string
   /// Seconds after which the token opens to everyone if its round has not bought.
   sealedFor: number
+  /// The number of the roster the launch is bound to; none if left out or zero.
+  roster?: number
 }
 
 export type SignedLaunch = { createArgs: Hex; signature: Hex; signer: Address; validUntil: number }
 
-/// Reads a request as it came over the wire. Throws `LaunchRefused` for anything but four sane values.
+/// Reads a request as it came over the wire. Throws `LaunchRefused` for anything but four sane values and,
+/// if it is there, the number of a roster.
 export function readLaunchRequest(body: unknown): LaunchRequest {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new LaunchRefused('The request must name a creator, a name, a symbol and a sealed time.')
   const b = body as Record<string, unknown>
   for (const key of Object.keys(b))
-    if (!['creator', 'name', 'symbol', 'sealedFor'].includes(key)) throw new LaunchRefused('The request must name a creator, a name, a symbol and a sealed time, and nothing else.')
+    if (!['creator', 'name', 'symbol', 'sealedFor', 'roster'].includes(key))
+      throw new LaunchRefused('The request must name a creator, a name, a symbol and a sealed time, and nothing else but a roster.')
   if (typeof b.creator !== 'string' || !isAddress(b.creator, { strict: false }) || /^0x0{40}$/.test(b.creator)) throw new LaunchRefused('The creator is not an address.')
   // Printable characters only: no line breaks, no control or invisible characters.
   if (typeof b.name !== 'string' || b.name !== b.name.trim() || b.name.length < 1 || b.name.length > 32 || !/^[\x20-\x7e]+$/.test(b.name))
@@ -328,11 +396,16 @@ export function readLaunchRequest(body: unknown): LaunchRequest {
   if (typeof b.symbol !== 'string' || !/^[A-Z0-9]{1,10}$/.test(b.symbol)) throw new LaunchRefused('The symbol must be 1 to 10 capital letters and digits.')
   if (typeof b.sealedFor !== 'number' || !Number.isInteger(b.sealedFor) || b.sealedFor < MIN_SEALED_TIME || b.sealedFor > MAX_SEALED_TIME)
     throw new LaunchRefused('The sealed time must be between one hour and 14 days.')
-  return { creator: getAddress(b.creator), name: b.name, symbol: b.symbol, sealedFor: b.sealedFor }
+  if (b.roster !== undefined && (typeof b.roster !== 'number' || !Number.isSafeInteger(b.roster) || b.roster < 0))
+    throw new LaunchRefused('The roster must be named by its number.')
+  const roster = (b.roster as number | undefined) ?? 0
+  return { creator: getAddress(b.creator), name: b.name, symbol: b.symbol, sealedFor: b.sealedFor, ...(roster > 0 ? { roster } : {}) }
 }
 
 /// Where a launch signer stands: the chain, the Core it signs for, and what tokens are priced in.
-export type LaunchDesk = { chainId: number; core: Address; wrappedNative: Address; signer: Address }
+/// `rosters` is the contract a launch can be bound to a roster on; null where the preset's module is the one from
+/// before rosters, which still seals a launch and binds it to none.
+export type LaunchDesk = { chainId: number; core: Address; wrappedNative: Address; signer: Address; rosters: Address | null }
 
 /// Checks that `signer` may sign sealed launches here, and throws `LaunchRefused` with the reason if not:
 /// the chain is a test network, the preset is on this Registry and takes creations, its trade module is
@@ -353,34 +426,40 @@ export async function openLaunchDesk(client: PublicClient, registry: Address, sh
     client.readContract({ address: module, abi: sealedOpeningAbi, functionName: 'descriptor' }),
     client.readContract({ address: module, abi: sealedOpeningAbi, functionName: 'shoal' }),
   ]).catch(() => [null, null] as const)
-  // Only the module as it is now: an earlier one would name a round that buys after the token has opened.
-  if (!d || !bound || d[1] !== SEALED_OPENING_TAG || bound.toLowerCase() !== shoal.toLowerCase())
+  // Only the module as it is now, or the one before rosters, which holds a round to the same terms: an earlier
+  // one would name a round that buys after the token has opened.
+  if (!d || !bound || ![SEALED_OPENING_TAG, SEALED_OPENING_TAG_BEFORE_ROSTERS].includes(d[1]) || bound.toLowerCase() !== shoal.toLowerCase())
     throw new LaunchRefused("The preset's trade module is not the sealed-opening module of this Shoal contract.")
   if (coreSigner.toLowerCase() !== signer.toLowerCase()) throw new LaunchRefused("OpenFour's Core does not take this signer's signature.")
-  return { chainId, core, wrappedNative, signer }
+  const rosters = d[1] === SEALED_OPENING_TAG ? await client.readContract({ address: module, abi: sealedOpeningAbi, functionName: 'rosters' }).catch(() => null) : null
+  if (d[1] === SEALED_OPENING_TAG && !rosters) throw new LaunchRefused("The preset's trade module is not the sealed-opening module of this Shoal contract.")
+  return { chainId, core, wrappedNative, signer, rosters }
+}
+
+/// The terms of the token a request asks for.
+function termsAsked(s: LaunchSigning, r: LaunchRequest): SealedTokenTerms {
+  return { ...s, name: r.name, symbol: r.symbol, sealedFor: r.sealedFor, roster: BigInt(r.roster ?? 0) }
 }
 
 /// Signs one sealed launch. The arguments are written here from the request, so the signature covers a creation
-/// with this deployment's preset and amounts, priced in the native coin, with the creator as opener, and no other.
+/// with this deployment's preset and amounts, priced in the native coin, with the creator as opener, bound to
+/// the roster the request names or to none, and no other.
 export async function signLaunch(desk: LaunchDesk, s: LaunchSigning, body: unknown, now: number, requestId: bigint, sign: (digest: Hex) => Promise<Hex>): Promise<SignedLaunch> {
   const r = readLaunchRequest(body)
+  if (r.roster && !desk.rosters) throw new LaunchRefused('Launches cannot be bound to a roster here: the sealed-opening module on this Registry is from before rosters.')
   const validUntil = now + LAUNCH_VALID_FOR
-  const createArgs = encodeCreateArgs(
-    sealedLaunchOf(desk.wrappedNative, { ...s, name: r.name, symbol: r.symbol, sealedFor: r.sealedFor }, r.creator),
-    requestId,
-    BigInt(validUntil),
-  )
+  const createArgs = encodeCreateArgs(sealedLaunchOf(desk.wrappedNative, termsAsked(s, r), r.creator, desk.rosters === null), requestId, BigInt(validUntil))
   return { createArgs, signature: await sign(creationDigest(desk.chainId, r.creator, createArgs)), signer: desk.signer, validUntil }
 }
 
 /// Whether what a signer returned is the creation that was asked for, to the byte. A wallet sends nothing else.
+/// A launch bound to no roster is written in one of two ways, for the module as it is now and for the one from
+/// before rosters, and either is the creation asked for; a launch bound to a roster is written in one way only.
 export function isLaunchAskedFor(signed: SignedLaunch, wrappedNative: Address, s: LaunchSigning, r: LaunchRequest): boolean {
   try {
     const [args] = decodeAbiParameters(createArgsType, signed.createArgs)
-    return (
-      encodeCreateArgs(sealedLaunchOf(wrappedNative, { ...s, name: r.name, symbol: r.symbol, sealedFor: r.sealedFor }, r.creator), args.requestId, args.validTimestamp) ===
-      signed.createArgs
-    )
+    const written = (beforeRosters: boolean) => encodeCreateArgs(sealedLaunchOf(wrappedNative, termsAsked(s, r), r.creator, beforeRosters), args.requestId, args.validTimestamp)
+    return written(false) === signed.createArgs || (!r.roster && written(true) === signed.createArgs)
   } catch {
     return false
   }
@@ -445,8 +524,16 @@ export function makeLaunchSigner(client: PublicClient, registry: Address, shoal:
     /// Signs the launch `body` asks for, for the address `who` that the request came from.
     async sign(who: string, body: unknown): Promise<SignedLaunch> {
       if (!account || !signing) throw new LaunchRefused('Launches are not signed here.')
-      readLaunchRequest(body)
+      const asked = readLaunchRequest(body)
       const at = await desk()
+      // A roster that is not there, or that the creator keeps, would make the creation fail: said here, before anything is signed or counted.
+      if (asked.roster) {
+        if (!at.rosters) throw new LaunchRefused('Launches cannot be bound to a roster here: the sealed-opening module on this Registry is from before rosters.')
+        const roster = await readRoster(client, at.rosters, BigInt(asked.roster))
+        if (!roster) throw new LaunchRefused(`There is no roster ${asked.roster}.`)
+        if (roster.keeper.toLowerCase() === asked.creator.toLowerCase())
+          throw new LaunchRefused('The creator keeps this roster. A launch can be bound only to a roster kept by another address.')
+      }
       const refused = budget.take(who, Date.now())
       if (refused) throw new LaunchLimit(refused)
       const now = Number((await client.getBlock()).timestamp)

@@ -1,14 +1,29 @@
 // The whole story against a local copy of BNB Chain with the live OpenFour:
 // open a round, three wallets buy tickets, one buy through OpenFour, private
 // claims through a relayer, a backer pass, a failed round paid back to its
-// wallets, and the public audit.
+// wallets, two sealed launches bound to a roster, and the public audit.
 //   anvil --fork-url <bsc rpc>   (in another terminal, or let scripts/e2e.sh start it)
 //   RPC=http://127.0.0.1:8545 TOKEN=0x... npx tsx scripts/e2e.ts
-import { createPublicClient, createTestClient, createWalletClient, erc20Abi, formatEther, formatUnits, http, parseAbi, parseEther, type Address } from 'viem'
+import {
+  createPublicClient,
+  createTestClient,
+  createWalletClient,
+  erc20Abi,
+  formatEther,
+  formatUnits,
+  http,
+  isAddress,
+  parseAbi,
+  parseEther,
+  type Address,
+  type Hex,
+  type WalletClient,
+} from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { bsc } from 'viem/chains'
 import * as sdk from '../sdk/src/index.js'
 import { artifact, deployShoal } from './lib/deploy.js'
+import { sealOnLocalCopy } from './lib/sealed.js'
 
 const RPC = process.env.RPC ?? 'http://127.0.0.1:8545'
 const TOKEN = process.env.TOKEN as Address
@@ -556,9 +571,19 @@ let partsRound = 0n
 
   // The second and third buyers send the opener a code; the first is named by address.
   const codes = [1, 2].map((i) => sdk.invitationCode(sdk.invitationIdentity(vaults[i]!).commitment))
+  // A code is written in digits and all the letters, so the two characters an address begins with can turn up in
+  // one by chance. What makes it no address is its form: nothing that reads a list of wallets takes it for one.
   check(
     'An invitation code is not an address and reads back to its commitment',
-    codes.every((code, k) => !/0x/.test(code) && sdk.parseInvitationCode(code) === sdk.invitationIdentity(vaults[k + 1]!).commitment),
+    codes.every((code, k) => {
+      const asWallets = sdk.parseWallets(code)
+      return (
+        !isAddress(code, { strict: false }) &&
+        asWallets.wallets.length === 0 &&
+        asWallets.bad.length === 1 &&
+        sdk.parseInvitationCode(code) === sdk.invitationIdentity(vaults[k + 1]!).commitment
+      )
+    }),
   )
   const short = await refusedBy(sdk.createRound(opener, { ...terms, maxPerWallet: 3, minWallets: 3, invitations: [sdk.parseInvitationCode(codes[0]!)] }))
   check('Fewer invitations than the fewest wallets the round needs are refused', short !== null && /TooFewInvited/.test(short.message), first(short))
@@ -758,8 +783,263 @@ let partsRound = 0n
   )
 }
 
+// Two sealed launches bound to a roster, with real invitation proofs. On this copy the Core is told to take
+// creations signed by a local key and the Registry is given the SealedOpening module with a preset of its own.
+let rosterRound = 0n
+{
+  const refusedBy = (p: Promise<unknown>) =>
+    p.then(
+      () => null,
+      (e: Error) => e,
+    )
+  const first = (e: Error | null) => e?.message.split('\n')[0] ?? 'it went through'
+  const signer = await wallet()
+  const liveCore = await publicClient.readContract({ address: REGISTRY, abi: sdk.registryAbi, functionName: 'openFourCore' })
+  const live = await publicClient.readContract({ address: liveCore, abi: sdk.coreAbi, functionName: 'tokens', args: [TOKEN] })
+  const sealedSet = await sealOnLocalCopy({ publicClient, test, chain, rpc: RPC }, deployer, { registry: REGISTRY, shoal, basePreset: live[2], signer: signer.account.address })
+  const rosters = sealedSet.rosters
+  const creation = await sdk.readCreationTerms(publicClient, REGISTRY, sealedSet.presetId)
+  check(
+    'The sealed-opening preset is open on this copy, and the Core takes the local signer',
+    creation.presetOpen && creation.signer.toLowerCase() === signer.account.address.toLowerCase(),
+  )
+  const sign = (raw: Hex) => signer.signMessage({ account: signer.account, message: { raw } })
+  const amounts = { presetId: sealedSet.presetId, maxSupply: live[6], saleAmount: live[7], raiseAmount: live[8] }
+
+  // Twelve people each make a code from their own ticket key and send it to the keeper, who is not the opener.
+  const keeper = await wallet()
+  const opener = await wallet()
+  const members = await Promise.all(Array.from({ length: 12 }, () => wallet()))
+  const keysOf = await Promise.all(members.map(async (w) => sdk.vaultFromSignature(await w.signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)))
+  const codes = keysOf.map((v) => sdk.invitationCode(sdk.invitationIdentity(v).commitment))
+  const commitments = codes.map((c) => sdk.parseInvitationCode(c))
+  const kept = { publicClient, wallet: keeper, rosters }
+  const made = await sdk.createRoster(kept, 'Early members')
+  const roster = made.id
+  // In two calls, seven and then five: the roster has had two roots, and both were its whole list at some moment.
+  await sdk.addMembers(kept, roster, commitments.slice(0, 7))
+  const rootOfSeven = (await sdk.readRoster(publicClient, rosters, roster))!.root
+  await sdk.addMembers(kept, roster, commitments.slice(7))
+  let listed = await sdk.readRoster(publicClient, rosters, roster)
+  check(
+    'A keeper opens a roster and adds twelve members by their codes',
+    listed !== null &&
+      listed.id === 1n &&
+      listed.name === 'Early members' &&
+      listed.keeper.toLowerCase() === keeper.account.address.toLowerCase() &&
+      listed.size === 12 &&
+      listed.root !== 0n,
+  )
+  check(
+    'The roster lists the codes in the order they were added, and names no wallet',
+    (await sdk.readRosterMembers(publicClient, rosters, roster, 5)).every((c, i) => c === commitments[i]) && (await sdk.readRosters(publicClient, rosters)).length === 1,
+  )
+  check(
+    'A code on the roster is a member; another is not',
+    (await sdk.isRosterMember(publicClient, rosters, roster, commitments[3]!)) &&
+      !(await sdk.isRosterMember(publicClient, rosters, roster, sdk.invitationIdentity(sdk.randomVault(chainId, shoal)).commitment)),
+  )
+  check(
+    'The roster remembers every root it has had',
+    rootOfSeven !== listed!.root && (await sdk.wasRosterRoot(publicClient, rosters, roster, rootOfSeven)) && (await sdk.wasRosterRoot(publicClient, rosters, roster, listed!.root)),
+  )
+  const meddle = await refusedBy(sdk.addMembers({ publicClient, wallet: opener, rosters }, roster, [12345n]))
+  check('Only the keeper adds members', meddle !== null && /NotTheKeeper/.test(meddle.message), first(meddle))
+  const twice = await refusedBy(sdk.addMembers(kept, roster, [commitments[0]!]))
+  check('A code is on a roster once', twice !== null, first(twice))
+
+  // The token, bound to the roster when it is created.
+  const openerCtx = { publicClient, wallet: opener }
+  const tokenTerms = (symbol: string, bound: bigint) => ({ ...amounts, name: `Roster ${symbol}`, symbol, sealedFor: 86_400, roster: bound })
+  const own = await sdk.createRoster({ publicClient, wallet: opener, rosters }, "The opener's own")
+  const selfKept = await refusedBy(sdk.createSealedToken(openerCtx, creation, tokenTerms('OWN', own.id), sign))
+  check('A token cannot be bound to a roster its opener keeps', selfKept !== null, first(selfKept))
+  const nowhere = await refusedBy(sdk.createSealedToken(openerCtx, creation, tokenTerms('NONE', 99n), sign))
+  check('Nor to a roster that does not exist', nowhere !== null, first(nowhere))
+
+  const SIZE_R = parseEther('0.002')
+  const MOST = 36
+  const ours = { publicClient, wallet: opener, shoal }
+  const moduleErrors = (e: Error | null) => e?.message ?? ''
+  /// A token bound to the roster, and its price for a full round, asked as if the seal were over.
+  const launchToken = async (symbol: string) => {
+    const { token } = await sdk.createSealedToken(openerCtx, creation, tokenTerms(symbol, roster), sign)
+    const sealed = (await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal))!
+    const quote = await sdk.estimateOpeningBuy(publicClient, REGISTRY, token, sealed, SIZE_R * BigInt(MOST), shoal)
+    return { token, sealed, quote }
+  }
+  const roundTerms = async (token: Address, quote: bigint | null) => {
+    const t = (await publicClient.getBlock()).timestamp
+    return {
+      token,
+      ticketSize: SIZE_R,
+      minTokensPerTicket: quote ? ((quote / BigInt(MOST)) * 90n) / 100n : 1n,
+      minTickets: 30,
+      maxTickets: MOST,
+      maxPerWallet: 3,
+      minWallets: 10,
+      commitEnd: t + 600n,
+      executeEnd: t + 600n + 3600n,
+      claimDelay: 0,
+      parts: 2,
+      partInterval: 3600,
+    }
+  }
+  /// The first ten members take three tickets each, every one with a proof that it holds a code on the round's list.
+  const membersBuy = async (id: bigint) => {
+    const list = await sdk.readInvitations(publicClient, shoal, id)
+    for (let i = 0; i < 10; i++) {
+      const w = members[i]!
+      const mine = sdk.nextCommitments(keysOf[i]!, id, await sdk.readTickets(publicClient, shoal, id), 3)
+      const proof = await sdk.proveInvitation(sdk.invitationIdentity(keysOf[i]!), list, { chainId, shoal, round: id, wallet: w.account.address, commitments: mine }, ARTIFACTS)
+      await sdk.buyTicketsInvited({ publicClient, wallet: w, shoal }, id, mine, proof, SIZE_R)
+    }
+  }
+  const close = async () => {
+    await test.increaseTime({ seconds: 605 })
+    await test.mine({ blocks: 1 })
+  }
+
+  // --- the first launch: the round carries the roster, and buys.
+  {
+    const { token, sealed, quote } = await launchToken('RSTA')
+    check(
+      'A sealed token is created bound to the roster, on the Rosters contract its module names',
+      sealed.roster === roster &&
+        sealed.rosters?.toLowerCase() === rosters.toLowerCase() &&
+        sealed.rosterRoot === 0n &&
+        sealed.opener.toLowerCase() === opener.account.address.toLowerCase() &&
+        sealed.rules &&
+        sealed.endRule,
+    )
+    check(
+      'OpenFour gives no price for the sealed token, and the opening price is still read for a token bound to a roster',
+      (await sdk.estimateBuy(publicClient, REGISTRY, token, SIZE_R * BigInt(MOST), shoal)) === null && quote !== null && quote > 0n,
+      quote ? `${formatUnits(quote / BigInt(MOST), 18)} a ticket in a full round` : '',
+    )
+    const terms = await roundTerms(token, quote)
+    const list = await sdk.rosterInvitations(publicClient, rosters, roster, terms.minWallets)
+    check(
+      "The round's list is read from the roster: every code, in order, in one transaction",
+      list.invitations.length === 12 && list.first.length === 12 && list.more.length === 0,
+    )
+    // What the opener might try: the roster's codes and one wallet of their own by address; the roster's codes and one more code.
+    const withWallet = await sdk.createRound(ours, { ...terms, invited: [opener.account.address], invitations: list.invitations })
+    let launch = await sdk.readLaunch(publicClient, REGISTRY, shoal, token)
+    const byAddress = await refusedBy(sdk.nameOpeningRound(ours, sealed.module, withWallet.id))
+    check(
+      'A round that also invites a wallet by address cannot be named, and the launch says why',
+      byAddress !== null &&
+        /OpeningRoundInvitesByAddress/.test(moduleErrors(byAddress)) &&
+        launch?.candidate === null &&
+        launch.unfit?.round.id === withWallet.id &&
+        /no wallet by address/.test(launch.unfit.why),
+      first(byAddress),
+    )
+    const padded = await sdk.createRound(ours, { ...terms, invitations: [...list.invitations, sdk.invitationIdentity(sdk.randomVault(chainId, shoal)).commitment] })
+    const notTheList = await refusedBy(sdk.nameOpeningRound(ours, sealed.module, padded.id))
+    launch = await sdk.readLaunch(publicClient, REGISTRY, shoal, token)
+    check(
+      "A round with the roster's codes and one more cannot be named either",
+      notTheList !== null &&
+        /OpeningRoundIsNotTheRoster/.test(moduleErrors(notTheList)) &&
+        launch?.candidate === null &&
+        launch.unfit?.round.id === padded.id &&
+        /exactly the roster's codes/.test(launch.unfit.why),
+      first(notTheList),
+    )
+    const round = await sdk.createRound(ours, { ...terms, invitations: list.invitations })
+    rosterRound = round.id
+    launch = await sdk.readLaunch(publicClient, REGISTRY, shoal, token)
+    check("A round with exactly the roster's codes is the one that can be named", launch?.candidate?.id === round.id)
+    await sdk.nameOpeningRound(ours, sealed.module, round.id)
+    const named = (await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal))!
+    check(
+      "The token names the round and keeps the root of its list, which is the roster's",
+      named.openingRound === round.id && named.rosterRoot === listed!.root && named.rosterRoot === (await sdk.readInvitationRoot(publicClient, shoal, round.id)),
+    )
+    const outsider = await wallet()
+    const plain = await refusedBy(
+      sdk.buyTickets({ publicClient, wallet: outsider, shoal }, round.id, sdk.nextCommitments(sdk.randomVault(chainId, shoal), round.id, [], 1), SIZE_R),
+    )
+    check('A wallet that holds no code of the roster cannot take a ticket', plain !== null && /NotInvited/.test(plain.message), first(plain))
+    const noKey = await refusedBy(
+      sdk.proveInvitation(
+        sdk.invitationIdentity(sdk.randomVault(chainId, shoal)),
+        await sdk.readInvitations(publicClient, shoal, round.id),
+        { chainId, shoal, round: round.id, wallet: outsider.account.address, commitments: [1n] },
+        ARTIFACTS,
+      ),
+    )
+    check('Nor make the proof of a member', noKey !== null && /not among/.test(noKey.message), first(noKey))
+    await membersBuy(round.id)
+    const filled = await sdk.readRound(publicClient, shoal, round.id)
+    check(
+      'Ten members take thirty tickets with their proofs, from ten wallets the roster does not name',
+      filled.tickets === 30 && filled.wallets === 10 && filled.invited === 0 && filled.invitations === 12,
+    )
+    await close()
+    await sdk.execute(ours, round.id)
+    const bought = await sdk.readRound(publicClient, shoal, round.id)
+    const after = (await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal))!
+    check(
+      'The round buys, and the launch is open',
+      bought.state === 'Bought' && bought.tokensPerTicket >= bought.minTokensPerTicket && after.opened,
+      `${formatUnits(bought.tokensPerTicket, 18)} a ticket`,
+    )
+  }
+
+  // --- the second launch: the roster has grown by one member; the opener adds a code of their own after the
+  // round is named, and the round does not buy.
+  {
+    const late = await wallet()
+    const lateKey = sdk.vaultFromSignature(await late.signMessage({ message: sdk.vaultMessage(chainId, shoal) }), chainId, shoal)
+    await sdk.addMembers(kept, roster, [sdk.invitationIdentity(lateKey).commitment])
+    listed = await sdk.readRoster(publicClient, rosters, roster)
+    const { token, sealed, quote } = await launchToken('RSTB')
+    const terms = await roundTerms(token, quote)
+    const list = await sdk.rosterInvitations(publicClient, rosters, roster, terms.minWallets)
+    const round = await sdk.createRound(ours, { ...terms, invitations: list.invitations })
+    await sdk.nameOpeningRound(ours, sealed.module, round.id)
+    const named = (await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal))!
+    check(
+      'A later launch carries the roster as it has grown: thirteen codes',
+      list.invitations.length === 13 && named.openingRound === round.id && named.rosterRoot === listed!.root,
+    )
+    // Shoal lets a round's opener give out invitations while tickets are sold. The token does not take the list that results.
+    await sdk.invitePrivately(ours, round.id, [sdk.invitationIdentity(sdk.randomVault(chainId, shoal)).commitment])
+    const changed = await sdk.readInvitationRoot(publicClient, shoal, round.id)
+    check(
+      'The opener adds one code after naming: the list is no longer the one the token keeps',
+      changed !== named.rosterRoot && (await sdk.readRound(publicClient, shoal, round.id)).invitations === 14 && !(await sdk.wasRosterRoot(publicClient, rosters, roster, changed)),
+    )
+    await membersBuy(round.id)
+    await close()
+    const refusedBuy = await refusedBy(sdk.execute(ours, round.id))
+    const still = (await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal))!
+    check(
+      "The round's buy is refused, and the token stays sealed",
+      refusedBuy !== null &&
+        (await sdk.readRound(publicClient, shoal, round.id)).state !== 'Bought' &&
+        !still.opened &&
+        (await sdk.estimateBuy(publicClient, REGISTRY, token, SIZE_R, shoal)) === null,
+      first(refusedBuy),
+    )
+    await test.increaseTime({ seconds: 3605 })
+    await test.mine({ blocks: 1 })
+    const payer = members[0]!.account.address
+    const before = await publicClient.getBalance({ address: payer })
+    await sdk.refund({ publicClient, wallet: late, shoal }, round.id, payer)
+    const failed = await sdk.readRound(publicClient, shoal, round.id)
+    check(
+      'The round fails when its time to buy runs out, and every ticket is paid back',
+      failed.state === 'Failed' && (await publicClient.getBalance({ address: payer })) - before === SIZE_R * 3n,
+    )
+  }
+}
+
 // The audit anyone can run.
-for (const rid of [1n, 2n, 4n, partsRound]) {
+for (const rid of [1n, 2n, 4n, partsRound, rosterRound]) {
   const { checks } = await sdk.auditRound(publicClient, shoal, rid)
   for (const c of checks) check(`Audit of round ${rid}: ${c.name}`, c.ok, c.detail)
 }

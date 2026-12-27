@@ -2,7 +2,16 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { Address, Hex } from 'viem'
 import { MAX_INVITATIONS_PER_CALL, MAX_INVITES_PER_CALL } from '../../../sdk/src/constants'
 import { OPENING_RULES } from '../../../sdk/src/openfour'
-import { createSealedToken, isLaunchAskedFor, readCreationTerms, readLaunch, sendCreation, type CreationTerms, type LaunchState } from '../../../sdk/src/launch'
+import {
+  createToken as createOnOpenFour,
+  isLaunchAskedFor,
+  readCreationTerms,
+  readLaunch,
+  sealedLaunchOf,
+  sendCreation,
+  type CreationTerms,
+  type LaunchState,
+} from '../../../sdk/src/launch'
 import { readToken, type TokenInfo } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
 import { Addr, Busy, FullAddress, Tx, useToast } from '../components/ui'
@@ -13,6 +22,7 @@ import { useNow } from '../lib/hooks'
 import { addStarted, dropTerms, loadSent, loadStarted, loadTerms, nameChosenRound, openChosenRound, saveSent, saveTerms, termsInWords } from '../lib/launch'
 import { confirmations, runLaunch, STEPS, stepsLeft, type Progress, type RoundTerms, type Sent, type StepName } from '../lib/launchFlow'
 import { getRelayer } from '../lib/relayer'
+import { rostersAt, useRoster } from '../lib/rosters'
 import { useWallet, type Session } from '../lib/wallet'
 import { RoundForm, useRoundTerms } from './NewRound'
 
@@ -85,11 +95,11 @@ function Checklist({ lines, sent, session }: { lines: Record<StepName, Line>; se
   )
 }
 
-/// The chosen terms of the opening round, in sentences.
-function TermsInWords({ terms }: { terms: RoundTerms }) {
+/// The chosen terms of the opening round, in sentences. `members` is how many members their roster has, if they name one.
+function TermsInWords({ terms, members }: { terms: RoundTerms; members?: number }) {
   return (
     <div className="small" data-testid="launch-terms" style={{ lineHeight: 1.6 }}>
-      {termsInWords(terms).map((line) => (
+      {termsInWords(terms, members).map((line) => (
         <div key={line}>{line}</div>
       ))}
     </div>
@@ -116,6 +126,12 @@ export function LaunchPage({ token }: { token: Address | null }) {
             at least an hour. These rules count wallets, not people; the wallets that pay for tickets are public.
           </li>
           <li>If that round fails or none is named, the token opens to everyone when the sealed time runs out.</li>
+          {rostersAt && (
+            <li>
+              The launch can be bound to a <a href="#/rosters">roster</a>: a list of members kept by another address than yours. Its opening round then carries exactly that list,
+              and you cannot add a wallet or a code of your own.
+            </li>
+          )}
         </ul>
         <p className="small" style={{ marginTop: 8 }}>
           <a href="#/how">More on how it works</a>
@@ -177,10 +193,11 @@ function Start() {
   // Everything that can be checked before the token exists is checked before the first transaction.
   const problem = !nameOk ? 'Enter the token name.' : !symbolOk ? 'Enter a symbol of up to 10 letters and digits.' : round.problem
   const chosen = round.chosen
+  // A roster's codes are sent as the round's private invitations, a hundred to a transaction like any other.
   const asks = confirmations(STEPS, {
-    invited: chosen?.invited.length,
+    invited: round.listSize.invited,
     perInviteCall: MAX_INVITES_PER_CALL,
-    codes: chosen?.invitations.length,
+    codes: round.listSize.codes,
     perCodeCall: MAX_INVITATIONS_PER_CALL,
     signsCreation: relayerSigns === false && walletIsSigner,
   })
@@ -188,17 +205,21 @@ function Start() {
   const createToken = async (who: Session, t: CreationTerms, roundTerms: RoundTerms): Promise<{ hash: string; token: Address }> => {
     const ctx = { publicClient, wallet: who.wallet }
     const amounts = { presetId: BigInt(conf!.presetId), maxSupply: BigInt(conf!.maxSupply), saleAmount: BigInt(conf!.saleAmount), raiseAmount: BigInt(conf!.raiseAmount) }
+    // Bound to the chosen roster for good, or to none.
+    const roster = roundTerms.roster
     const asked = { name: name.trim(), symbol: symbol.trim().toUpperCase(), sealedFor }
     let made: { hash: string; token: Address }
     const ask = getRelayer()?.launchSignature
     if (relayerSigns && ask) {
-      const request = { creator: who.address, ...asked }
+      const request = { creator: who.address, ...asked, ...(roster !== undefined ? { roster } : {}) }
       const signed = await ask(request)
       // The wallet sends the creation it asked for and no other.
       if (!isLaunchAskedFor(signed, t.wrappedNative, amounts, request)) throw new Error('The relayer signed another creation than the one asked for. Nothing was sent.')
       made = await sendCreation(ctx, t.core, signed.createArgs, signed.signature)
     } else {
-      made = await createSealedToken(ctx, t, { ...amounts, ...asked }, (raw: Hex) => who.wallet.signMessage({ account: who.wallet.account!, message: { raw } }))
+      // Where the network has no rosters, its preset carries the module from before them, which reads two values and not three.
+      const creation = sealedLaunchOf(t.wrappedNative, { ...amounts, ...asked, roster: BigInt(roster ?? 0) }, who.address, rostersAt === null)
+      made = await createOnOpenFour(ctx, t.core, creation, (raw: Hex) => who.wallet.signMessage({ account: who.wallet.account!, message: { raw } }))
     }
     // From here the launch can be picked up again: its address, its first transaction and the round's terms are kept.
     saveSent(made.token, { create: made.hash })
@@ -296,7 +317,7 @@ function Start() {
                 <div className="stack">
                   <span className="label">Its opening round</span>
                   {chosen ? (
-                    <TermsInWords terms={chosen} />
+                    <TermsInWords terms={chosen} members={chosen.roster !== undefined ? round.listSize.codes : undefined} />
                   ) : (
                     <div className="small muted" data-testid="launch-terms">
                       The round's terms are not complete. Check them below.
@@ -418,6 +439,9 @@ function Guide({ token }: { token: Address }) {
     const timer = window.setInterval(() => document.visibilityState === 'visible' && void load(), 6_000)
     return () => window.clearInterval(timer)
   }, [load])
+  // The roster the token is bound to, as the chain has it; none for most launches.
+  const boundTo = state?.launch?.sealed.roster ?? 0n
+  const { roster: bound } = useRoster(boundTo !== 0n ? boundTo : null, state?.launch?.sealed.rosters ?? null)
   // Once the launch is named, wherever that was done, the terms kept for it have served.
   const isNamed = !!state?.launch?.opening
   useEffect(() => {
@@ -480,8 +504,16 @@ function Guide({ token }: { token: Address }) {
     await load()
     setBusy(false)
   }
+  // What the token is bound to is the chain's to say, whatever was kept here: the terms name its roster, or none.
+  const { roster: _kept, ...unbound } = saved ?? ({} as RoundTerms)
+  const terms: RoundTerms | null = !saved ? null : sealed.roster !== 0n ? { ...unbound, invited: [], invitations: [], roster: Number(sealed.roster) } : unbound
   const left = stepsLeft({ token, round: candidate?.id ?? null, named })
-  const asks = confirmations(left, { invited: saved?.invited.length, perInviteCall: MAX_INVITES_PER_CALL, codes: saved?.invitations.length, perCodeCall: MAX_INVITATIONS_PER_CALL })
+  const asks = confirmations(left, {
+    invited: terms?.invited.length,
+    perInviteCall: MAX_INVITES_PER_CALL,
+    codes: sealed.roster !== 0n ? (bound?.size ?? 0) : terms?.invitations.length,
+    perCodeCall: MAX_INVITATIONS_PER_CALL,
+  })
   const continueButton = (from: Progress, terms: RoundTerms | null) => (
     <button type="button" className="btn primary big wide" onClick={() => void resume(from, terms)} disabled={busy} data-testid="launch-resume">
       <Busy busy={busy}>{busy ? 'Sending…' : 'Continue'}</Busy>
@@ -526,6 +558,18 @@ function Guide({ token }: { token: Address }) {
           </span>
         </p>
         <FullAddress address={token} label="Token address" testid="launch-token-address" />
+        {sealed.roster !== 0n && (
+          <p className="small muted" data-testid="launch-roster">
+            Bound to <a href={`#/roster/${sealed.roster}`}>roster {sealed.roster.toString()}</a>
+            {bound ? (
+              <>
+                {' '}
+                ({bound.name}), kept by <Addr address={bound.keeper} />, with {bound.size} member{bound.size === 1 ? '' : 's'}
+              </>
+            ) : null}
+            . Only its members can take tickets in the opening round, and the opener cannot add anyone.
+          </p>
+        )}
       </Step>
 
       <Step n={2} title={titles.round} state={round ? 'done' : 'now'} tx={round ? sent.round : undefined} note={running === 'round' ? asking(session) : undefined}>
@@ -555,14 +599,14 @@ function Guide({ token }: { token: Address }) {
                 Your round {launch.rounds[0]!.id.toString()} closed before it was named, so it cannot be the opening round. Open another.
               </div>
             )}
-            {saved ? (
+            {terms ? (
               <>
                 <p className="muted" data-testid="launch-left">
                   The launch stopped before the round was opened. Continue opens it with the terms you chose and names it as the opening round, once and for good
                   {session?.kind === 'demo' ? '.' : `: your wallet asks ${times(asks)}.`}
                 </p>
-                <TermsInWords terms={saved} />
-                {continueButton({ token, round: null, named: false }, saved)}
+                <TermsInWords terms={terms} members={bound?.size} />
+                {continueButton({ token, round: null, named: false }, terms)}
                 <details className="more">
                   <summary data-testid="launch-change-terms">Change the round's terms</summary>
                   <div style={{ marginTop: 16 }}>{form}</div>
@@ -597,7 +641,7 @@ function Guide({ token }: { token: Address }) {
             {!sealed.opened && opening.state !== 'Failed' && (
               <>
                 <p className="small muted" data-testid="launch-needs">
-                  Send the round's link to the wallets that should take tickets. The round buys only if{' '}
+                  Send the round's link to {sealed.roster !== 0n ? "the roster's members" : 'the wallets that should take tickets'}. The round buys only if{' '}
                   {opening.minWallets > 0 ? `at least ${opening.minWallets} different wallets take ` : 'it sells '}
                   {opening.minTickets} tickets or more; otherwise every ticket is paid back. When the sale closes, anyone can press the buy on the round's page.
                   {network.demo && opening.minWallets > network.demo.wallets.length

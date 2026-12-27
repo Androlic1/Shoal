@@ -5,15 +5,17 @@ import { MAX_INVITATIONS_PER_CALL, MAX_INVITES_PER_CALL, MAX_RELEASE_TIME, MAX_T
 import { parseInvitationCodes } from '../../../sdk/src/keys'
 import { estimateOpeningBuy } from '../../../sdk/src/launch'
 import { estimateBuy, openingRuleBroken, OPENING_RULES, readOpenFourToken, readSealedLaunch, type OpenFourToken, type SealedLaunch } from '../../../sdk/src/openfour'
+import { rosterInvitations, rosterListProblem } from '../../../sdk/src/rosters'
 import { parseWallets, readToken, type TokenInfo } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
-import { Busy, useToast } from '../components/ui'
+import { Addr, Busy, useToast } from '../components/ui'
 import { network } from '../config'
 import { publicClient } from '../lib/chain'
 import { amount, readAddress, reason, short, span, when } from '../lib/format'
 import { useNow } from '../lib/hooks'
 import { BUY_TIME, saleFits, type RoundTerms } from '../lib/launchFlow'
 import { getRelayer } from '../lib/relayer'
+import { readRosterNumber, rostersAt, useRoster, useRosters } from '../lib/rosters'
 import { useWallet } from '../lib/wallet'
 
 const windows: [string, number][] = [
@@ -149,7 +151,9 @@ const knownTokens = (() => {
 /// with. `draft` is given where the token does not exist yet: the terms of
 /// its opening round are chosen and checked ahead of it, against a seal of
 /// `sealedFor` seconds, and what needs the token (OpenFour's price, and the
-/// price limit taken from it) is left for when it is there.
+/// price limit taken from it) is left for when it is there. A sealed launch
+/// can be bound to a roster: ahead of the token the roster is chosen here,
+/// and for a token that exists the chain says which it is, for good.
 export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { token: Address; sealed: SealedLaunch }; draft?: { sealedFor: number } }) {
   const { session } = useWallet()
   const now = useNow()
@@ -162,8 +166,18 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
   /// What tickets are paid in: the native coin, or the token's quote asset.
   const [pay, setPay] = useState<{ symbol: string; decimals: number }>({ symbol: network.currency, decimals: 18 })
   const opening = kind === 'sealed'
-  /// A sealed launch's round is open to any wallet unless its opener chooses a list.
-  const [byList, setByList] = useState(false)
+  /// The roster a token that exists is bound to; zero for none.
+  const boundRoster = launch?.sealed.roster ?? 0n
+  /// A sealed launch's round is open to any wallet unless its opener chooses a list, or binds the launch to a roster.
+  const [who, setWho] = useState<'any' | 'listed' | 'roster'>(boundRoster !== 0n ? 'roster' : 'any')
+  const byList = who === 'listed' && boundRoster === 0n
+  const byRoster = opening && (who === 'roster' || boundRoster !== 0n)
+  /// A roster can be chosen where the network has rosters and the token is yet to be created.
+  const rosterOffered = opening && rostersAt !== null && ahead
+  const [rosterText, setRosterText] = useState(boundRoster !== 0n ? boundRoster.toString() : '')
+  const rosterId = byRoster ? (boundRoster !== 0n ? boundRoster : readRosterNumber(rosterText)) : null
+  const { roster } = useRoster(rosterId, launch?.sealed.rosters ?? rostersAt)
+  const { rosters: known } = useRosters(byRoster && boundRoster === 0n)
   const listed = kind === 'invited' || (opening && byList)
   /// The cap and the floor are part of the form, not of Advanced.
   const capped = kind !== 'open'
@@ -340,6 +354,23 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
     }
   }, [limitText, suggested, decimals])
 
+  // What keeps the chosen roster from serving this round, in words; null when nothing does, and when no roster is chosen.
+  const keepsRoster = ahead && !!roster && !!session && roster.keeper.toLowerCase() === session.address.toLowerCase()
+  const rosterProblem: string | null = !byRoster
+    ? null
+    : rosterId === null
+      ? rosterText.trim() === ''
+        ? 'Enter the number of the roster.'
+        : 'A roster is named by its number.'
+      : roster === undefined
+        ? 'Reading the roster…'
+        : roster === null
+          ? `There is no roster ${rosterId}.`
+          : keepsRoster
+            ? 'You keep this roster. A launch can be bound only to a roster kept by another address.'
+            : Number.isFinite(floor)
+              ? rosterListProblem(roster.size, floor)
+              : null
   const notOpener = launch !== undefined && session !== null && session.address.toLowerCase() !== launch.sealed.opener.toLowerCase()
   // What keeps the terms themselves from making a round, whatever the token; null when nothing does.
   const termsProblem: string | null = !size
@@ -354,15 +385,17 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
             ? 'The fewest wallets need a limit per wallet small enough that fewer wallets cannot take every ticket.'
             : ruleBroken
               ? ruleBroken
-              : listMissing
-                ? floor > 1
-                  ? `List the invited wallets or private codes: at least ${floor}, the fewest wallets the round needs.`
-                  : 'List at least one invited wallet or private code.'
-                : !invitedOk
-                  ? 'Check the invited wallets and codes.'
-                  : !scheduleOk
-                    ? 'The last part must come within a year of the first.'
-                    : null
+              : rosterProblem
+                ? rosterProblem
+                : listMissing
+                  ? floor > 1
+                    ? `List the invited wallets or private codes: at least ${floor}, the fewest wallets the round needs.`
+                    : 'List at least one invited wallet or private code.'
+                  : !invitedOk
+                    ? 'Check the invited wallets and codes.'
+                    : !scheduleOk
+                      ? 'The last part must come within a year of the first.'
+                      : null
   // The first thing that keeps the round from being opened, in words; null when it can be. Ahead of the token,
   // only the terms are checked: the token and OpenFour's price for it come once it is created.
   const problem: string | null = ahead
@@ -401,17 +434,23 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
             partInterval: parts > 1 ? gap : 0,
             slip,
             limitText: limitText.trim(),
-            invited: invited.wallets,
-            invitations: codes.commitments.map((c) => c.toString()),
+            // A round for a roster's members has no list of its own: the roster's codes are read when it is opened.
+            invited: byRoster ? [] : invited.wallets,
+            invitations: byRoster ? [] : codes.commitments.map((c) => c.toString()),
             ...(useRunner && runner ? { runner: runner.address } : {}),
+            ...(byRoster && rosterId !== null ? { roster: Number(rosterId) } : {}),
           }
         : null,
-    [size, min, max, cap, floor, commit, claimDelay, parts, gap, slip, limitText, invited.wallets, codes.commitments, useRunner, runner],
+    [size, min, max, cap, floor, commit, claimDelay, parts, gap, slip, limitText, invited.wallets, codes.commitments, useRunner, runner, byRoster, rosterId],
   )
+  /// How long the round's lists are, for counting the transactions that carry them: a roster's codes are sent like any other private invitations.
+  const listSize = { invited: byRoster ? 0 : invited.wallets.length, codes: byRoster ? (roster?.size ?? 0) : codes.commitments.length }
 
   /// Opens the round with the terms as they stand.
   const open = async (wallet: WalletClient): Promise<{ id: bigint; hash: string }> => {
     if (!ready || !token || !size || !limit) throw new Error(problem ?? 'The round cannot be opened yet.')
+    // For a token bound to a roster the list is the roster's own, read now: every code, in the roster's order.
+    const fromRoster = byRoster && rosterId !== null && launch?.sealed.rosters ? await rosterInvitations(publicClient, launch.sealed.rosters, rosterId, floor) : null
     const commitEnd = (await publicClient.getBlock()).timestamp + BigInt(commit)
     return actions.createRound(
       { publicClient, wallet, shoal: network.shoal },
@@ -429,8 +468,8 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
         claimDelay,
         parts,
         partInterval: parts > 1 ? gap : 0,
-        invited: invited.wallets,
-        invitations: codes.commitments,
+        invited: fromRoster ? [] : invited.wallets,
+        invitations: fromRoster ? fromRoster.invitations : codes.commitments,
       },
     )
   }
@@ -780,8 +819,11 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
     </div>
   )
 
-  const who =
-    listedCount === 0
+  const whoText = byRoster
+    ? roster
+      ? `The ${roster.size} member${roster.size === 1 ? '' : 's'} of roster ${roster.id}`
+      : 'The members of a roster'
+    : listedCount === 0
       ? 'Any wallet'
       : [
           invited.wallets.length > 0 && `${invited.wallets.length} wallet${invited.wallets.length === 1 ? '' : 's'}`,
@@ -790,7 +832,7 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
           .filter(Boolean)
           .join(' and ')
   const summary: [string, ReactNode][] = [
-    ['Who can take tickets', `${who}${cap > 0 ? `, up to ${cap} each` : ''}${floor > 0 ? `; at least ${floor} wallets` : ''}`],
+    ['Who can take tickets', `${whoText}${cap > 0 ? `, up to ${cap} each` : ''}${floor > 0 ? `; at least ${floor} wallets` : ''}`],
     ['The one buy', size && countsOk ? `${amount(size * BigInt(min), pay.decimals)} to ${amount(size * BigInt(max), pay.decimals)} ${pay.symbol} (${min} to ${max} tickets)` : '—'],
     ['Price limit', limit && info ? `at least ${amount(limit, decimals)} ${info.symbol} per ticket` : '—'],
     ['Claims', `${claimDelay === 0 ? 'right after the buy' : `${span(claimDelay)} after the buy`}${parts > 1 ? `, in ${parts} parts` : ''}`],
@@ -812,21 +854,86 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
       )}
       {capped && <div className="grid-form">{walletFields}</div>}
       {opening && (
-        <div>
-          <span className="label">Who can take tickets</span>
-          <div className="seg" data-testid="who">
-            <button type="button" className={byList ? '' : 'on'} onClick={() => setByList(false)} data-testid="who-any">
-              Any wallet
-            </button>
-            <button type="button" className={byList ? 'on' : ''} onClick={() => setByList(true)} data-testid="who-listed">
-              Only wallets I invite
-            </button>
+        <div className="stack">
+          <div>
+            <span className="label">Who can take tickets</span>
+            {boundRoster !== 0n ? (
+              <div className="seg" data-testid="who">
+                <button type="button" className="on" disabled data-testid="who-roster">
+                  Members of a roster
+                </button>
+              </div>
+            ) : (
+              <div className="seg" data-testid="who">
+                <button type="button" className={who === 'any' ? 'on' : ''} onClick={() => setWho('any')} data-testid="who-any">
+                  Any wallet
+                </button>
+                <button type="button" className={who === 'listed' ? 'on' : ''} onClick={() => setWho('listed')} data-testid="who-listed">
+                  Only wallets I invite
+                </button>
+                {rosterOffered && (
+                  <button type="button" className={who === 'roster' ? 'on' : ''} onClick={() => setWho('roster')} data-testid="who-roster">
+                    Members of a roster
+                  </button>
+                )}
+              </div>
+            )}
+            <div className="hint">
+              {boundRoster !== 0n
+                ? `This token was bound to roster ${boundRoster} when it was created. That cannot be changed.`
+                : byRoster
+                  ? 'The token is bound for good to a roster kept by another address. Its members alone can take tickets.'
+                  : byList
+                    ? `Required: list at least ${Number.isFinite(floor) && floor > 0 ? floor : OPENING_RULES.minWallets} wallets or private codes below. Nobody else can take a ticket.`
+                    : 'Any wallet can take tickets, up to the limit per wallet.'}
+            </div>
           </div>
-          <div className="hint">
-            {byList
-              ? `Required: list at least ${Number.isFinite(floor) && floor > 0 ? floor : OPENING_RULES.minWallets} wallets or private codes below. Nobody else can take a ticket.`
-              : 'Any wallet can take tickets, up to the limit per wallet.'}
-          </div>
+          {byRoster && (
+            <div className="stack">
+              {boundRoster === 0n && (
+                <label className="field">
+                  <span>Roster number</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={rosterText}
+                    onChange={(e) => setRosterText(e.target.value)}
+                    placeholder="1"
+                    className={rosterText.trim() !== '' && (rosterId === null || roster === null) ? 'bad' : ''}
+                    data-testid="roster-id"
+                  />
+                </label>
+              )}
+              {boundRoster === 0n && known && known.length > 0 && (
+                <div className="row" data-testid="roster-pick">
+                  {known.slice(0, 8).map((r) => (
+                    <button
+                      key={r.id.toString()}
+                      type="button"
+                      className={rosterId === r.id ? 'btn small primary' : 'btn small'}
+                      aria-pressed={rosterId === r.id}
+                      onClick={() => setRosterText(r.id.toString())}
+                      title={`Roster ${r.id}, kept by ${r.keeper}`}
+                      data-testid={`roster-pick-${r.id}`}
+                    >
+                      {r.id.toString()} · {r.name} · {short(r.keeper)} · {r.size} member{r.size === 1 ? '' : 's'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {roster && (
+                <div className={rosterProblem ? 'hint bad' : 'hint'} data-testid="roster-line">
+                  Roster {roster.id.toString()}, {roster.name}, kept by <Addr address={roster.keeper} />, has {roster.size} member{roster.size === 1 ? '' : 's'}. Only they can take
+                  tickets, each from one wallet; you cannot add anyone. <a href={`#/roster/${roster.id}`}>See the roster</a>
+                </div>
+              )}
+              {rosterId !== null && roster !== undefined && rosterProblem && (
+                <div className="hint bad" data-testid="roster-problem">
+                  {rosterProblem}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
       {listed && listFields}
@@ -848,7 +955,7 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
     </>
   )
 
-  return { fields, summary, problem, ready, chosen, open }
+  return { fields, summary, problem, ready, chosen, open, listSize }
 }
 
 /// The form that opens a round. In the sealed-launch guide the same press goes

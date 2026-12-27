@@ -801,10 +801,28 @@ describe('amounts in the audit', () => {
 })
 
 describe('a sealed launch', () => {
-  it('names the opener and the sealed time for the module, and refuses more than 14 days', () => {
-    expect(sdk.sealedTradeParams(TO, 86_400)).toBe(encodeAbiParameters([{ type: 'address' }, { type: 'uint64' }], [TO, 86_400n]))
+  it('names the opener, the sealed time and the roster for the module, and refuses more than 14 days', () => {
+    const three = [{ type: 'address' }, { type: 'uint64' }, { type: 'uint256' }] as const
+    expect(sdk.sealedTradeParams(TO, 86_400)).toBe(encodeAbiParameters(three, [TO, 86_400n, 0n]))
+    expect(sdk.sealedTradeParams(TO, 86_400, 0n)).toBe(sdk.sealedTradeParams(TO, 86_400))
+    expect(sdk.sealedTradeParams(TO, 86_400, 7n)).toBe(encodeAbiParameters(three, [TO, 86_400n, 7n]))
     expect(() => sdk.sealedTradeParams(TO, sdk.MAX_SEALED_TIME + 1)).toThrow('14 days')
     expect(() => sdk.sealedTradeParams(TO, 0)).toThrow('14 days')
+    expect(() => sdk.sealedTradeParams(TO, 86_400, -1n)).toThrow('number')
+    // The module from before rosters takes two values; the first two of the three are the same.
+    const before = sdk.sealedTradeParamsBeforeRosters(TO, 86_400)
+    expect(before).toBe(encodeAbiParameters([{ type: 'address' }, { type: 'uint64' }], [TO, 86_400n]))
+    expect(sdk.sealedTradeParams(TO, 86_400, 7n).startsWith(before)).toBe(true)
+    expect(() => sdk.sealedTradeParamsBeforeRosters(TO, 0)).toThrow('14 days')
+  })
+
+  it('writes the roster into the creation, and none for a preset from before rosters', () => {
+    const t = { presetId: 7n, name: 'Tide', symbol: 'TIDE', maxSupply: 10n, saleAmount: 8n, raiseAmount: 3n, sealedFor: 3600 }
+    expect(sdk.sealedLaunchOf(OTHER, t, TO).tradeParams).toBe(sdk.sealedTradeParams(TO, 3600, 0n))
+    expect(sdk.sealedLaunchOf(OTHER, { ...t, roster: 0n }, TO).tradeParams).toBe(sdk.sealedTradeParams(TO, 3600, 0n))
+    expect(sdk.sealedLaunchOf(OTHER, { ...t, roster: 5n }, TO).tradeParams).toBe(sdk.sealedTradeParams(TO, 3600, 5n))
+    expect(sdk.sealedLaunchOf(OTHER, t, TO, true).tradeParams).toBe(sdk.sealedTradeParamsBeforeRosters(TO, 3600))
+    expect(() => sdk.sealedLaunchOf(OTHER, { ...t, roster: 5n }, TO, true)).toThrow('before rosters')
   })
 
   it('binds the signature for a creation to the chain, the creator and the arguments', () => {
@@ -862,7 +880,8 @@ describe('the rules for an opening round', () => {
   })
 
   it('are known by the tag of the module that holds them', () => {
-    expect(sdk.SEALED_OPENING_TAG).toBe('module.trade.shoal_sealed_opening_v4')
+    expect(sdk.SEALED_OPENING_TAG).toBe('module.trade.shoal_sealed_opening_v5')
+    expect(sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS).toBe('module.trade.shoal_sealed_opening_v4')
     expect(sdk.SEALED_OPENING_TAG_BEFORE_END_RULE).toBe('module.trade.shoal_sealed_opening_v3')
     expect(sdk.SEALED_OPENING_TAG_BEFORE_RULES).toBe('module.trade.shoal_sealed_opening_v2')
   })
@@ -876,15 +895,16 @@ describe('the signer of sealed launches', () => {
   const CORE = '0x00000000000000000000000000000000000000d2' as Address
   const MODULE = '0x00000000000000000000000000000000000000d3' as Address
   const REGISTRY = '0x00000000000000000000000000000000000000d4' as Address
+  const ROSTERS = '0x00000000000000000000000000000000000000d5' as Address
   const good = { creator: TO, name: 'Tide', symbol: 'TIDE', sealedFor: 86_400 }
-  /// A chain as the signer reads it, with one thing changed at a time.
+  /// A chain as the signer reads it, with one thing changed at a time. Roster 3 is kept by RELAYER and roster 4 by TO; there is no other.
   const chain = (
     o: { chainId?: number; signer?: Address; active?: boolean; createEnabled?: boolean; tag?: string; shoal?: Address; noPreset?: boolean; noModule?: boolean } = {},
   ) =>
     ({
       getChainId: async () => o.chainId ?? 97,
       getBlock: async () => ({ timestamp: 1_000_000n }),
-      readContract: async ({ functionName, address }: { functionName: string; address: Address }) => {
+      readContract: async ({ functionName, address, args }: { functionName: string; address: Address; args?: readonly unknown[] }) => {
         if ((functionName === 'descriptor' || functionName === 'shoal') && address !== MODULE) throw new Error('no contract there')
         if (functionName === 'openFourCore') return CORE
         if (functionName === 'signer') return o.signer ?? launchSigner.address
@@ -899,6 +919,17 @@ describe('the signer of sealed launches', () => {
         }
         if (functionName === 'descriptor') return ['0x0000000000000000', o.tag ?? sdk.SEALED_OPENING_TAG, '2.0.0']
         if (functionName === 'shoal') return o.shoal ?? SHOAL
+        if (functionName === 'rosters') {
+          if ((o.tag ?? sdk.SEALED_OPENING_TAG) !== sdk.SEALED_OPENING_TAG) throw new Error('no such function')
+          return ROSTERS
+        }
+        if (address === ROSTERS) {
+          const id = (args as [bigint])[0]
+          if (functionName === 'keeperOf') return id === 3n ? RELAYER : id === 4n ? TO : zeroAddress
+          if (functionName === 'nameOf') return 'Members'
+          if (functionName === 'sizeOf') return 12n
+          if (functionName === 'rootOf') return 99n
+        }
         throw new Error(`unexpected read ${functionName}`)
       },
     }) as unknown as PublicClient
@@ -929,13 +960,30 @@ describe('the signer of sealed launches', () => {
       [{ ...good, sealedFor: '86400' }, 'sealed time'],
       [{ ...good, createArgs: '0x00' }, 'nothing else'],
       [{ ...good, presetId: 1 }, 'nothing else'],
+      [{ ...good, roster: 3, rosters: ROSTERS }, 'nothing else'],
+      [{ ...good, roster: -1 }, 'roster'],
+      [{ ...good, roster: 1.5 }, 'roster'],
+      [{ ...good, roster: '3' }, 'roster'],
+      [{ ...good, roster: null }, 'roster'],
+      [{ ...good, roster: 2 ** 60 }, 'roster'],
     ]
     for (const [body, why] of refused) expect(() => sdk.readLaunchRequest(body), JSON.stringify(body)).toThrow(why)
     expect(() => sdk.readLaunchRequest({ ...good, name: '' })).toThrow(sdk.LaunchRefused)
+    // A roster is named by its number; none, or zero, is no roster, and reads back without the word.
+    expect(sdk.readLaunchRequest({ ...good, roster: 3 })).toEqual({ ...good, creator: getAddress(TO), roster: 3 })
+    expect(sdk.readLaunchRequest({ ...good, roster: 0 })).toEqual({ ...good, creator: getAddress(TO) })
   })
 
   it('opens only on a test network, for the sealed preset of this Shoal, where the Core takes its signature', async () => {
-    await expect(desk()).resolves.toEqual({ chainId: 97, core: CORE, wrappedNative: WRAPPED, signer: launchSigner.address })
+    await expect(desk()).resolves.toEqual({ chainId: 97, core: CORE, wrappedNative: WRAPPED, signer: launchSigner.address, rosters: ROSTERS })
+    // The module from before rosters holds a round to the same terms: its launches are still signed, bound to no roster.
+    await expect(desk({ tag: sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS })).resolves.toEqual({
+      chainId: 97,
+      core: CORE,
+      wrappedNative: WRAPPED,
+      signer: launchSigner.address,
+      rosters: null,
+    })
     await expect(desk({ chainId: 56 })).rejects.toThrow('test network only')
     await expect(desk({ chainId: 56 }, true)).resolves.toMatchObject({ chainId: 56 })
     await expect(desk({ noPreset: true })).rejects.toThrow('preset is not open')
@@ -971,6 +1019,55 @@ describe('the signer of sealed launches', () => {
     await expect(sdk.signLaunch(at, signing, { ...good, symbol: 'tide' }, 1_000_000, 42n, async () => '0x')).rejects.toThrow(sdk.LaunchRefused)
   })
 
+  it('signs a creation bound to the roster that was asked for, and to no other', async () => {
+    const at = await desk()
+    const sign = (raw: `0x${string}`) => launchSigner.signMessage({ message: { raw } })
+    const bound = await sdk.signLaunch(at, signing, { ...good, roster: 3 }, 1_000_000, 42n, sign)
+    expect(bound.createArgs).toBe(
+      sdk.encodeCreateArgs({ ...signing, name: 'Tide', symbol: 'TIDE', quoteAsset: WRAPPED, tradeParams: sdk.sealedTradeParams(TO, 86_400, 3n) }, 42n, BigInt(bound.validUntil)),
+    )
+    expect(await recoverMessageAddress({ message: { raw: sdk.creationDigest(97, TO, bound.createArgs) }, signature: bound.signature })).toBe(launchSigner.address)
+    expect(sdk.isLaunchAskedFor(bound, WRAPPED, signing, { ...good, roster: 3 })).toBe(true)
+    expect(sdk.isLaunchAskedFor(bound, WRAPPED, signing, { ...good, roster: 4 })).toBe(false)
+    expect(sdk.isLaunchAskedFor(bound, WRAPPED, signing, good)).toBe(false)
+    // And a creation bound to none is not one bound to a roster.
+    const plain = await sdk.signLaunch(at, signing, good, 1_000_000, 42n, sign)
+    expect(plain.createArgs).not.toBe(bound.createArgs)
+    expect(sdk.isLaunchAskedFor(plain, WRAPPED, signing, { ...good, roster: 3 })).toBe(false)
+    expect(sdk.isLaunchAskedFor(plain, WRAPPED, signing, { ...good, roster: 0 })).toBe(true)
+  })
+
+  it('writes the creation for the module from before rosters as that module reads it, and binds none there', async () => {
+    const before = await desk({ tag: sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS })
+    const sign = (raw: `0x${string}`) => launchSigner.signMessage({ message: { raw } })
+    const signed = await sdk.signLaunch(before, signing, good, 1_000_000, 42n, sign)
+    expect(signed.createArgs).toBe(
+      sdk.encodeCreateArgs(
+        { ...signing, name: 'Tide', symbol: 'TIDE', quoteAsset: WRAPPED, tradeParams: sdk.sealedTradeParamsBeforeRosters(TO, 86_400) },
+        42n,
+        BigInt(signed.validUntil),
+      ),
+    )
+    // A wallet that asked for a launch bound to no roster takes it; one that asked for a roster does not.
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, signing, good)).toBe(true)
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, signing, { ...good, roster: 3 })).toBe(false)
+    await expect(sdk.signLaunch(before, signing, { ...good, roster: 3 }, 1_000_000, 42n, sign)).rejects.toThrow('before rosters')
+    await expect(sdk.signLaunch(before, signing, { ...good, roster: 3 }, 1_000_000, 42n, sign)).rejects.toThrow(sdk.LaunchRefused)
+  })
+
+  it('refuses a roster that is not there, and one the creator keeps, before anything is counted', async () => {
+    const here = sdk.makeLaunchSigner(chain(), REGISTRY, SHOAL, { key, signing, perAddress: 1, perHour: 5 })
+    await expect(here.sign('a', { ...good, roster: 9 })).rejects.toThrow('There is no roster 9.')
+    await expect(here.sign('a', { ...good, roster: 4 })).rejects.toThrow('The creator keeps this roster')
+    await expect(here.sign('a', { ...good, roster: 4 })).rejects.toThrow(sdk.LaunchRefused)
+    const old = sdk.makeLaunchSigner(chain({ tag: sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS }), REGISTRY, SHOAL, { key, signing, perAddress: 1, perHour: 5 })
+    await expect(old.sign('a', { ...good, roster: 3 })).rejects.toThrow('before rosters')
+    // None of the refusals used up the one signature this address may have.
+    const signed = await here.sign('a', { ...good, roster: 3 })
+    expect(sdk.isLaunchAskedFor(signed, WRAPPED, signing, { ...good, roster: 3 })).toBe(true)
+    await expect(here.sign('a', { ...good, roster: 3 })).rejects.toThrow(sdk.LaunchLimit)
+  })
+
   it('signs so many an hour for one address and so many in all', () => {
     const b = new sdk.LaunchBudget(2, 3)
     const t = 1_000_000_000
@@ -1004,6 +1101,288 @@ describe('the signer of sealed launches', () => {
     await expect(here.sign('a', good)).rejects.toThrow(sdk.LaunchLimit)
     // Each signature is for a request of its own.
     expect((await here.sign('b', good)).createArgs).not.toBe(signed.createArgs)
+  })
+})
+
+describe('rosters', () => {
+  const ROSTERS = '0x00000000000000000000000000000000000000e1' as Address
+  const KEEPER = '0x00000000000000000000000000000000000000e2' as Address
+  /// A Rosters contract as it is read: roster 1 has `members`, roster 2 is empty, and there is no other.
+  const contract = (members: bigint[], onRead?: (name: string, args: readonly unknown[]) => void) =>
+    ({
+      readContract: async ({ functionName, args = [], address }: { functionName: string; args?: readonly unknown[]; address: Address }) => {
+        if (address !== ROSTERS) throw new Error('no contract there')
+        onRead?.(functionName, args)
+        const id = args[0] as bigint
+        const list = id === 1n ? members : []
+        if (functionName === 'rosterCount') return 2n
+        if (functionName === 'keeperOf') return id === 1n || id === 2n ? KEEPER : zeroAddress
+        if (functionName === 'nameOf') return id === 1n ? 'Early members' : 'Empty'
+        if (functionName === 'sizeOf') return BigInt(list.length)
+        if (functionName === 'rootOf') return list.length === 0 ? 0n : 777n
+        if (functionName === 'wasRootOf') return id === 1n && (args[1] === 777n || args[1] === 555n)
+        if (functionName === 'isMember') return list.includes(args[1] as bigint)
+        if (functionName === 'membersOf') return list.slice(Number(args[1]), Number(args[1] as bigint) + Number(args[2]))
+        throw new Error(`unexpected read ${functionName}`)
+      },
+    }) as unknown as PublicClient
+  const codes = (n: number) => Array.from({ length: n }, (_, i) => BigInt(1000 + i))
+
+  it('reads one roster, and none where there is none', async () => {
+    const c = contract(codes(12))
+    expect(await sdk.readRoster(c, ROSTERS, 1n)).toEqual({ id: 1n, name: 'Early members', keeper: KEEPER, size: 12, root: 777n })
+    expect(await sdk.readRoster(c, ROSTERS, 2n)).toEqual({ id: 2n, name: 'Empty', keeper: KEEPER, size: 0, root: 0n })
+    expect(await sdk.readRoster(c, ROSTERS, 3n)).toBeNull()
+    expect(await sdk.readRoster(c, ROSTERS, 0n)).toBeNull()
+  })
+
+  it('lists every roster, newest first', async () => {
+    const all = await sdk.readRosters(contract(codes(3)), ROSTERS)
+    expect(all.map((r) => r.id)).toEqual([2n, 1n])
+    expect(all.map((r) => r.size)).toEqual([0, 3])
+  })
+
+  it('reads all the codes of a roster in order, a page at a time, up to the size it had at the start', async () => {
+    const members = codes(250)
+    const pages: [bigint, bigint][] = []
+    const c = contract(members, (name, args) => name === 'membersOf' && pages.push([args[1] as bigint, args[2] as bigint]))
+    expect(await sdk.readRosterMembers(c, ROSTERS, 1n, 100)).toEqual(members)
+    expect(pages).toEqual([
+      [0n, 100n],
+      [100n, 100n],
+      [200n, 50n],
+    ])
+    expect(await sdk.readRosterMembers(c, ROSTERS, 2n)).toEqual([])
+    // A roster that grows while it is read: the list is the one of the moment the reading began.
+    const growing = [...members]
+    const g = contract(growing, (name) => name === 'membersOf' && growing.push(BigInt(5000 + growing.length)))
+    expect(await sdk.readRosterMembers(g, ROSTERS, 1n, 100)).toEqual(members)
+  })
+
+  it("says whether a code is on a roster, and whether a root was the roster's", async () => {
+    const c = contract(codes(3))
+    expect(await sdk.isRosterMember(c, ROSTERS, 1n, 1001n)).toBe(true)
+    expect(await sdk.isRosterMember(c, ROSTERS, 1n, 9n)).toBe(false)
+    expect(await sdk.isRosterMember(c, ROSTERS, 2n, 1001n)).toBe(false)
+    expect(await sdk.wasRosterRoot(c, ROSTERS, 1n, 777n)).toBe(true)
+    expect(await sdk.wasRosterRoot(c, ROSTERS, 1n, 778n)).toBe(false)
+    // No list has the root zero: it is never asked.
+    expect(await sdk.wasRosterRoot({} as PublicClient, ROSTERS, 1n, 0n)).toBe(false)
+  })
+
+  /// A wallet and a node that take every call and remember it.
+  const sender = () => {
+    const sent: { functionName: string; args: readonly unknown[] }[] = []
+    const ctx = {
+      rosters: ROSTERS,
+      wallet: {
+        account: { address: KEEPER },
+        writeContract: async (request: { functionName: string; args: readonly unknown[] }) => (sent.push(request), `0x${sent.length.toString(16).padStart(64, '0')}`),
+      },
+      publicClient: {
+        simulateContract: async (call: { functionName: string; args: readonly unknown[] }) => ({ request: call, result: 5n }),
+        waitForTransactionReceipt: async ({ hash }: { hash: string }) => ({ status: 'success', transactionHash: hash }),
+        getTransactionReceipt: async () => ({ logs: [{ address: ROSTERS, topics: ['0x00', `0x${(6).toString(16).padStart(64, '0')}`, '0x00'] }] }),
+      },
+    } as unknown as Parameters<typeof sdk.createRoster>[0]
+    return { ctx, sent }
+  }
+
+  it('opens a roster with a name of 1 to 64 characters, and reads its number from the event', async () => {
+    const { ctx, sent } = sender()
+    expect(await sdk.createRoster(ctx, 'Early members')).toMatchObject({ id: 6n })
+    expect(sent).toEqual([expect.objectContaining({ functionName: 'create', args: ['Early members'] })])
+    await expect(sdk.createRoster(ctx, '')).rejects.toThrow('Give the roster a name')
+    await expect(sdk.createRoster(ctx, 'x'.repeat(65))).rejects.toThrow('at most 64')
+    expect(sdk.rosterNameProblem('x'.repeat(64))).toBeNull()
+    // The contract counts bytes, so a name in another script is shorter than it looks.
+    expect(sdk.rosterNameProblem('é'.repeat(33))).toContain('at most 64')
+    expect(sent.length).toBe(1)
+  })
+
+  it('adds members in calls of at most a hundred, in order', async () => {
+    const { ctx, sent } = sender()
+    const list = codes(250)
+    await sdk.addMembers(ctx, 1n, list)
+    expect(sent.map((c) => c.functionName)).toEqual(['add', 'add', 'add'])
+    expect(sent.map((c) => (c.args[1] as bigint[]).length)).toEqual([100, 100, 50])
+    expect(sent.flatMap((c) => c.args[1] as bigint[])).toEqual(list)
+    expect(sent.every((c) => c.args[0] === 1n)).toBe(true)
+    await expect(sdk.addMembers(ctx, 1n, [])).rejects.toThrow('at least one')
+    expect(sdk.memberBatches(codes(100)).length).toBe(1)
+    expect(sdk.memberBatches(codes(101)).map((b) => b.length)).toEqual([100, 1])
+    expect(sdk.memberBatches([])).toEqual([])
+    expect(sdk.MAX_MEMBERS_PER_CALL).toBe(100)
+    expect(sdk.MAX_ROSTER_MEMBERS).toBe(sdk.MAX_TICKETS)
+  })
+
+  it('gives a round the whole roster in order: what its first transaction carries, and what follows', async () => {
+    const short = await sdk.rosterInvitations(contract(codes(12)), ROSTERS, 1n, 10)
+    expect(short).toEqual({ invitations: codes(12), first: codes(12), more: [] })
+    const long = await sdk.rosterInvitations(contract(codes(250)), ROSTERS, 1n, 10)
+    expect(long.invitations).toEqual(codes(250))
+    expect(long.first).toEqual(codes(250).slice(0, sdk.MAX_INVITATIONS_PER_CALL))
+    expect(long.more.map((b) => b.length)).toEqual([100, 50])
+    expect([...long.first, ...long.more.flat()]).toEqual(codes(250))
+    // As createRound sends a long list: the first call's part, then the rest.
+    expect(sdk.splitInvitations(codes(100)).more).toEqual([])
+    expect(sdk.splitInvitations(codes(101)).more).toEqual([[1100n]])
+  })
+
+  it('says in words why a roster cannot serve a round', async () => {
+    await expect(sdk.rosterInvitations(contract(codes(9)), ROSTERS, 1n, 10)).rejects.toThrow('This roster has 9 members, fewer than the 10 wallets the round needs.')
+    await expect(sdk.rosterInvitations(contract(codes(9)), ROSTERS, 2n, 10)).rejects.toThrow('no members yet')
+    // The first transaction must already carry as many codes as the round needs wallets.
+    await expect(sdk.rosterInvitations(contract(codes(250)), ROSTERS, 1n, 101)).rejects.toThrow('fewer than the 101 wallets')
+    expect(sdk.rosterListProblem(250, 100)).toBeNull()
+    expect(sdk.rosterListProblem(1, 2)).toBe('This roster has 1 member, fewer than the 2 wallets the round needs.')
+    expect(sdk.rosterListProblem(10, 10)).toBeNull()
+  })
+})
+
+describe('a launch bound to a roster, read from the chain', () => {
+  const REGISTRY = '0x00000000000000000000000000000000000000f1' as Address
+  const CORE = '0x00000000000000000000000000000000000000f2' as Address
+  const MODULE = '0x00000000000000000000000000000000000000f3' as Address
+  const ROSTERS = '0x00000000000000000000000000000000000000f4' as Address
+  const TOKEN = '0x00000000000000000000000000000000000000f5' as Address
+  const NOW = 1_000_000n
+  type Listed = { invited?: number; invitations?: number; root?: bigint; creator?: Address }
+  /// A sealed token and the opener's rounds for it, as the chain gives them. The roster has had the roots 777 and 555.
+  const chain = (o: { tag?: string; roster?: bigint; rosterRoot?: bigint; openingRound?: bigint; rounds?: Listed[] } = {}) => {
+    const tag = o.tag ?? sdk.SEALED_OPENING_TAG
+    const rounds = o.rounds ?? []
+    const roundOf = (id: bigint) => {
+      const r = rounds[Number(id) - 1]!
+      return {
+        token: TOKEN,
+        core: CORE,
+        creator: r.creator ?? TO,
+        runner: zeroAddress,
+        quote: zeroAddress,
+        maxPerWallet: 3,
+        minWallets: 10,
+        wallets: 0,
+        commitEnd: NOW + 900n,
+        executeEnd: NOW + 4500n,
+        minTickets: 30,
+        maxTickets: 100,
+        tickets: 0,
+        spent: 0,
+        bought: false,
+        invited: r.invited ?? 0,
+        invitations: r.invitations ?? 0,
+        claimDelay: 3600,
+        parts: 2,
+        partInterval: 3600,
+        boughtAt: 0n,
+        ticketSize: 1n,
+        minTokensPerTicket: 1n,
+        tokensPerTicket: 0n,
+        backPerTicket: 0n,
+      }
+    }
+    return {
+      getBlock: async () => ({ timestamp: NOW }),
+      readContract: async ({ functionName, args = [], address }: { functionName: string; args?: readonly unknown[]; address: Address }) => {
+        if (functionName === 'openFourCore') return CORE
+        if (functionName === 'tokens') return Object.assign(Array(20).fill(0n), { 12: MODULE, 17: true })
+        if (address === MODULE) {
+          if (functionName === 'descriptor') return ['0x0000000000000000', tag, '5.0.0']
+          if (functionName === 'shoal') return SHOAL
+          if (functionName === 'opener') return TO
+          if (functionName === 'sealedUntil') return NOW + 86_400n
+          if (functionName === 'openingRound') return o.openingRound ?? 0n
+          if (functionName === 'opened') return false
+          // The module from before rosters has none of the three.
+          if (tag !== sdk.SEALED_OPENING_TAG) throw new Error(`the module has no ${functionName}`)
+          if (functionName === 'roster') return o.roster ?? 0n
+          if (functionName === 'rosterRoot') return o.rosterRoot ?? 0n
+          if (functionName === 'rosters') return ROSTERS
+        }
+        if (functionName === 'roundCount') return BigInt(rounds.length)
+        if (functionName === 'roundOf') return roundOf(args[0] as bigint)
+        if (functionName === 'stateOf') return 1
+        if (functionName === 'invitationTreeOf') return [rounds[Number(args[0]) - 1]!.root ?? 0n, 4n, 13n]
+        if (functionName === 'wasRootOf' && address === ROSTERS) return args[0] === 3n && (args[1] === 777n || args[1] === 555n)
+        throw new Error(`unexpected read ${functionName}`)
+      },
+    } as unknown as PublicClient
+  }
+
+  it('reads the roster a token is bound to, and none for a token from before rosters', async () => {
+    const bound = await sdk.readSealedLaunch(chain({ roster: 3n, rosterRoot: 777n, openingRound: 1n }), REGISTRY, TOKEN, SHOAL)
+    expect(bound).toMatchObject({ roster: 3n, rosterRoot: 777n, rosters: ROSTERS, rules: true, endRule: true, opener: TO })
+    expect(await sdk.readSealedLaunch(chain(), REGISTRY, TOKEN, SHOAL)).toMatchObject({ roster: 0n, rosterRoot: 0n, rosters: ROSTERS })
+    // The module of the tokens launched before rosters answers nothing about one: read as bound to none, with every rule on terms.
+    const before = await sdk.readSealedLaunch(chain({ tag: sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS }), REGISTRY, TOKEN, SHOAL)
+    expect(before).toMatchObject({ roster: 0n, rosterRoot: 0n, rosters: null, rules: true, endRule: true })
+    expect(await sdk.readSealedLaunch(chain({ tag: sdk.SEALED_OPENING_TAG_BEFORE_END_RULE }), REGISTRY, TOKEN, SHOAL)).toMatchObject({
+      roster: 0n,
+      rosters: null,
+      rules: true,
+      endRule: false,
+    })
+    expect(await sdk.readSealedLaunch(chain({ tag: sdk.SEALED_OPENING_TAG_BEFORE_RULES }), REGISTRY, TOKEN, SHOAL)).toMatchObject({
+      roster: 0n,
+      rosters: null,
+      rules: false,
+      endRule: false,
+    })
+    expect(await sdk.readSealedLaunch(chain({ tag: 'module.trade.other' }), REGISTRY, TOKEN, SHOAL)).toBeNull()
+  })
+
+  it('says in words why a round does not carry the roster', () => {
+    expect(sdk.rosterRuleBroken(3n, { invited: 0, invitations: 12 }, 777n, true)).toBeNull()
+    expect(sdk.rosterRuleBroken(3n, { invited: 2, invitations: 12 }, 777n, true)).toBe(
+      'This token is bound to roster 3: its opening round must invite no wallet by address, and this round invites 2.',
+    )
+    expect(sdk.rosterRuleBroken(3n, { invited: 0, invitations: 0 }, 0n, false)).toContain('this round has none')
+    expect(sdk.rosterRuleBroken(3n, { invited: 0, invitations: 13 }, 888n, false)).toContain("exactly the roster's codes in the roster's order")
+  })
+
+  it('takes a round that carries the roster as the one that can be named', async () => {
+    const launch = await sdk.readLaunch(chain({ roster: 3n, rounds: [{ invitations: 12, root: 777n }] }), REGISTRY, SHOAL, TOKEN)
+    expect(launch?.candidate?.id).toBe(1n)
+    expect(launch?.unfit).toBeNull()
+    // A list that was the roster's before it grew is still the roster's.
+    const earlier = await sdk.readLaunch(chain({ roster: 3n, rounds: [{ invitations: 10, root: 555n }] }), REGISTRY, SHOAL, TOKEN)
+    expect(earlier?.candidate?.id).toBe(1n)
+  })
+
+  it('finds a round unfit that invites by address, has no codes, or carries another list', async () => {
+    const unfit = async (r: Listed) => {
+      const launch = await sdk.readLaunch(chain({ roster: 3n, rounds: [r] }), REGISTRY, SHOAL, TOKEN)
+      expect(launch?.candidate).toBeNull()
+      return launch?.unfit
+    }
+    expect(await unfit({ invited: 1, invitations: 12, root: 777n })).toMatchObject({ round: { id: 1n }, why: expect.stringContaining('must invite no wallet by address') })
+    expect(await unfit({})).toMatchObject({ why: expect.stringContaining('this round has none') })
+    expect(await unfit({ invitations: 13, root: 888n })).toMatchObject({ why: expect.stringContaining("exactly the roster's codes") })
+    // The newest round is unfit and an older one carries the roster: the older one can be named.
+    const both = await sdk.readLaunch(
+      chain({
+        roster: 3n,
+        rounds: [
+          { invitations: 12, root: 777n },
+          { invitations: 13, root: 888n },
+        ],
+      }),
+      REGISTRY,
+      SHOAL,
+      TOKEN,
+    )
+    expect(both?.candidate?.id).toBe(1n)
+    expect(both?.unfit?.round.id).toBe(2n)
+  })
+
+  it('asks nothing of the list where the token is bound to no roster', async () => {
+    const free = await sdk.readLaunch(chain({ rounds: [{ invited: 3, invitations: 13, root: 888n }] }), REGISTRY, SHOAL, TOKEN)
+    expect(free?.candidate?.id).toBe(1n)
+    expect(free?.unfit).toBeNull()
+    const before = await sdk.readLaunch(chain({ tag: sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS, rounds: [{ invited: 3 }] }), REGISTRY, SHOAL, TOKEN)
+    expect(before?.candidate?.id).toBe(1n)
+    expect(await sdk.readRosterRuleBroken({} as PublicClient, SHOAL, { roster: 0n, rosters: null }, { id: 1n, invited: 3, invitations: 0 })).toBeNull()
   })
 })
 

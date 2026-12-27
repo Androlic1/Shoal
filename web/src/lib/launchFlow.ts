@@ -109,6 +109,9 @@ export type RoundTerms = {
   /// Private invitations, as decimal numbers.
   invitations: string[]
   runner?: Address
+  /// The roster the launch is bound to, by its number: the round is then opened with the roster's codes, read
+  /// from the chain when it is opened, and with no list of its own.
+  roster?: number
 }
 
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
@@ -131,6 +134,9 @@ export function readTerms(text: string | null | undefined): RoundTerms | null {
   if (!Array.isArray(v.invited) || !v.invited.every(isAddr)) return null
   if (!Array.isArray(v.invitations) || !v.invitations.every((c) => typeof c === 'string' && /^\d+$/.test(c))) return null
   if (v.runner !== undefined && !isAddr(v.runner)) return null
+  if (v.roster !== undefined && !(isCount(v.roster) && v.roster > 0 && Number.isSafeInteger(v.roster))) return null
+  // A round for a roster's members has no list of its own.
+  if (v.roster !== undefined && (v.invited.length > 0 || v.invitations.length > 0)) return null
   const slip = v.slip as number
   if (slip >= 100 || (v.parts as number) < 1) return null
   return {
@@ -148,6 +154,7 @@ export function readTerms(text: string | null | undefined): RoundTerms | null {
     invited: v.invited as Address[],
     invitations: v.invitations as string[],
     ...(v.runner !== undefined ? { runner: v.runner as Address } : {}),
+    ...(v.roster !== undefined ? { roster: v.roster as number } : {}),
   }
 }
 

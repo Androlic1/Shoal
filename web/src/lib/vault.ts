@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import type { Address, Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
-import { parseVault, randomVault, vaultFromSignature, vaultMessage, type Vault } from '../../../sdk/src/keys'
+import { invitationCode, invitationIdentity, parseVault, randomVault, vaultFromSignature, vaultMessage, type Vault } from '../../../sdk/src/keys'
 import { network } from '../config'
 import type { Session } from './wallet'
 
@@ -56,6 +56,17 @@ export async function obtainVault(session: Session): Promise<Vault> {
   const vault = vaultFromSignature(signature, network.chainId, network.shoal)
   saveVault(session.address, vault)
   return vault
+}
+
+/// The private invitation a ticket key stands for: the commitment a list carries, and the code a person sends for it.
+export function invitationOf(vault: Vault): { commitment: bigint; code: string } {
+  const commitment = invitationIdentity(vault).commitment
+  return { commitment, code: invitationCode(commitment) }
+}
+
+/// The session's own invitation, from its ticket key: the stored one, or a new one from a wallet signature.
+export async function obtainInvitation(session: Session): Promise<{ commitment: bigint; code: string }> {
+  return invitationOf(await obtainVault(session))
 }
 
 export function newRandomVault(address: Address): Vault {

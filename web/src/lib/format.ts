@@ -84,6 +84,12 @@ export function reason(e: unknown): string {
     CoreErrTradeRejected: 'OpenFour refused the trade. If the token was launched sealed, only its opening round can buy until the seal ends.',
     CoreErrBudgetNotExecutable:
       'OpenFour found nothing it may buy for this budget. If the token was launched sealed, only its opening round can buy until the seal ends.',
+    OpeningRoundInvitesByAddress: 'This round cannot be the opening round: the token is bound to a roster, and its opening round may invite no wallet by address.',
+    OpeningRoundIsNotTheRoster: 'This round cannot be the opening round: the token is bound to a roster, and the round must carry exactly the roster\u2019s codes in the roster\u2019s order.',
+    NotTheKeeper: 'Only the keeper of this roster can add members to it.',
+    NoSuchRoster: 'There is no roster with this number.',
+    BadName: 'A roster\u2019s name is 1 to 64 characters.',
+    BadMemberCount: 'A roster takes 1 to 100 codes in one go, and 4,095 in all.',
     BadInviteCount: 'Name between 1 and 300 wallets in one go.',
     TooFewInvited: 'The list names fewer wallets than the round needs to make its buy.',
     ClaimsNotOpen: 'This round keeps its shares for a while after the buy, and that time has not passed yet.',

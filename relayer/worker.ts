@@ -16,7 +16,8 @@
 //
 // With the secret LAUNCH_SIGNER_KEY, on a test network whose OpenFour Core takes that key's signature, it signs
 // the creation of a sealed launch when asked (`/launch-signature`): this deployment's SealedOpening preset and
-// amounts, with the wallet that will send it as opener, and nothing else. See relayer/server.ts.
+// amounts, with the wallet that will send it as opener, bound to the roster the request names if it names one, and
+// nothing else. See relayer/server.ts.
 //
 //   npx wrangler deploy --config relayer/wrangler.toml
 //   npx wrangler secret put RELAYER_KEY --config relayer/wrangler.toml

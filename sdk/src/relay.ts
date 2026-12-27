@@ -491,7 +491,9 @@ export class RelayerClient {
 
   /// Asks the relayer to sign the creation of a sealed launch for `creator`. Only a relayer whose info says it signs launches.
   async launchSignature(req: LaunchRequest): Promise<SignedLaunch> {
-    const r = await fetch(`${this.base}/launch-signature`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) })
+    // A launch bound to no roster is asked for without the word, as before rosters, so that a service from before them still answers.
+    const { roster, ...plain } = req
+    const r = await fetch(`${this.base}/launch-signature`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(roster ? req : plain) })
     const body = (await r.json().catch(() => ({}))) as Partial<SignedLaunch> & { error?: string }
     if (!r.ok || typeof body.createArgs !== 'string' || typeof body.signature !== 'string' || typeof body.signer !== 'string' || typeof body.validUntil !== 'number')
       throw new Error(body.error ?? `The relayer answered ${r.status}.`)

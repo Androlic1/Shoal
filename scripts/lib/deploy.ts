@@ -48,3 +48,24 @@ export async function deployShoal(publicClient: PublicClient, wallet: WalletClie
   const shoal = await put('Shoal', [registry, verifier.address], { PoseidonT3: POSEIDON_T3 })
   return { poseidon: POSEIDON_T3, verifier: verifier.address, shoal: shoal.address, block: shoal.block, hashes }
 }
+
+/// Deploys one contract and returns its address.
+async function put(publicClient: PublicClient, wallet: WalletClient, name: string, args: unknown[], libraries: Record<string, Address> = {}): Promise<Address> {
+  const a = artifact(name)
+  const hash = await wallet.deployContract({ abi: a.abi, bytecode: link(a, libraries), args, account: wallet.account!, chain: wallet.chain } as never)
+  const receipt = await publicClient.waitForTransactionReceipt({ hash })
+  if (receipt.status !== 'success' || !receipt.contractAddress) throw new Error(`Deploying ${name} failed.`)
+  return receipt.contractAddress
+}
+
+/// Deploys Rosters, linked to the same PoseidonT3 library as Shoal.
+export async function deployRosters(publicClient: PublicClient, wallet: WalletClient): Promise<Address> {
+  const code = await publicClient.getCode({ address: POSEIDON_T3 })
+  if (!code || code === '0x') throw new Error(`PoseidonT3 is not deployed at ${POSEIDON_T3} on this chain.`)
+  return put(publicClient, wallet, 'Rosters', [], { PoseidonT3: POSEIDON_T3 })
+}
+
+/// Deploys the SealedOpening module's implementation, bound for good to this Shoal and these Rosters.
+export async function deploySealedOpening(publicClient: PublicClient, wallet: WalletClient, shoal: Address, rosters: Address): Promise<Address> {
+  return put(publicClient, wallet, 'SealedOpening', [shoal, rosters])
+}

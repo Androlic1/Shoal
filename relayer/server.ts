@@ -27,7 +27,9 @@
 // (POST /launch-signature): a creation with this deployment's SealedOpening
 // preset and amounts, whose opener is the wallet that will send it, and
 // nothing else. It writes what it signs itself, from a name, a symbol, a
-// sealed time and that wallet's address. The key signs and holds nothing.
+// sealed time, that wallet's address and, if the request names one, the
+// number of a roster the launch is bound to; it refuses a roster that does
+// not exist or that the wallet keeps. The key signs and holds nothing.
 //   [LAUNCH_SIGNER_KEY=0x...] [LAUNCH_PRESET_ID=...] [LAUNCH_MAX_SUPPLY=...] [LAUNCH_SALE_AMOUNT=...] [LAUNCH_RAISE_AMOUNT=...]
 //   [LAUNCHES_PER_ADDRESS=3] [LAUNCHES_PER_HOUR=20] [LOCAL_COPY=1 for a private copy of a chain that keeps its id]
 //

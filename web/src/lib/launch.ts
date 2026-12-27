@@ -2,6 +2,7 @@ import { parseUnits, type Address, type WalletClient } from 'viem'
 import * as actions from '../../../sdk/src/actions'
 import { estimateOpeningBuy, readLaunch } from '../../../sdk/src/launch'
 import { estimateBuy, readSealedLaunch } from '../../../sdk/src/openfour'
+import { rosterInvitations } from '../../../sdk/src/rosters'
 import { readToken } from '../../../sdk/src/round'
 import { network } from '../config'
 import { publicClient } from './chain'
@@ -82,14 +83,20 @@ export function dropTerms(token: string): void {
   }
 }
 
-/// The terms in plain sentences, to be read before the button that fixes them.
-export function termsInWords(t: RoundTerms): string[] {
+/// The terms in plain sentences, to be read before the button that fixes them. `members` is how many members the
+/// terms' roster has now, where the round is for a roster and that is known.
+export function termsInWords(t: RoundTerms, members?: number): string[] {
   const tickets = (n: number) => `${n} ticket${n === 1 ? '' : 's'}`
   const listed = [
     t.invited.length > 0 && `${t.invited.length} wallet${t.invited.length === 1 ? '' : 's'}`,
     t.invitations.length > 0 && `${t.invitations.length} private code${t.invitations.length === 1 ? '' : 's'}`,
   ].filter(Boolean)
-  const who = listed.length > 0 ? `Only the ${listed.join(' and ')} you invited can take tickets` : 'Any wallet can take tickets'
+  const who =
+    t.roster !== undefined
+      ? `Only the ${members !== undefined ? `${members} ` : ''}members of roster ${t.roster} can take tickets`
+      : listed.length > 0
+        ? `Only the ${listed.join(' and ')} you invited can take tickets`
+        : 'Any wallet can take tickets'
   const needs = t.minWallets > 0 ? `at least ${t.minWallets} different wallets take ${tickets(t.minTickets)} or more` : `${tickets(t.minTickets)} or more are taken`
   const cap = t.maxPerWallet > 0 ? `at most ${tickets(t.maxPerWallet)} per wallet` : 'no limit per wallet'
   const release = t.parts > 1 ? `Shares are released in ${t.parts} parts, ${span(t.partInterval)} apart` : 'Shares are released in one part'
@@ -142,6 +149,10 @@ export async function openChosenRound(wallet: WalletClient, token: Address, t: R
   const commitEnd = (await publicClient.getBlock()).timestamp + BigInt(t.sale)
   const executeEnd = commitEnd + BigInt(BUY_TIME)
   if (executeEnd > sealed.sealedUntil) throw new Error('The sale would not close, and the buy be made, before the token stops being sealed. Pick a shorter sale.')
+  // A token bound to a roster takes only a round that carries the roster's codes, in the roster's order, and no wallet by address.
+  // The chain says which roster; the list is read now, so it is the roster's whole list of this moment.
+  const bound = sealed.roster !== 0n && sealed.rosters ? await rosterInvitations(publicClient, sealed.rosters, sealed.roster, t.minWallets) : null
+  if (!bound && t.roster !== undefined) throw new Error(`The terms were chosen for roster ${t.roster}, and this token is bound to none.`)
   return actions.createRound(
     { publicClient, wallet, shoal: network.shoal },
     {
@@ -158,8 +169,8 @@ export async function openChosenRound(wallet: WalletClient, token: Address, t: R
       claimDelay: t.claimDelay,
       parts: t.parts,
       partInterval: t.parts > 1 ? t.partInterval : 0,
-      invited: t.invited,
-      invitations: t.invitations.map((c) => BigInt(c)),
+      invited: bound ? [] : t.invited,
+      invitations: bound ? bound.invitations : t.invitations.map((c) => BigInt(c)),
     },
   )
 }

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { invitationCode, invitationIdentity, invitationSeed } from '../../../sdk/src/keys'
+import { invitationSeed } from '../../../sdk/src/keys'
 import { WalletModal } from '../components/Header'
 import { Busy, Copy, useToast } from '../components/ui'
+import { network } from '../config'
 import { reason } from '../lib/format'
-import { obtainVault, useVault } from '../lib/vault'
+import { invitationOf, obtainVault, useVault } from '../lib/vault'
 import { useWallet } from '../lib/wallet'
 
 /// A private invitation, from the invited person's side: the code they send
@@ -17,7 +18,7 @@ export function InvitePage() {
   const [busy, setBusy] = useState(false)
   const [showKey, setShowKey] = useState(false)
   useEffect(() => setShowKey(false), [session?.address])
-  const code = vault ? invitationCode(invitationIdentity(vault).commitment) : null
+  const code = vault ? invitationOf(vault).code : null
 
   return (
     <div className="stack-l">
@@ -99,6 +100,11 @@ export function InvitePage() {
             <li>
               <b>The same code works in every round.</b> Two openers who compare lists can see they invited the same person.
             </li>
+            {network.rosters && (
+              <li>
+                <b>The same code puts you on a roster.</b> Send it to a <a href="#/rosters">roster's</a> keeper, and you can take tickets in the launches bound to it.
+              </li>
+            )}
             <li>
               <b>The wallet that pays is public,</b> as for every ticket. Which address later holds the tokens is not.
             </li>

@@ -11,6 +11,7 @@ import { DisclosePage } from './pages/Disclose'
 import { InvitePage } from './pages/Invite'
 import { LaunchPage } from './pages/Launch'
 import { PassPage } from './pages/Pass'
+import { RosterPage, RostersPage } from './pages/Rosters'
 import { RoundPage } from './pages/Round'
 
 function useRoute(): string {
@@ -49,6 +50,9 @@ function Page({ route }: { route: string }) {
   const forRound = /^\/(pass|disclose)(?:\/(\d{1,12}))?$/.exec(route)
   if (forRound) return forRound[1] === 'pass' ? <PassPage key={route} round={forRound[2] ?? ''} /> : <DisclosePage key={route} round={forRound[2] ?? ''} />
   if (route === '/invite') return <InvitePage />
+  if (route === '/rosters') return <RostersPage />
+  const roster = /^\/roster\/([1-9]\d{0,11})$/.exec(route)
+  if (roster) return <RosterPage key={roster[1]} id={BigInt(roster[1]!)} />
   if (route === '/how') return <How />
   if (route === '/demo') return <DemoPage />
   if (route === '/') return <Home />
@@ -80,6 +84,7 @@ export function App() {
             <nav className="foot-links" aria-label="More">
               <a href="#/launch">Sealed launch</a>
               <a href="#/invite">Invitations</a>
+              <a href="#/rosters">Rosters</a>
               <a href="#/pass">Backer pass</a>
               <a href="#/disclose">Disclose a ticket</a>
             </nav>

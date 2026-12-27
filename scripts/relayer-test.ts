@@ -12,6 +12,7 @@ const RPC = process.env.RPC ?? 'http://127.0.0.1:8547'
 const net = JSON.parse(readFileSync(new URL('../web/src/deployments/local.generated.json', import.meta.url), 'utf8')) as {
   chainId: number
   shoal: Address
+  rosters: Address
   registry: Address
   tokens: { address: Address }[]
   demo: { relayerKey: Hex; wallets: Hex[] }
@@ -632,6 +633,10 @@ try {
         ['a sealed time that is not a whole number', { ...good, sealedFor: 3600.5 }, /sealed time/],
         ["creation arguments of the sender's own", { ...good, createArgs: '0x1234' }, /nothing else/],
         ["a preset of the sender's choosing", { ...good, presetId: '1' }, /nothing else/],
+        ['a roster named by anything but its number', { ...good, roster: '1' }, /roster/],
+        ['a roster below zero', { ...good, roster: -1 }, /roster/],
+        ["a Rosters contract of the sender's choosing", { ...good, roster: 1, rosters: net.shoal }, /nothing else/],
+        ['a roster that does not exist', { ...good, roster: 987_654 }, /no roster 987654/],
         ['a body that is not a request', [good], /must name/],
       ]
       for (const [what, body, reason] of refusals) {
@@ -698,6 +703,36 @@ try {
         () => 'refused',
       )
       check('One signature makes one token', again === 'refused')
+      // ---- a launch bound to a roster: the request names it by its number, and the signature covers it
+      {
+        const keeper = privateKeyToAccount(generatePrivateKey())
+        await testClient.setBalance({ address: keeper.address, value: 10n ** 17n })
+        const kept = { publicClient, wallet: createWalletClient({ account: keeper, chain, transport: http(RPC) }), rosters: net.rosters }
+        const roster = Number((await sdk.createRoster(kept, 'Signed for')).id)
+        const mine = Number((await sdk.createRoster({ publicClient, wallet, rosters: net.rosters }, "The creator's own")).id)
+        const own = await ask(at, { ...good, symbol: 'OWN', roster: mine })
+        const ownSaid = await why(own)
+        check('It does not sign a launch bound to a roster its creator keeps', own.status === 400 && /keeps this roster/.test(ownSaid), ownSaid)
+        const asked = { ...good, symbol: 'REEFR', roster }
+        const bound = await signerClient.launchSignature(asked)
+        check(
+          'A request that names a roster is signed with it, and with no other',
+          sdk.isLaunchAskedFor(bound, terms.wrappedNative, signing, asked) &&
+            !sdk.isLaunchAskedFor(bound, terms.wrappedNative, signing, { ...asked, roster: mine }) &&
+            !sdk.isLaunchAskedFor(bound, terms.wrappedNative, signing, { ...good, symbol: 'REEFR' }) &&
+            !sdk.isLaunchAskedFor(signed, terms.wrappedNative, signing, { ...good, roster }),
+        )
+        const madeBound = await sdk.sendCreation({ publicClient, wallet }, terms.core, bound.createArgs, bound.signature)
+        const sealed = await sdk.readSealedLaunch(publicClient, net.registry, madeBound.token, net.shoal)
+        check(
+          'The token created with it is bound to that roster, and the one created without is bound to none',
+          sealed !== null && sealed.roster === BigInt(roster) && sealed.rosters?.toLowerCase() === net.rosters.toLowerCase() && launch !== null && launch.sealed.roster === 0n,
+        )
+        // Asked for with roster 0, as an earlier page or script would ask without the word: the same creation as with none.
+        const none = await ask(at, { ...good, symbol: 'REEFN', roster: 0 })
+        const noneBody = (await none.json()) as sdk.SignedLaunch
+        check('Roster 0 is no roster', none.status === 200 && sdk.isLaunchAskedFor(noneBody, terms.wrappedNative, signing, { ...good, symbol: 'REEFN' }))
+      }
       {
         const each = 'http://127.0.0.1:8815'
         const first = [(await ask(each, good)).status, (await ask(each, { ...good, symbol: 'B' })).status]

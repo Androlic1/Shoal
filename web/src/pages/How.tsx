@@ -43,6 +43,12 @@ export function How() {
           A token created on OpenFour with Shoal's module, <code>SealedOpening</code>, cannot be bought or sold by anyone, its creator included, until the one round its creator
           named has made the first buy. The choice is made once and cannot be changed. If that round never buys, the token opens to everyone when the sealed time runs out.
         </p>
+        <p className="muted" data-testid="how-rosters">
+          The list of a launch's first buyers need not be the launcher's own. A <a href="#/rosters">roster</a> is a public list of invitation codes kept by one address, which only
+          grows. A sealed token can be bound to one when it is created, for good, if its creator does not keep it: its opening round must then carry exactly the roster's codes and
+          no wallet by address, and the token refuses the round's buy if the creator adds anyone afterwards. Members take tickets with a proof that they hold one of the codes, each
+          from one wallet, and the chain does not learn which member paid.
+        </p>
         <p className="small muted">
           <a href="#/launch">Start a sealed launch</a>
           {network.launchRound !== undefined && (

@@ -14,6 +14,8 @@ export type Network = {
   registry: Address
   verifier: Address
   shoal: Address
+  /// The Rosters contract, where one is deployed for this Shoal. Without it rosters are not offered on this network.
+  rosters?: Address
   /// OpenFour tokens offered in the "open a round" form.
   tokens: { address: Address; note: string }[]
   /// The round that was the opening round of a sealed launch on this network, if one was run.
