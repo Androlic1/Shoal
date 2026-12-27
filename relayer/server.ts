@@ -43,6 +43,7 @@ import {
   after,
   ClaimsNotOpen,
   afterFailure,
+  alreadyPaid,
   MAX_HOLD_AHEAD,
   quoteSpend,
   randomDelay,
@@ -138,6 +139,8 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
 
   // Requests held to be sent later, by a handle only their sender knows.
   const held = new Map<string, Held>()
+  /// Requests given up on after the network failed them, kept so that a later question can find them paid on the chain.
+  const givenUp = new Map<string, RelayRequest>()
   const MAX_HELD = 500
   const tried = new Map<string, number>()
   const buyTimes: number[] = []
@@ -178,8 +181,22 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
     if (req.method === 'OPTIONS') return reply(204, {})
     if (req.method === 'GET' && path === '/info') return void launches.open().then((signsLaunches) => reply(200, { ...info, signsLaunches }))
     if (req.method === 'GET' && path === '/held') {
-      const h = held.get(new URLSearchParams(query).get('id') ?? '')
-      return h ? reply(200, h) : reply(404, { error: 'No such held request.' })
+      const handle = new URLSearchParams(query).get('id') ?? ''
+      const h = held.get(handle)
+      if (!h) return reply(404, { error: 'No such held request.' })
+      // A request given up on after the network failed it may have gone out all the same, and been mined later.
+      const lost = h.state === 'dropped' ? givenUp.get(handle) : undefined
+      if (!lost) return reply(200, h)
+      return void alreadyPaid(ctx, lost)
+        .catch(() => false)
+        .then((paid) => {
+          if (paid) {
+            givenUp.delete(handle)
+            delete h.error
+            h.state = 'sent'
+          }
+          reply(200, h)
+        })
     }
     const who = req.socket.remoteAddress ?? 'unknown'
     if (req.method === 'GET' && path === '/quote') {
@@ -312,6 +329,7 @@ export async function startRelayer(o: RelayerOptions, port: number): Promise<{ s
                     const then = await afterFailure(ctx, body, e, fails + 1)
                     if (then === 'sent') return void Object.assign(entry, { state: 'sent' })
                     if (then === 'again') return after(15_000, () => void send(triesLeft, fails + 1))
+                    if (!(e instanceof RelayRefused)) givenUp.set(handle, body)
                     Object.assign(entry, { state: 'dropped', error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' })
                   },
                 )

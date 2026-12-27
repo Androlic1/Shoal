@@ -28,6 +28,7 @@ import { privateKeyToAccount } from 'viem/accounts'
 import {
   ClaimsNotOpen,
   afterFailure,
+  alreadyPaid,
   MAX_HOLD_AHEAD,
   quoteSpend,
   randomDelay,
@@ -217,6 +218,11 @@ export class Relayer extends DurableObject<Env> {
       const id = url.searchParams.get('id') ?? ''
       const h = /^[0-9a-f]{32}$/.test(id) ? await this.ctx.storage.get<Kept>(`held:${id}`) : undefined
       if (!h) return reply(404, { error: 'No such held request.' })
+      // A request given up on after the network failed it may have gone out all the same, and been mined later.
+      if (h.state === 'dropped' && h.body && (await alreadyPaid(made.ctx, h.body).catch(() => false))) {
+        await this.ctx.storage.put(`held:${id}`, { state: 'sent', by: h.by, due: h.due } satisfies Kept)
+        return reply(200, { state: 'sent', by: h.by })
+      }
       return reply(200, { state: h.state, by: h.by, ...(h.hash ? { hash: h.hash } : {}), ...(h.error ? { error: h.error } : {}) })
     }
     const who = request.headers.get('cf-connecting-ip') ?? 'unknown'
@@ -358,7 +364,9 @@ export class Relayer extends DurableObject<Env> {
             const then = await afterFailure(ctx, body, e, fails)
             if (then === 'sent') return { state: 'sent', by: h.by, due: h.due }
             if (then === 'again') return { ...h, due: Date.now() + AGAIN_AFTER, fails }
-            return { state: 'dropped', by: h.by, due: h.due, error: e instanceof RelayRefused ? e.message : 'The relayer could not send this request.' }
+            return e instanceof RelayRefused
+              ? { state: 'dropped', by: h.by, due: h.due, error: e.message }
+              : { state: 'dropped', by: h.by, due: h.due, body, error: 'The relayer could not send this request.' }
           },
         )
         await this.ctx.storage.put(key, done)

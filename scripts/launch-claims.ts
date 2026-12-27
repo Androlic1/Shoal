@@ -119,7 +119,15 @@ check(
 let states: sdk.Held[] = []
 for (;;) {
   states = []
-  for (const h of crowd.handed) states.push(await patient(() => client.held(h.held)))
+  for (const h of crowd.handed) {
+    // A relayer forgets a request some time after sending it. One it no longer knows counts as sent only if the claim's address was paid.
+    const state = await patient(() => client.held(h.held)).catch(async (e: Error) => {
+      if (!/No such held request/.test(e.message)) throw e
+      const paid = h.moved !== undefined || (await publicClient.readContract({ address: round.token, abi: erc20Abi, functionName: 'balanceOf', args: [h.to] })) > 0n
+      return { id: h.held, by: 0, state: paid ? 'sent' : 'dropped', ...(paid ? {} : { error: 'forgotten by the relayer and not paid' }) } as sdk.Held
+    })
+    states.push(state)
+  }
   const waiting = states.filter((x) => x.state === 'waiting').length
   console.log(`${new Date().toISOString()} sent ${states.filter((x) => x.state === 'sent').length}, waiting ${waiting}`)
   if (waiting === 0) break
