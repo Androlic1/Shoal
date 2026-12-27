@@ -1716,20 +1716,15 @@ try {
     await page.waitForFunction(() => Number(document.querySelector('[data-testid="tickets-sold"]')?.textContent) === 1)
     check('And takes a ticket in the launch bound to the roster', true)
 
-    // On the test network, which has no Rosters contract, both pages say so. No node is asked.
+    // The test network has a Rosters contract, so its pages offer rosters. No node is asked.
     const other = await browser.newContext({ viewport: { width: 1440, height: 900 } })
     await other.route(/^https:/, (r) => r.abort())
     const there = await other.newPage()
-    const absent = []
-    for (const route of ['/rosters', '/roster/1']) {
-      await there.goto(`${URL_}/?net=bscTestnet#${route}`)
-      await there.getByTestId('rosters-unavailable').waitFor()
-      absent.push((await there.getByTestId('rosters-unavailable').innerText()).replace(/\s+/g, ' '))
-    }
+    await there.goto(`${URL_}/?net=bscTestnet#/rosters`)
+    await there.getByTestId('rosters-intro').waitFor()
     check(
-      'Where the network has no Rosters contract, both pages say that rosters are not deployed there',
-      absent.every((t) => /^Rosters are not deployed on .+ This network has no Rosters contract/.test(t)) && (await there.getByTestId('roster-open').count()) === 0,
-      absent[0],
+      'On the test network, which has a Rosters contract, the page offers rosters and does not say they are missing',
+      (await there.getByTestId('rosters-unavailable').count()) === 0 && (await there.getByTestId('roster-name').count()) === 1,
     )
     await other.close()
     await useDemo(0)
