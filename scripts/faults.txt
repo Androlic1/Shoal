@@ -201,8 +201,8 @@ new:
 fault: late-round-reported-as-fit
 file: SealedOpening.sol
 what: meetsOpeningRules says yes to a round that can buy after the seal ends
-old: && r.executeEnd <= sealedUntil;
-new: ;
+old: && _lastPartAfter(r) >= MIN_RELEASE_TIME && r.executeEnd <= sealedUntil
+new: && _lastPartAfter(r) >= MIN_RELEASE_TIME
 
 fault: quote-follows-the-price-paid-back
 file: sdk/src/relay.ts
