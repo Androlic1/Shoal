@@ -17,7 +17,7 @@ import {ModuleMeta, Preset, InitParams, CreateArgs, IRegistryAdmin, ICoreAdmin} 
 /// proofs are checked for real in Proofs.t.sol. Runs when BSC_RPC_URL is set.
 contract RosterForkTest is Test {
     address constant REGISTRY = 0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94;
-    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v5");
+    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v6");
     uint256 constant PRESET = 880_000_000_002;
     uint256 constant SIZE = 0.002 ether;
 

@@ -858,7 +858,8 @@ let rosterRound = 0n
   check('Nor to a roster that does not exist', nowhere !== null, first(nowhere))
 
   const SIZE_R = parseEther('0.002')
-  const MOST = 36
+  // Room for the thirteen members the roster comes to, at three tickets each.
+  const MOST = 39
   const ours = { publicClient, wallet: opener, shoal }
   const moduleErrors = (e: Error | null) => e?.message ?? ''
   /// A token bound to the roster, and its price for a full round, asked as if the seal were over.
@@ -878,8 +879,9 @@ let rosterRound = 0n
       maxTickets: MOST,
       maxPerWallet: 3,
       minWallets: 10,
-      commitEnd: t + 600n,
-      executeEnd: t + 600n + 3600n,
+      // A round for a roster sells for ten minutes after it is named.
+      commitEnd: t + 900n,
+      executeEnd: t + 900n + 3600n,
       claimDelay: 0,
       parts: 2,
       partInterval: 3600,
@@ -896,7 +898,7 @@ let rosterRound = 0n
     }
   }
   const close = async () => {
-    await test.increaseTime({ seconds: 605 })
+    await test.increaseTime({ seconds: 905 })
     await test.mine({ blocks: 1 })
   }
 
@@ -945,7 +947,7 @@ let rosterRound = 0n
         /OpeningRoundIsNotTheRoster/.test(moduleErrors(notTheList)) &&
         launch?.candidate === null &&
         launch.unfit?.round.id === padded.id &&
-        /exactly the roster's codes/.test(launch.unfit.why),
+        /every code the roster has now/.test(launch.unfit.why),
       first(notTheList),
     )
     const round = await sdk.createRound(ours, { ...terms, invitations: list.invitations })
@@ -999,6 +1001,32 @@ let rosterRound = 0n
     const { token, sealed, quote } = await launchToken('RSTB')
     const terms = await roundTerms(token, quote)
     const list = await sdk.rosterInvitations(publicClient, rosters, roster, terms.minWallets)
+    // What an opener might try: the roster as it was before its newest member, and a round too small for all thirteen.
+    const stale = await sdk.createRound(ours, { ...terms, invitations: list.invitations.slice(0, 12) })
+    const leftOut = await refusedBy(sdk.nameOpeningRound(ours, sealed.module, stale.id))
+    const staleRoot = await sdk.readInvitationRoot(publicClient, shoal, stale.id)
+    const seen = await sdk.readLaunch(publicClient, REGISTRY, shoal, token)
+    check(
+      'A round with the roster as it was, its newest member left out, cannot be named',
+      leftOut !== null &&
+        /OpeningRoundIsNotTheRoster/.test(moduleErrors(leftOut)) &&
+        (await sdk.wasRosterRoot(publicClient, rosters, roster, staleRoot)) &&
+        seen?.candidate === null &&
+        /earlier moment/.test(seen.unfit?.why ?? ''),
+      first(leftOut),
+    )
+    const cramped = await sdk.createRound(ours, { ...terms, maxTickets: 38, invitations: list.invitations })
+    const noRoom = await refusedBy(sdk.nameOpeningRound(ours, sealed.module, cramped.id))
+    check(
+      'Nor a round with one ticket too few for every member to take three',
+      noRoom !== null &&
+        /OpeningRoundHasNoRoomForTheRoster/.test(moduleErrors(noRoom)) &&
+        /13 members at 3 tickets each need 39/.test((await sdk.readLaunch(publicClient, REGISTRY, shoal, token))?.unfit?.why ?? ''),
+      first(noRoom),
+    )
+    const brief = await sdk.createRound(ours, { ...terms, commitEnd: terms.commitEnd - 400n, invitations: list.invitations })
+    const tooSoon = await refusedBy(sdk.nameOpeningRound(ours, sealed.module, brief.id))
+    check('Nor a round whose sale closes sooner than ten minutes from its naming', tooSoon !== null && /OpeningRoundSellsTooBriefly/.test(moduleErrors(tooSoon)), first(tooSoon))
     const round = await sdk.createRound(ours, { ...terms, invitations: list.invitations })
     await sdk.nameOpeningRound(ours, sealed.module, round.id)
     const named = (await sdk.readSealedLaunch(publicClient, REGISTRY, token, shoal))!

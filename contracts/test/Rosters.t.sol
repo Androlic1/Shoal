@@ -307,17 +307,72 @@ contract RostersTest is Test {
         assertFalse(_openingBuyAllowed(m, id));
     }
 
-    function test_a_roster_that_grows_after_the_round_copied_it_changes_nothing() public {
+    function test_a_roster_that_grows_after_the_round_is_named_changes_nothing() public {
         _add(_codes(12));
         SealedOpening m = _module(roster);
         uint256 id = _round(new address[](0), _all());
-        // The keeper adds members before the round is named, and again after.
-        _add(_codes(4));
         vm.prank(opener);
         m.nameOpeningRound(id);
         _add(_codes(4));
         assertTrue(m.rosterRoot() != rosters.rootOf(roster));
+        assertTrue(m.meetsOpeningRules(id));
         assertTrue(_openingBuyAllowed(m, id));
+    }
+
+    function test_a_round_that_leaves_members_out_cannot_open_a_bound_launch() public {
+        _add(_codes(12));
+        SealedOpening m = _module(roster);
+        // The opener copies the roster, and the keeper then adds four members before the round is named.
+        uint256 id = _round(new address[](0), _all());
+        uint256[] memory late = _codes(4);
+        _add(late);
+        (uint256 root,,) = shoal.invitationTreeOf(id);
+        assertTrue(rosters.wasRootOf(roster, root));
+        assertFalse(m.meetsOpeningRules(id));
+        vm.prank(opener);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundIsNotTheRoster.selector, roster, root));
+        m.nameOpeningRound(id);
+        // With the four the roster gained, the round is the roster again.
+        vm.prank(opener);
+        shoal.invitePrivately(id, late);
+        assertTrue(m.meetsOpeningRules(id));
+        vm.prank(opener);
+        m.nameOpeningRound(id);
+        assertEq(m.rosterRoot(), rosters.rootOf(roster));
+    }
+
+    function test_an_opening_round_has_room_for_every_member() public {
+        // The round sells 100 tickets, 3 to a wallet: 33 members fit and 34 do not.
+        _add(_codes(33));
+        SealedOpening m = _module(roster);
+        uint256 fits = _round(new address[](0), _all());
+        assertTrue(m.meetsOpeningRules(fits));
+        _add(_codes(1));
+        uint256 full = _round(new address[](0), _all());
+        assertFalse(m.meetsOpeningRules(full));
+        vm.prank(opener);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundHasNoRoomForTheRoster.selector, 34, 3, 100));
+        m.nameOpeningRound(full);
+    }
+
+    function test_an_opening_round_sells_for_ten_minutes_after_it_is_named() public {
+        _add(_codes(12));
+        SealedOpening m = _module(roster);
+        uint256 id = _round(new address[](0), _all());
+        uint64 closes = uint64(block.timestamp + 1 hours);
+        // One second less than ten minutes before the sale closes, it is too late to name the round.
+        vm.warp(closes - 10 minutes + 1);
+        assertFalse(m.meetsOpeningRules(id));
+        vm.prank(opener);
+        vm.expectRevert(abi.encodeWithSelector(SealedOpening.OpeningRoundSellsTooBriefly.selector, closes, closes + 1));
+        m.nameOpeningRound(id);
+        vm.warp(closes - 10 minutes);
+        assertTrue(m.meetsOpeningRules(id));
+        vm.prank(opener);
+        m.nameOpeningRound(id);
+        // Once named, the round goes on meeting the rules as its sale runs out.
+        vm.warp(closes - 1);
+        assertTrue(m.meetsOpeningRules(id));
     }
 
     function test_a_launch_with_no_roster_takes_any_list() public {

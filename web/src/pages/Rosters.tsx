@@ -4,7 +4,8 @@ import { readSealedLaunch } from '../../../sdk/src/openfour'
 import { addMembers, createRoster, isRosterMember, MAX_MEMBERS_PER_CALL, MAX_ROSTER_MEMBERS, rosterNameProblem, type Roster } from '../../../sdk/src/rosters'
 import { readRounds, readToken } from '../../../sdk/src/round'
 import { WalletModal } from '../components/Header'
-import { Addr, Busy, Copy, useToast } from '../components/ui'
+import { Term } from '../components/Term'
+import { Addr, Busy, Copy, FullAddress, useToast } from '../components/ui'
 import { network } from '../config'
 import { publicClient } from '../lib/chain'
 import { reason, short } from '../lib/format'
@@ -29,8 +30,9 @@ function Intro() {
     <div>
       <h2>Rosters</h2>
       <p className="muted" style={{ maxWidth: 760, marginTop: 8 }} data-testid="rosters-intro">
-        A roster is a public list of <a href="#/invite">invitation codes</a>, kept by one address that can add to it and take nothing off. A sealed launch can be bound to a roster
-        its creator does not keep, so that the list of a launch's first buyers need not be the launcher's own.
+        A launch can be bound to a list of members kept by someone other than the launcher, so the launcher cannot hand the first buy to wallets of their own. A{' '}
+        <Term word="roster" /> is that list: public <a href="#/invite">invitation codes</a>, kept by one address, its <Term word="keeper" />, which can add to it and take nothing
+        off.
       </p>
     </div>
   )
@@ -148,15 +150,15 @@ export function RosterPage({ id }: { id: bigint }) {
         </h2>
         <p className="muted" data-testid="roster-facts">
           Kept by <Addr address={roster.keeper} head={10} tail={8} />
-          {isKeeper ? ' (this wallet)' : ''}. It has {members(roster.size)}. The keeper adds members and can take none off; the name is a label and proves nothing.
+          {isKeeper ? ' (this wallet)' : ''}. It has {members(roster.size)}. The <Term word="keeper" /> adds members and can take none off; the name is a label and proves nothing.
         </p>
         <p className="small">
           <a href="#/rosters">All rosters</a>
         </p>
       </div>
+      <Launches roster={roster} />
       <AmIOnIt roster={roster} onConnect={() => setConnect(true)} />
       {isKeeper && <AddMembers roster={roster} reload={reload} />}
-      <Launches roster={roster} />
       {connect && <WalletModal onClose={() => setConnect(false)} />}
     </div>
   )
@@ -209,6 +211,10 @@ function AmIOnIt({ roster, onConnect }: { roster: Roster; onConnect: () => void 
           </code>
           <div className="row">
             <Copy text={found.code} label="Copy the code" />
+          </div>
+          <FullAddress address={roster.keeper} label="The keeper is" testid="roster-keeper-address" />
+          <div data-testid="roster-no-messaging">
+            Shoal has no messaging. The code must reach the keeper outside this site, by whatever way you know them; the address alone does not tell you who they are.
           </div>
         </div>
       )}
@@ -303,12 +309,17 @@ function Launches({ roster }: { roster: Roster }) {
       live = false
     }
   }, [roster.id])
-  if (!bound || bound.length === 0) return null
   return (
     <div className="card stack" data-testid="roster-launches">
       <h3>Launches bound to this roster</h3>
-      <ul className="list">
-        {bound.map((b) => (
+      {bound === null && <p className="muted small">Reading the launches…</p>}
+      {bound !== null && bound.length === 0 && (
+        <p className="muted small" data-testid="roster-launches-none">
+          None yet.
+        </p>
+      )}
+      <ul className="list" hidden={!bound || bound.length === 0}>
+        {(bound ?? []).map((b) => (
           <li key={b.token}>
             <a href={`#/launch/${b.token}`} className="grow">
               <b>{b.symbol}</b> <span className="mono small">{short(b.token)}</span>

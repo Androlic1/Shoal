@@ -31,7 +31,7 @@ import {
   toolsAbi,
   type SealedLaunch,
 } from './openfour.js'
-import { readRoster, wasRosterRoot } from './rosters.js'
+import { MIN_ROSTER_SALE, readRoster } from './rosters.js'
 import { readRounds, type Round } from './round.js'
 
 /// The longest a token may stay sealed, as the module has it.
@@ -291,13 +291,27 @@ export type LaunchState = {
   unfit: { round: Round; why: string } | null
 }
 
-/// Why a round does not carry a roster's list, in words; null if it does. `listRoot` is the root of the round's
-/// tree of private invitations, zero if it has none, and `wasRoot` whether the roster has had that root.
-export function rosterRuleBroken(roster: bigint, round: Pick<Round, 'invited' | 'invitations'>, listRoot: bigint, wasRoot: boolean): string | null {
+/// Why the module would refuse to name a round as the opening round of a launch bound to a roster, in words; null
+/// if it would not. `listRoot` is the root of the round's tree of private invitations, zero if it has none;
+/// `rosterRoot` the root of the roster as it is now; `now` the chain's time in seconds.
+export function rosterRuleBroken(
+  roster: bigint,
+  round: Pick<Round, 'invited' | 'invitations' | 'maxPerWallet' | 'maxTickets' | 'commitEnd'>,
+  listRoot: bigint,
+  rosterRoot: bigint,
+  now: bigint,
+): string | null {
   if (round.invited > 0) return `This token is bound to roster ${roster}: its opening round must invite no wallet by address, and this round invites ${round.invited}.`
   if (round.invitations === 0 || listRoot === 0n)
     return `This token is bound to roster ${roster}: its opening round must carry the roster's codes as its private invitations, and this round has none.`
-  if (!wasRoot) return `This token is bound to roster ${roster}: its opening round must carry exactly the roster's codes in the roster's order, and this round's list is another.`
+  if (listRoot !== rosterRoot)
+    return `This token is bound to roster ${roster}: its opening round must carry every code the roster has now, in the roster's order, and this round's list is another, or the roster's of an earlier moment.`
+  if (round.maxPerWallet === 0 || round.invitations * round.maxPerWallet > round.maxTickets)
+    return round.maxPerWallet === 0
+      ? `This token is bound to roster ${roster}: its opening round must limit the tickets of one wallet, so that there is room for every member.`
+      : `This token is bound to roster ${roster}: its opening round must have room for every member. ${round.invitations} members at ${round.maxPerWallet} tickets each need ${round.invitations * round.maxPerWallet} tickets, and the round has ${round.maxTickets}.`
+  if (round.commitEnd < now + BigInt(MIN_ROSTER_SALE))
+    return `This token is bound to roster ${roster}: its opening round must sell tickets for at least ${MIN_ROSTER_SALE / 60} minutes after it is named, and this round closes sooner.`
   return null
 }
 
@@ -312,11 +326,11 @@ export async function readRosterRuleBroken(
   client: PublicClient,
   shoal: Address,
   sealed: Pick<SealedLaunch, 'roster' | 'rosters'>,
-  round: Pick<Round, 'id' | 'invited' | 'invitations'>,
+  round: Pick<Round, 'id' | 'invited' | 'invitations' | 'maxPerWallet' | 'maxTickets' | 'commitEnd'>,
 ): Promise<string | null> {
   if (sealed.roster === 0n || !sealed.rosters) return null
-  const root = await readInvitationRoot(client, shoal, round.id)
-  return rosterRuleBroken(sealed.roster, round, root, await wasRosterRoot(client, sealed.rosters, sealed.roster, root))
+  const [root, roster, block] = await Promise.all([readInvitationRoot(client, shoal, round.id), readRoster(client, sealed.rosters, sealed.roster), client.getBlock()])
+  return rosterRuleBroken(sealed.roster, round, root, roster?.root ?? 0n, block.timestamp)
 }
 
 /// How far a sealed launch has come, read from the chain alone: the token's

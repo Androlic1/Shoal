@@ -146,7 +146,7 @@ contract CappedTrades {
 /// nothing is sent to the real network. Runs when BSC_RPC_URL is set.
 contract SealedForkTest is ProofMaker {
     address constant REGISTRY = 0x912CEf0C3aE9Ab6eB3Ec87cab69371cFb317Ab94;
-    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v5");
+    bytes32 constant KEY = keccak256("module.trade.shoal_sealed_opening_v6");
     uint256 constant PRESET = 880_000_000_001;
     uint256 constant SIZE = 0.002 ether;
 
@@ -333,7 +333,7 @@ contract SealedForkTest is ProofMaker {
         }
         assertEq(block.chainid, 56);
         (, string memory tag,) = module.descriptor();
-        assertEq(tag, "module.trade.shoal_sealed_opening_v5");
+        assertEq(tag, "module.trade.shoal_sealed_opening_v6");
         assertEq(module.boundToken(), token);
         assertEq(module.fourCore(), address(core));
         assertEq(module.shoal(), address(shoal));

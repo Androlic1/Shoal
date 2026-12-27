@@ -20,7 +20,7 @@ export const SEALED_VERSION = '5.0.0'
 /// The key the module is registered under, and the number of its preset. Each version of the module has its own of
 /// both, so a token made with an earlier one keeps the module it was made with.
 export const SEALED_MODULE_KEY = keccak256(toBytes(SEALED_OPENING_TAG))
-export const SEALED_PRESET_ID = BigInt(keccak256(toBytes('shoal.sealed_opening.v5'))) % 10n ** 12n
+export const SEALED_PRESET_ID = BigInt(keccak256(toBytes('shoal.sealed_opening.v6'))) % 10n ** 12n
 
 /// Registers `implementation` as the sealed-opening trade module and a preset that is `basePreset` with the trade
 /// slot changed to it. `write` sends a call to the Registry as its owner and returns once it is in a block.

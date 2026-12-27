@@ -20,6 +20,8 @@ export type Network = {
   tokens: { address: Address; note: string }[]
   /// The round that was the opening round of a sealed launch on this network, if one was run.
   launchRound?: number
+  /// The opening round of a sealed launch that was bound to a roster on this network, if one was run.
+  rosterRound?: number
   /// Set where a sealed launch can be started: the OpenFour preset that carries the SealedOpening module, and the
   /// amounts a token of that preset is created with. `signerKey` is there only on a local test chain: the key its
   /// OpenFour takes creations from, published like the demo keys. Elsewhere the creation needs the signer's own wallet.

@@ -9,6 +9,7 @@ import { estimateBuy } from '../../../sdk/src/openfour'
 import { proveSpend } from '../../../sdk/src/proof'
 import { relayRequest } from '../../../sdk/src/relay'
 import { readRound, readTickets, readToken } from '../../../sdk/src/round'
+import { Term } from '../components/Term'
 import { Addr, Busy, Tx } from '../components/ui'
 import { ARTIFACTS, network } from '../config'
 import { publicClient } from '../lib/chain'
@@ -16,7 +17,8 @@ import { amount, reason } from '../lib/format'
 import { getRelayer } from '../lib/relayer'
 import { demoWallet } from '../lib/wallet'
 
-type Step = { title: string; state: 'wait' | 'now' | 'done' | 'fail'; detail?: string; hashes: string[] }
+/// `part` is how much of a step that is under way has been done, from 0 to 1, where that is known.
+type Step = { title: string; state: 'wait' | 'now' | 'done' | 'fail'; detail?: string; hashes: string[]; part?: number }
 type Row = { payer: Address; tickets: number }
 type Result = { round: bigint; symbol: string; payers: Row[]; receivers: Address[]; share: string }
 
@@ -34,6 +36,9 @@ const WINDOW = 50
 // What a demo wallet needs beside its tickets, for the gas of opening, buying tickets and the buy.
 const GAS_ROOM = parseEther('0.0004')
 const TOTAL = COUNTS.reduce((a, b) => a + b, 0)
+/// About how many seconds each step takes, for the bar that shows how far the whole run has come.
+const SECONDS = [12, 14, 36, 6, 28, 4]
+const ALL_SECONDS = SECONDS.reduce((a, b) => a + b, 0)
 
 /// A ticket size, in the native coin, that a round with real money might use.
 const REAL_SIZE = 10n ** 17n
@@ -76,6 +81,16 @@ export function DemoPage() {
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<Result | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // While the run waits for the sale to close: when it closes by this browser's clock, and the seconds left, counted here once a second.
+  const [closesAt, setClosesAt] = useState<number | null>(null)
+  const [secondsLeft, setSecondsLeft] = useState(0)
+  useEffect(() => {
+    if (closesAt === null) return
+    const tick = () => setSecondsLeft(Math.max(0, Math.ceil((closesAt - Date.now()) / 1000)))
+    tick()
+    const timer = window.setInterval(tick, 1_000)
+    return () => window.clearInterval(timer)
+  }, [closesAt])
   const alive = useRef(true)
   // A run stops writing to the page once the page is left.
   useEffect(() => {
@@ -182,19 +197,22 @@ export function DemoPage() {
       for (let i = 0; i < 3; i++) {
         const tickets = await readTickets(publicClient, network.shoal, id)
         add(1, await actions.buyTickets(ctx(i), id, nextCommitments(vaults[i]!, id, tickets, COUNTS[i]!), SIZE))
-        set(1, { detail: `${COUNTS.slice(0, i + 1).reduce((a, b) => a + b, 0)} of ${total} tickets taken.` })
+        set(1, { detail: `${COUNTS.slice(0, i + 1).reduce((a, b) => a + b, 0)} of ${total} tickets taken.`, part: (i + 1) / 3 })
       }
       set(1, { state: 'done', detail: `Wallets paid for ${COUNTS.join(', ')} tickets. That much is public.` })
 
       // 3. The close.
       at = 2
-      for (;;) {
+      set(2, { state: 'now', detail: 'Nothing happens until the sale closes: tickets could still be taken.' })
+      for (let first = true; ; first = false) {
         const left = Number(commitEnd) - Number((await publicClient.getBlock()).timestamp)
         if (left < 0) break
-        set(2, { state: 'now', detail: `Closing in ${left + 1} s…` })
+        // The chain's clock says how long is left; the seconds in between are counted here.
+        if (first) setClosesAt(Date.now() + (left + 1) * 1_000)
         await new Promise((r) => setTimeout(r, 1_000))
         if (!alive.current) return
       }
+      setClosesAt(null)
       set(2, { state: 'done', detail: 'No more tickets can be taken.' })
 
       // 4. The buy.
@@ -226,7 +244,7 @@ export function DemoPage() {
       for (let i = 0; i < 3; i++) {
         for (const t of findTickets(vaults[i]!, id, tickets)) {
           n++
-          set(4, { detail: `Making proof ${n} of ${total} in this browser…` })
+          set(4, { detail: `Making proof ${n} of ${total} in this browser…`, part: (n - 1) / total })
           const to = privateKeyToAccount(generatePrivateKey()).address
           const proof = await proveSpend(
             t.identity,
@@ -271,16 +289,26 @@ export function DemoPage() {
       set(at, { state: 'fail', detail: reason(e) })
       setError(reason(e))
     } finally {
+      setClosesAt(null)
       setRunning(false)
     }
   }
+  const waiting = closesAt !== null && steps[2]!.state === 'now'
+  // How far the whole run has come: the steps done, and the known part of the one under way.
+  const progress =
+    steps.reduce(
+      (sum, st, i) =>
+        sum + SECONDS[i]! * (st.state === 'done' ? 1 : st.state === 'now' ? (i === 2 && waiting ? Math.min(1, Math.max(0, 1 - secondsLeft / WINDOW)) : (st.part ?? 0)) : 0),
+      0,
+    ) / ALL_SECONDS
 
   return (
     <div className="stack-l">
       <div>
         <h2>Watch a whole round, live</h2>
         <p className="muted" style={{ maxWidth: 760, marginTop: 8 }}>
-          One button runs a real round on {network.name} with three demo wallets: tickets, one buy through OpenFour, private claims, the check. About a minute and a half.
+          One button runs a real <Term word="round" /> on {network.name} with three demo wallets: <Term word="ticket">tickets</Term>, one buy through OpenFour, private claims, the
+          check. About a minute and a half.
         </p>
       </div>
       <div className="grid-2">
@@ -289,15 +317,31 @@ export function DemoPage() {
             <Busy busy={running}>{running ? 'Running…' : result || error ? 'Run it again' : 'Run the round'}</Busy>
           </button>
           {!token && <div className="note warn">No OpenFour token is set for this network.</div>}
+          {(running || result) && (
+            <div
+              className="bar thin"
+              role="progressbar"
+              aria-label="How far the whole run has come"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(progress * 100)}
+              data-testid="demo-progress"
+            >
+              <i className="slow" style={{ width: `${Math.round(progress * 1000) / 10}%` }} />
+            </div>
+          )}
           {terms && (
-            <p className="hint" data-testid="demo-fee">
-              {fee ??
-                `Each claim goes through the relayer. Its own fee is ${terms.feeBps / 100}% of the claim${
-                  terms.gift > 0n
-                    ? `, and it adds ${amount(terms.gift)} ${network.currency} to each new address for network fees, paid for in tokens: about ${percent((terms.gift * 125n) / 100n + (SIZE * BigInt(terms.feeBps)) / 10_000n, SIZE)} of each claim in all. ${atRealSize(terms.feeBps, terms.gift)}`
-                    : '.'
-                } The contract never lets a relayer take more than 10%.`}
-            </p>
+            <details className="more" style={{ borderTop: 0, paddingTop: 0 }} data-testid="demo-fee-fold">
+              <summary>What the relayer charges in this demo</summary>
+              <p className="hint" style={{ marginTop: 10 }} data-testid="demo-fee">
+                {fee ??
+                  `Each claim goes through the relayer. Its own fee is ${terms.feeBps / 100}% of the claim${
+                    terms.gift > 0n
+                      ? `, and it adds ${amount(terms.gift)} ${network.currency} to each new address for network fees, paid for in tokens: about ${percent((terms.gift * 125n) / 100n + (SIZE * BigInt(terms.feeBps)) / 10_000n, SIZE)} of each claim in all. ${atRealSize(terms.feeBps, terms.gift)}`
+                      : '.'
+                  } The contract never lets a relayer take more than 10%.`}
+              </p>
+            </details>
           )}
           <ol className="timeline" data-testid="demo-steps">
             {steps.map((s, i) => (
@@ -305,6 +349,11 @@ export function DemoPage() {
                 <i />
                 <b>{s.title}</b>
                 {s.detail && <p>{s.detail}</p>}
+                {i === 2 && waiting && (
+                  <p className="countdown" data-testid="demo-countdown" role="timer" aria-live="off">
+                    <b>{secondsLeft}</b> second{secondsLeft === 1 ? '' : 's'} until the sale closes
+                  </p>
+                )}
                 {s.hashes.length > 0 && (
                   <p className="row" style={{ gap: 10 }}>
                     {s.hashes.map((h, j) => (
@@ -376,9 +425,10 @@ export function DemoPage() {
               <li>Real: the contract, the proofs, the transactions and the OpenFour buy, on a test network whose coin has no value.</li>
               <li>Not real: the three paying wallets, whose keys are published in this page so that nobody needs a wallet to watch.</li>
               <li>
+                <Term word="relayer">The relayer</Term>{' '}
                 {network.relayerUrl
-                  ? 'The relayer is a separate service, on a test key that is not in this page.'
-                  : 'The relayer runs inside this page here, with a published test key; on a network with real coin it is a separate service.'}
+                  ? 'is a separate service, on a test key that is not in this page.'
+                  : 'runs inside this page here, with a published test key; on a network with real coin it is a separate service.'}
               </li>
             </ul>
           </div>

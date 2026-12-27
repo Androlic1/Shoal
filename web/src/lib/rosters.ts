@@ -1,7 +1,7 @@
 import type { Address } from 'viem'
 import { readInvitationRoot, rosterRuleBroken } from '../../../sdk/src/launch'
 import { readSealedLaunch, type SealedLaunch } from '../../../sdk/src/openfour'
-import { readRoster, readRosters, wasRosterRoot, type Roster } from '../../../sdk/src/rosters'
+import { readRoster, readRosters, type Roster } from '../../../sdk/src/rosters'
 import type { Round } from '../../../sdk/src/round'
 import { network } from '../config'
 import { publicClient } from './chain'
@@ -41,7 +41,7 @@ export type RosterBinding = {
 
 /// For a round of a sealed token bound to a roster: the roster, and whether the round carries its list. Null for
 /// any other round, and while it is being read.
-export function useRosterBinding(round: Pick<Round, 'id' | 'token' | 'creator' | 'invited' | 'invitations'>): RosterBinding | null {
+export function useRosterBinding(round: Pick<Round, 'id' | 'token' | 'creator' | 'invited' | 'invitations' | 'maxPerWallet' | 'maxTickets' | 'commitEnd'>): RosterBinding | null {
   const { data } = usePolled(
     async (): Promise<{ binding: RosterBinding | null }> => {
       const sealed = await readSealedLaunch(publicClient, network.registry, round.token, network.shoal)
@@ -55,7 +55,7 @@ export function useRosterBinding(round: Pick<Round, 'id' | 'token' | 'creator' |
         ? round.invited === 0 && root === sealed.rosterRoot
           ? null
           : "This round's list is no longer the one it was named with: its opener added to it afterwards."
-        : rosterRuleBroken(sealed.roster, round, root, await wasRosterRoot(publicClient, sealed.rosters, sealed.roster, root))
+        : rosterRuleBroken(sealed.roster, round, root, roster.root, (await publicClient.getBlock()).timestamp)
       return { binding: { sealed, roster, opening, broken } }
     },
     15_000,

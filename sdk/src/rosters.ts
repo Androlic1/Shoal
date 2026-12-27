@@ -166,9 +166,20 @@ export async function rosterInvitations(client: PublicClient, rosters: Address, 
   return splitInvitations(members)
 }
 
+/// A round that carries a roster sells its tickets for at least this many seconds after it is named, as the module has it.
+export const MIN_ROSTER_SALE = 600
+/// The shortest sale to choose for such a round: the module's time and five minutes in which to name it.
+export const MIN_ROSTER_SALE_CHOSEN = MIN_ROSTER_SALE + 300
+
 /// What keeps a roster of `size` members from serving a round that needs `minWallets` wallets; null if it can.
-export function rosterListProblem(size: number, minWallets: number): string | null {
+/// With `terms`, also what the module asks of the round: room for every member at the limit for one wallet, and
+/// a sale long enough, in seconds from the round's opening.
+export function rosterListProblem(size: number, minWallets: number, terms?: { maxPerWallet: number; maxTickets: number; sale: number }): string | null {
   if (size === 0) return 'This roster has no members yet.'
+  if (terms && terms.maxPerWallet > 0 && size * terms.maxPerWallet > terms.maxTickets)
+    return `This roster has ${size} members. At ${terms.maxPerWallet} ticket${terms.maxPerWallet === 1 ? '' : 's'} a wallet they need ${size * terms.maxPerWallet} tickets, so that no member is left without, and the round sells at most ${terms.maxTickets}. Raise the most tickets to ${size * terms.maxPerWallet} or more, or lower what one wallet may take.`
+  if (terms && terms.sale < MIN_ROSTER_SALE_CHOSEN)
+    return `A round for a roster sells tickets for at least ${MIN_ROSTER_SALE / 60} minutes after it is named. Choose a sale of ${MIN_ROSTER_SALE_CHOSEN / 60} minutes or longer.`
   if (size < minWallets) return `This roster has ${size} member${size === 1 ? '' : 's'}, fewer than the ${minWallets} wallets the round needs.`
   if (minWallets > MAX_INVITATIONS_PER_CALL)
     return `The round's first transaction carries ${MAX_INVITATIONS_PER_CALL} codes, fewer than the ${minWallets} wallets the round needs. Lower the fewest wallets to ${MAX_INVITATIONS_PER_CALL} or less.`

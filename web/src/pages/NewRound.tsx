@@ -369,7 +369,7 @@ export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { 
           : keepsRoster
             ? 'You keep this roster. A launch can be bound only to a roster kept by another address.'
             : Number.isFinite(floor)
-              ? rosterListProblem(roster.size, floor)
+              ? rosterListProblem(roster.size, floor, { maxPerWallet: cap, maxTickets: max, sale: commit })
               : null
   const notOpener = launch !== undefined && session !== null && session.address.toLowerCase() !== launch.sealed.opener.toLowerCase()
   // What keeps the terms themselves from making a round, whatever the token; null when nothing does.

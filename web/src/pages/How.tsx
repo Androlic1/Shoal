@@ -1,4 +1,22 @@
+import { Term, WORDS, type Word } from '../components/Term'
 import { network } from '../config'
+
+/// Who could be watching, and what each sees of every fact: "Sees" is public by design, anything else stays with the holder.
+const WATCHERS = ['Anyone watching the chain', 'The relayer', "The round's opener"]
+const FACTS: [string, string, string, string][] = [
+  ['That a wallet paid for tickets, and how many', 'Sees', 'Sees', 'Sees'],
+  ['The buy, its price, the share per ticket', 'Sees', 'Sees', 'Sees'],
+  ['That an address received a share', 'Sees', 'Sees', 'Sees'],
+  ['Which ticket a claim used', 'Cannot', 'Cannot', 'Cannot'],
+  [
+    'Which paying wallet is behind a receiving address',
+    "A guess among the round's tickets",
+    'A guess, unless it also learns the internet address the wallet paid from',
+    'A guess; by elimination if it holds the other tickets',
+  ],
+  ['The internet address a claim was sent from', 'Cannot', 'Sees', 'Cannot'],
+  ['Which receiving addresses were named in one sitting, and so belong to one holder', 'Cannot', 'Sees', 'Cannot'],
+]
 
 export function How() {
   return (
@@ -12,10 +30,14 @@ export function How() {
       </div>
 
       <div className="card stack">
-        <h3>The round</h3>
+        <h3>
+          The <Term word="round" />
+        </h3>
         <div className="steps stack">
           <div className="step">
-            <b>Tickets.</b>
+            <b>
+              <Term word="ticket">Tickets</Term>.
+            </b>
             <p>
               A round is opened for one OpenFour token, with a ticket size, a closing time and a price limit. Every ticket costs the same and belongs to a key made in your browser.
             </p>
@@ -30,15 +52,17 @@ export function How() {
           <div className="step">
             <b>Claims.</b>
             <p>
-              A zero-knowledge proof says "I hold one of this round's tickets, and it has not been used", without saying which. The contract pays the address the proof names. A
-              relayer can send it, so the wallet that paid never appears next to the one that receives.
+              A zero-knowledge proof says "I hold one of this round's tickets, and it has not been used", without saying which. The contract pays the address the proof names. A{' '}
+              <Term word="relayer" /> can send it, so the wallet that paid never appears next to the one that receives.
             </p>
           </div>
         </div>
       </div>
 
       <div className="card stack">
-        <h3>The sealed launch</h3>
+        <h3>
+          The <Term word="sealed" /> launch
+        </h3>
         <p className="muted">
           A token created on OpenFour with Shoal's module, <code>SealedOpening</code>, cannot be bought or sold by anyone, its creator included, until the one round its creator
           named has made the first buy. The choice is made once and cannot be changed. If that round never buys, the token opens to everyone when the sealed time runs out.
@@ -62,62 +86,28 @@ export function How() {
 
       <div className="card stack">
         <h3>What stays private, and from whom</h3>
-        <div className="scroll-x">
-          <table className="see">
-            <thead>
-              <tr>
-                <th>Fact</th>
-                <th>Anyone watching the chain</th>
-                <th>The relayer</th>
-                <th>The round's opener</th>
+        <table className="see stacks" data-testid="how-table">
+          <thead>
+            <tr>
+              <th>Fact</th>
+              {WATCHERS.map((w) => (
+                <th key={w}>{w === WATCHERS[2] ? <Term word="opener">{w}</Term> : w}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {FACTS.map(([fact, ...cells]) => (
+              <tr key={fact}>
+                <td>{fact}</td>
+                {cells.map((cell, i) => (
+                  <td key={WATCHERS[i]} className={cell === 'Sees' ? 'shown' : 'kept'} data-label={WATCHERS[i]}>
+                    {cell}
+                  </td>
+                ))}
               </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>That a wallet paid for tickets, and how many</td>
-                <td className="shown">Sees</td>
-                <td className="shown">Sees</td>
-                <td className="shown">Sees</td>
-              </tr>
-              <tr>
-                <td>The buy, its price, the share per ticket</td>
-                <td className="shown">Sees</td>
-                <td className="shown">Sees</td>
-                <td className="shown">Sees</td>
-              </tr>
-              <tr>
-                <td>That an address received a share</td>
-                <td className="shown">Sees</td>
-                <td className="shown">Sees</td>
-                <td className="shown">Sees</td>
-              </tr>
-              <tr>
-                <td>Which ticket a claim used</td>
-                <td className="kept">Cannot</td>
-                <td className="kept">Cannot</td>
-                <td className="kept">Cannot</td>
-              </tr>
-              <tr>
-                <td>Which paying wallet is behind a receiving address</td>
-                <td className="kept">A guess among the round's tickets</td>
-                <td className="kept">A guess, unless it also learns the internet address the wallet paid from</td>
-                <td className="kept">A guess; by elimination if it holds the other tickets</td>
-              </tr>
-              <tr>
-                <td>The internet address a claim was sent from</td>
-                <td className="kept">Cannot</td>
-                <td className="shown">Sees</td>
-                <td className="kept">Cannot</td>
-              </tr>
-              <tr>
-                <td>Which receiving addresses were named in one sitting, and so belong to one holder</td>
-                <td className="kept">Cannot</td>
-                <td className="shown">Sees</td>
-                <td className="kept">Cannot</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </table>
         <p className="small muted">Green is what stays with the holder; what is public is public by design.</p>
         <p className="small muted">The opener of a round only set its terms. It holds no key, gets no fee and cannot touch the money; nor can whoever presses the buy button.</p>
       </div>
@@ -188,8 +178,10 @@ export function How() {
             <b style={{ color: 'var(--text)' }}>Claims that open later.</b> Shares are kept back for up to thirty days after the buy. A round that fails pays back at once.
           </li>
           <li>
-            <b style={{ color: 'var(--text)' }}>Shares in parts.</b> Up to eight equal parts over at most a year, each claimed with its own proof to an address of its own. Each
-            claim pays its own fee.
+            <b style={{ color: 'var(--text)' }}>
+              Shares in <Term word="parts" />.
+            </b>{' '}
+            Up to eight equal parts over at most a year, each claimed with its own proof to an address of its own. Each claim pays its own fee.
           </li>
           <li>
             <b style={{ color: 'var(--text)' }}>A runner for the buy.</b> For five minutes after the close only the named address may make the buy, so that nobody wraps it in a
@@ -204,6 +196,18 @@ export function How() {
           A <a href="#/disclose">disclosure</a> opens exactly one of your tickets to whoever you hand it to: which wallet paid for it and where its payout went. A{' '}
           <a href="#/pass">backer pass</a> proves that an address backed a round without saying which wallet paid.
         </p>
+      </div>
+
+      <div className="card stack" data-testid="how-words">
+        <h3>Words</h3>
+        <dl className="words">
+          {(Object.keys(WORDS) as Word[]).map((w) => (
+            <div key={w}>
+              <dt>{w}</dt>
+              <dd>{WORDS[w][0]!.toUpperCase() + WORDS[w].slice(1)}.</dd>
+            </div>
+          ))}
+        </dl>
       </div>
 
       <details className="card more">

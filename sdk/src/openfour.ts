@@ -233,6 +233,23 @@ const sealedAbi = [
   { type: 'error', name: 'OpeningRoundInvitesByAddress', inputs: [{ name: 'invited', type: 'uint32' }] },
   {
     type: 'error',
+    name: 'OpeningRoundHasNoRoomForTheRoster',
+    inputs: [
+      { name: 'members', type: 'uint32' },
+      { name: 'maxPerWallet', type: 'uint32' },
+      { name: 'maxTickets', type: 'uint32' },
+    ],
+  },
+  {
+    type: 'error',
+    name: 'OpeningRoundSellsTooBriefly',
+    inputs: [
+      { name: 'sellsUntil', type: 'uint64' },
+      { name: 'earliest', type: 'uint64' },
+    ],
+  },
+  {
+    type: 'error',
     name: 'OpeningRoundIsNotTheRoster',
     inputs: [
       { name: 'roster', type: 'uint256' },
@@ -258,7 +275,11 @@ export const coreRefusalAbi = [
 /// The module as it is now: it names a round only if the round's terms meet the rules for an opening round,
 /// the last of which is that the round cannot buy once the token's sealed time has run out, and a launch
 /// can be bound to a roster whose list its opening round must carry.
-export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v5'
+export const SEALED_OPENING_TAG = 'module.trade.shoal_sealed_opening_v6'
+/// The module one version earlier, with rosters: it would name a round that carries the roster's list of an earlier
+/// moment, with members left out, and asked nothing of the round's room or of how long it sells. A token launched
+/// with it is read as a sealed launch bound to its roster.
+export const SEALED_OPENING_TAG_ROSTER_OF_ANY_MOMENT = 'module.trade.shoal_sealed_opening_v5'
 /// The module with every rule on the round's terms and without rosters. A token launched with it is a sealed
 /// launch bound to no roster.
 export const SEALED_OPENING_TAG_BEFORE_ROSTERS = 'module.trade.shoal_sealed_opening_v4'
@@ -350,13 +371,19 @@ export async function readSealedLaunch(client: PublicClient, registry: Address, 
       client.readContract({ address: module, abi: sealedAbi, functionName: 'opened' }),
     ])
     if (
-      ![SEALED_OPENING_TAG, SEALED_OPENING_TAG_BEFORE_ROSTERS, SEALED_OPENING_TAG_BEFORE_END_RULE, SEALED_OPENING_TAG_BEFORE_RULES].includes(d[1]) ||
+      ![
+        SEALED_OPENING_TAG,
+        SEALED_OPENING_TAG_ROSTER_OF_ANY_MOMENT,
+        SEALED_OPENING_TAG_BEFORE_ROSTERS,
+        SEALED_OPENING_TAG_BEFORE_END_RULE,
+        SEALED_OPENING_TAG_BEFORE_RULES,
+      ].includes(d[1]) ||
       bound.toLowerCase() !== shoal.toLowerCase()
     )
       return null
     // A module from before rosters has none of these three; a read of them that fails means the launch is bound to no roster.
     const [roster, rosterRoot, rosters] =
-      d[1] === SEALED_OPENING_TAG
+      d[1] === SEALED_OPENING_TAG || d[1] === SEALED_OPENING_TAG_ROSTER_OF_ANY_MOMENT
         ? await Promise.all([
             client.readContract({ address: module, abi: sealedAbi, functionName: 'roster' }).catch(() => 0n),
             client.readContract({ address: module, abi: sealedAbi, functionName: 'rosterRoot' }).catch(() => 0n),
@@ -370,7 +397,7 @@ export async function readSealedLaunch(client: PublicClient, registry: Address, 
       openingRound,
       opened,
       rules: d[1] !== SEALED_OPENING_TAG_BEFORE_RULES,
-      endRule: d[1] === SEALED_OPENING_TAG || d[1] === SEALED_OPENING_TAG_BEFORE_ROSTERS,
+      endRule: d[1] === SEALED_OPENING_TAG || d[1] === SEALED_OPENING_TAG_ROSTER_OF_ANY_MOMENT || d[1] === SEALED_OPENING_TAG_BEFORE_ROSTERS,
       roster: rosters === null ? 0n : roster,
       rosterRoot: rosters === null ? 0n : rosterRoot,
       rosters,

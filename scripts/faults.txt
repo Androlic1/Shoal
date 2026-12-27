@@ -260,9 +260,21 @@ new:
 
 fault: roster-round-with-another-list
 file: SealedOpening.sol
-what: a round whose list was never the roster's can be named the opening round
-old: if (root == 0 || !IRosters(rosters).wasRootOf(roster, root)) revert OpeningRoundIsNotTheRoster(roster, root);
+what: a round whose list is not the roster's as it is now, another list or the roster with members left out, can be named the opening round
+old: if (root == 0 || root != IRosters(rosters).rootOf(roster)) revert OpeningRoundIsNotTheRoster(roster, root);
 new:
+
+fault: roster-round-without-room
+file: SealedOpening.sol
+what: a round with too few tickets for every member of the roster can be named the opening round
+old: if (!_hasRoomForAll(r)) revert OpeningRoundHasNoRoomForTheRoster(r.invitations, r.maxPerWallet, r.maxTickets);
+new:
+
+fault: roster-round-sold-briefly
+file: SealedOpening.sol
+what: a round whose sale closes at once can be named the opening round of a roster launch
+old: if (r.commitEnd < earliest) revert OpeningRoundSellsTooBriefly(r.commitEnd, earliest);
+new: earliest;
 
 fault: roster-list-added-to-after-naming
 file: SealedOpening.sol

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPublicClient, http, type Address, type PublicClient } from 'viem'
 import { network } from '../config'
-import { readRound, readRounds, readTickets, readToken, type Round, type TokenInfo } from '../../../sdk/src/round'
-import { chainNow, publicClient, syncClock } from './chain'
+import { readRound, readRoundCount, readTickets, readToken, type Round, type TokenInfo } from '../../../sdk/src/round'
+import { chain, chainNow, publicClient, syncClock } from './chain'
 
 /// The chain's time in seconds, ticking once a second.
 export function useNow(): number {
@@ -63,8 +64,105 @@ async function withToken(r: Round): Promise<RoundView> {
   return { ...r, tokenInfo, pay: quote ? { symbol: quote.symbol, decimals: quote.decimals } : { symbol: network.currency, decimals: 18 } }
 }
 
-export function useRounds(): Loaded<RoundView[]> {
-  return usePolled(async () => Promise.all((await readRounds(publicClient, network.shoal)).map(withToken)), 6_000, [])
+/// A token is read once however many rounds are for it: rounds read side by side all wait for the same answer.
+const tokenReads = new Map<string, Promise<TokenInfo>>()
+function tokenOnce(client: PublicClient, token: Address): Promise<TokenInfo> {
+  const key = token.toLowerCase()
+  let read = tokenReads.get(key)
+  if (!read) {
+    read = readToken(client, token)
+    tokenReads.set(key, read)
+    read.catch(() => tokenReads.delete(key))
+  }
+  return read
+}
+async function withTokenOnce(client: PublicClient, r: Round): Promise<RoundView> {
+  const [tokenInfo, quote] = await Promise.all([tokenOnce(client, r.token), r.quote ? tokenOnce(client, r.quote) : null])
+  return { ...r, tokenInfo, pay: quote ? { symbol: quote.symbol, decimals: quote.decimals } : { symbol: network.currency, decimals: 18 } }
+}
+
+/// The list of rounds asks the node some sixty questions. Sent one by one a browser lets six through at a time, so
+/// they go to the first node as one request; a node that refuses that is asked the plain way instead.
+const listClient: PublicClient = createPublicClient({
+  chain,
+  transport: http(network.rpc[0], { timeout: 15_000, batch: { wait: 10, batchSize: 200 } }),
+})
+
+/// Every round, newest first, all read at once. `part` is handed the list as it grows.
+async function loadRounds(client: PublicClient, part: (rounds: RoundView[]) => void): Promise<RoundView[]> {
+  const count = Number(await readRoundCount(client, network.shoal))
+  const got: RoundView[] = []
+  await Promise.all(
+    Array.from({ length: count }, async (_, i) => {
+      got.push(await withTokenOnce(client, await readRound(client, network.shoal, BigInt(count - i))))
+      got.sort((a, b) => Number(b.id - a.id))
+      if (got.length < count) part([...got])
+    }),
+  )
+  return got
+}
+
+/// The last list read in this tab, so that coming back to the page shows it at once while it is read again.
+const KEPT = `shoal.rounds.${network.key}.${network.shoal.toLowerCase()}`
+function kept(): RoundView[] | null {
+  try {
+    const text = window.sessionStorage.getItem(KEPT)
+    return text ? (JSON.parse(text, (_, v) => (v && typeof v === 'object' && typeof v.$n === 'string' ? BigInt(v.$n) : v)) as RoundView[]) : null
+  } catch {
+    return null
+  }
+}
+function keep(rounds: RoundView[]): void {
+  try {
+    window.sessionStorage.setItem(KEPT, JSON.stringify(rounds, (_, v) => (typeof v === 'bigint' ? { $n: v.toString() } : v)))
+  } catch {
+    // A browser that keeps nothing reads the list again next time.
+  }
+}
+
+/// Every round. `partial` is true while the list on the page is still being read for the first time.
+export function useRounds(): Loaded<RoundView[]> & { partial: boolean } {
+  const [data, setData] = useState<RoundView[] | null>(kept)
+  const [partial, setPartial] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const turn = useRef(0)
+  const whole = useRef(data !== null)
+  const run = useCallback(() => {
+    const mine = ++turn.current
+    // Rows are shown as they arrive only until a whole list has been shown once.
+    const part = (rounds: RoundView[]) => {
+      if (mine !== turn.current || whole.current) return
+      setData(rounds)
+      setPartial(true)
+    }
+    loadRounds(listClient, part)
+      .catch(() => loadRounds(publicClient, part))
+      .then(
+        (rounds) => {
+          if (mine !== turn.current) return
+          whole.current = true
+          setData(rounds)
+          setPartial(false)
+          setError(null)
+          keep(rounds)
+        },
+        (e: Error) => {
+          if (mine !== turn.current) return
+          setError(e.message?.split('\n')[0] ?? 'The network did not answer.')
+        },
+      )
+  }, [])
+  useEffect(() => {
+    run()
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') run()
+    }, 6_000)
+    return () => {
+      turn.current++
+      window.clearInterval(timer)
+    }
+  }, [run])
+  return { data, error, reload: run, partial }
 }
 
 export function useRound(id: bigint): Loaded<{ round: RoundView; tickets: bigint[] }> {

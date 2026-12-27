@@ -880,7 +880,8 @@ describe('the rules for an opening round', () => {
   })
 
   it('are known by the tag of the module that holds them', () => {
-    expect(sdk.SEALED_OPENING_TAG).toBe('module.trade.shoal_sealed_opening_v5')
+    expect(sdk.SEALED_OPENING_TAG).toBe('module.trade.shoal_sealed_opening_v6')
+    expect(sdk.SEALED_OPENING_TAG_ROSTER_OF_ANY_MOMENT).toBe('module.trade.shoal_sealed_opening_v5')
     expect(sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS).toBe('module.trade.shoal_sealed_opening_v4')
     expect(sdk.SEALED_OPENING_TAG_BEFORE_END_RULE).toBe('module.trade.shoal_sealed_opening_v3')
     expect(sdk.SEALED_OPENING_TAG_BEFORE_RULES).toBe('module.trade.shoal_sealed_opening_v2')
@@ -1248,7 +1249,7 @@ describe('a launch bound to a roster, read from the chain', () => {
   const TOKEN = '0x00000000000000000000000000000000000000f5' as Address
   const NOW = 1_000_000n
   type Listed = { invited?: number; invitations?: number; root?: bigint; creator?: Address }
-  /// A sealed token and the opener's rounds for it, as the chain gives them. The roster has had the roots 777 and 555.
+  /// A sealed token and the opener's rounds for it, as the chain gives them. The roster's root is 777 now and was 555 before its last members.
   const chain = (o: { tag?: string; roster?: bigint; rosterRoot?: bigint; openingRound?: bigint; rounds?: Listed[] } = {}) => {
     const tag = o.tag ?? sdk.SEALED_OPENING_TAG
     const rounds = o.rounds ?? []
@@ -1295,7 +1296,7 @@ describe('a launch bound to a roster, read from the chain', () => {
           if (functionName === 'openingRound') return o.openingRound ?? 0n
           if (functionName === 'opened') return false
           // The module from before rosters has none of the three.
-          if (tag !== sdk.SEALED_OPENING_TAG) throw new Error(`the module has no ${functionName}`)
+          if (tag !== sdk.SEALED_OPENING_TAG && tag !== sdk.SEALED_OPENING_TAG_ROSTER_OF_ANY_MOMENT) throw new Error(`the module has no ${functionName}`)
           if (functionName === 'roster') return o.roster ?? 0n
           if (functionName === 'rosterRoot') return o.rosterRoot ?? 0n
           if (functionName === 'rosters') return ROSTERS
@@ -1304,7 +1305,12 @@ describe('a launch bound to a roster, read from the chain', () => {
         if (functionName === 'roundOf') return roundOf(args[0] as bigint)
         if (functionName === 'stateOf') return 1
         if (functionName === 'invitationTreeOf') return [rounds[Number(args[0]) - 1]!.root ?? 0n, 4n, 13n]
-        if (functionName === 'wasRootOf' && address === ROSTERS) return args[0] === 3n && (args[1] === 777n || args[1] === 555n)
+        if (address === ROSTERS && args[0] === 3n) {
+          if (functionName === 'keeperOf') return '0x00000000000000000000000000000000000000f6'
+          if (functionName === 'nameOf') return 'Members'
+          if (functionName === 'sizeOf') return 12n
+          if (functionName === 'rootOf') return 777n
+        }
         throw new Error(`unexpected read ${functionName}`)
       },
     } as unknown as PublicClient
@@ -1332,22 +1338,31 @@ describe('a launch bound to a roster, read from the chain', () => {
     expect(await sdk.readSealedLaunch(chain({ tag: 'module.trade.other' }), REGISTRY, TOKEN, SHOAL)).toBeNull()
   })
 
-  it('says in words why a round does not carry the roster', () => {
-    expect(sdk.rosterRuleBroken(3n, { invited: 0, invitations: 12 }, 777n, true)).toBeNull()
-    expect(sdk.rosterRuleBroken(3n, { invited: 2, invitations: 12 }, 777n, true)).toBe(
+  it('says in words why a round cannot open a launch bound to a roster', () => {
+    const fits = { invited: 0, invitations: 12, maxPerWallet: 3, maxTickets: 36, commitEnd: NOW + 600n }
+    expect(sdk.rosterRuleBroken(3n, fits, 777n, 777n, NOW)).toBeNull()
+    expect(sdk.rosterRuleBroken(3n, { ...fits, invited: 2 }, 777n, 777n, NOW)).toBe(
       'This token is bound to roster 3: its opening round must invite no wallet by address, and this round invites 2.',
     )
-    expect(sdk.rosterRuleBroken(3n, { invited: 0, invitations: 0 }, 0n, false)).toContain('this round has none')
-    expect(sdk.rosterRuleBroken(3n, { invited: 0, invitations: 13 }, 888n, false)).toContain("exactly the roster's codes in the roster's order")
+    expect(sdk.rosterRuleBroken(3n, { ...fits, invitations: 0 }, 0n, 777n, NOW)).toContain('this round has none')
+    expect(sdk.rosterRuleBroken(3n, { ...fits, invitations: 13 }, 888n, 777n, NOW)).toContain('every code the roster has now')
+    // The roster's list of an earlier moment, with its newest members left out, is not the roster.
+    expect(sdk.rosterRuleBroken(3n, { ...fits, invitations: 8 }, 555n, 777n, NOW)).toContain("the roster's of an earlier moment")
+    // Room for every member at the limit for one wallet, whatever the others take.
+    expect(sdk.rosterRuleBroken(3n, { ...fits, maxTickets: 35 }, 777n, 777n, NOW)).toContain('12 members at 3 tickets each need 36 tickets, and the round has 35')
+    expect(sdk.rosterRuleBroken(3n, { ...fits, maxPerWallet: 0 }, 777n, 777n, NOW)).toContain('must limit the tickets of one wallet')
+    // Tickets stay on sale for ten minutes from the naming.
+    expect(sdk.rosterRuleBroken(3n, { ...fits, commitEnd: NOW + 599n }, 777n, 777n, NOW)).toContain('at least 10 minutes after it is named')
   })
 
   it('takes a round that carries the roster as the one that can be named', async () => {
     const launch = await sdk.readLaunch(chain({ roster: 3n, rounds: [{ invitations: 12, root: 777n }] }), REGISTRY, SHOAL, TOKEN)
     expect(launch?.candidate?.id).toBe(1n)
     expect(launch?.unfit).toBeNull()
-    // A list that was the roster's before it grew is still the roster's.
+    // A list that was the roster's before it grew leaves members out: it cannot be named.
     const earlier = await sdk.readLaunch(chain({ roster: 3n, rounds: [{ invitations: 10, root: 555n }] }), REGISTRY, SHOAL, TOKEN)
-    expect(earlier?.candidate?.id).toBe(1n)
+    expect(earlier?.candidate).toBeNull()
+    expect(earlier?.unfit?.why).toContain('earlier moment')
   })
 
   it('finds a round unfit that invites by address, has no codes, or carries another list', async () => {
@@ -1358,7 +1373,8 @@ describe('a launch bound to a roster, read from the chain', () => {
     }
     expect(await unfit({ invited: 1, invitations: 12, root: 777n })).toMatchObject({ round: { id: 1n }, why: expect.stringContaining('must invite no wallet by address') })
     expect(await unfit({})).toMatchObject({ why: expect.stringContaining('this round has none') })
-    expect(await unfit({ invitations: 13, root: 888n })).toMatchObject({ why: expect.stringContaining("exactly the roster's codes") })
+    expect(await unfit({ invitations: 13, root: 888n })).toMatchObject({ why: expect.stringContaining('every code the roster has now') })
+    expect(await unfit({ invitations: 8, root: 555n })).toMatchObject({ why: expect.stringContaining('earlier moment') })
     // The newest round is unfit and an older one carries the roster: the older one can be named.
     const both = await sdk.readLaunch(
       chain({
@@ -1382,7 +1398,14 @@ describe('a launch bound to a roster, read from the chain', () => {
     expect(free?.unfit).toBeNull()
     const before = await sdk.readLaunch(chain({ tag: sdk.SEALED_OPENING_TAG_BEFORE_ROSTERS, rounds: [{ invited: 3 }] }), REGISTRY, SHOAL, TOKEN)
     expect(before?.candidate?.id).toBe(1n)
-    expect(await sdk.readRosterRuleBroken({} as PublicClient, SHOAL, { roster: 0n, rosters: null }, { id: 1n, invited: 3, invitations: 0 })).toBeNull()
+    expect(
+      await sdk.readRosterRuleBroken(
+        {} as PublicClient,
+        SHOAL,
+        { roster: 0n, rosters: null },
+        { id: 1n, invited: 3, invitations: 0, maxPerWallet: 3, maxTickets: 100, commitEnd: NOW },
+      ),
+    ).toBeNull()
   })
 })
 

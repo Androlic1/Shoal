@@ -2,17 +2,19 @@ import { claimsInAll } from '../../../sdk/src/round'
 import { useState } from 'react'
 import { privateKeyToAccount } from 'viem/accounts'
 import { ShoalCanvas } from '../components/Shoal'
+import { Term } from '../components/Term'
 import { StatePill, TokenBadge } from '../components/ui'
 import { network } from '../config'
 import { amount, duration, span } from '../lib/format'
 import { liveState, useNow, useRounds, type RoundView } from '../lib/hooks'
 
 export function Home() {
-  const { data, error } = useRounds()
+  const { data, error, partial } = useRounds()
   const now = useNow()
   const [all, setAll] = useState(false)
-  // What a visitor came to see comes first: the launch that was run in full, then rounds that still take tickets or
-  // wait for their buy, then rounds that bought. Rounds that closed without a buy, and all but the newest finished
+  // What a visitor came to see comes first: the launch that was run in full, then rounds that hold tickets and still
+  // sell them or wait for their buy, then rounds that bought, then the rest: a round nobody has joined yet shows
+  // nothing, however long it stays open. Rounds that closed without a buy, and all but the newest finished
   // run of the live demo, are folded away, however many visitors open. So are the other rounds for the launch's token
   // whose sale closed while the token was still sealed: they were opened to show that OpenFour refuses them the first
   // buy, and would read as rounds waiting for a buy next to the launch itself.
@@ -22,7 +24,7 @@ export function Home() {
   const launch = (data ?? []).find(pinned)
   const sealedOut = (r: RoundView) =>
     launch !== undefined && launch.bought && !pinned(r) && !r.bought && r.token.toLowerCase() === launch.token.toLowerCase() && r.commitEnd <= launch.boughtAt
-  const rank = (r: RoundView) => (pinned(r) ? 0 : live(r) ? 1 : 2)
+  const rank = (r: RoundView) => (pinned(r) ? 0 : live(r) && r.tickets > 0 ? 1 : r.bought ? 2 : 3)
   const sorted = [...(data ?? [])].sort((a, b) => rank(a) - rank(b) || Number(b.id - a.id))
   const demoRuns = sorted.filter((r) => !live(r) && !pinned(r) && r.creator.toLowerCase() === demoOpener)
   const older = sorted.filter((r) => !pinned(r) && (sealedOut(r) || (!live(r) && (!r.bought || demoRuns.indexOf(r) > 0))))
@@ -36,18 +38,19 @@ export function Home() {
             Buy together. <span>Hold privately.</span>
           </h1>
           <p className="lead" data-testid="lead">
-            A round buys a token on OpenFour once, at one price for every ticket; each ticket then takes its share to an address nobody can tie to the wallet that paid.
+            A <Term word="round" /> buys a token on OpenFour once, at one price for every <Term word="ticket" />; each ticket then takes its share to an address nobody can tie to
+            the wallet that paid.
           </p>
           <div className="row">
-            {/* Where a launch was run in full, its round comes first: the page shows who paid, who was paid, and what joins them. */}
-            {network.launchRound !== undefined && (
-              <a className="btn primary big" href={`#/round/${network.launchRound}`} data-testid="hero-launch">
-                See what an observer can tie in round {network.launchRound}
+            {/* The demo shows the whole thing with one press, so it leads; the launch that was run in full comes next. */}
+            {network.test && network.demo && (
+              <a className="btn primary big" href="#/demo" data-testid="hero-demo">
+                Watch a whole round run, live
               </a>
             )}
-            {network.test && network.demo && (
-              <a className={network.launchRound === undefined ? 'btn primary big' : 'btn big'} href="#/demo" data-testid="hero-demo">
-                Watch the live demo
+            {network.launchRound !== undefined && (
+              <a className={network.test && network.demo ? 'btn big' : 'btn primary big'} href={`#/round/${network.launchRound}`} data-testid="hero-launch">
+                See the sealed launch, round {network.launchRound}
               </a>
             )}
             <a className={(network.test && network.demo) || network.launchRound !== undefined ? 'btn big' : 'btn primary big'} href="#/new" data-testid="hero-new">
@@ -56,6 +59,24 @@ export function Home() {
           </div>
         </div>
       </section>
+
+      {network.rosters && (
+        <p className="card flat small home-line" data-testid="home-rosters">
+          <b>
+            <Term word="roster">Rosters</Term>.
+          </b>{' '}
+          A launch can be bound to a list of members kept by someone other than the launcher, so the launcher cannot hand the first buy to wallets of their own.{' '}
+          <a href="#/rosters">How rosters work</a>
+          {network.rosterRound !== undefined && (
+            <>
+              {' · '}
+              <a href={`#/round/${network.rosterRound}`} data-testid="home-rosters-round">
+                See one: round {network.rosterRound}
+              </a>
+            </>
+          )}
+        </p>
+      )}
 
       <div className="section-head">
         <div>
@@ -78,8 +99,13 @@ export function Home() {
               <RoundCard key={r.id.toString()} r={r} now={now} pinned={pinned(r)} />
             ))}
           </div>
-          {shown.length === 0 && <div className="empty">No round is open right now.</div>}
-          {older.length > 0 && (
+          {shown.length === 0 && !partial && <div className="empty">No round is open right now.</div>}
+          {partial && (
+            <p className="small muted" style={{ marginTop: 14 }} aria-live="polite">
+              Reading the rest of the rounds…
+            </p>
+          )}
+          {older.length > 0 && !partial && (
             <p className="small muted" style={{ marginTop: 14 }} data-testid="rounds-older">
               {all
                 ? `Showing all ${data.length} rounds. `
@@ -109,7 +135,10 @@ export function Home() {
         </div>
       </section>
       <p className="small muted" style={{ marginTop: 16 }} data-testid="launch-card">
-        <b style={{ color: 'var(--text)' }}>Sealed launch.</b> A token can be launched so that nobody buys it before its opening round does.{' '}
+        <b style={{ color: 'var(--text)' }}>
+          <Term word="sealed">Sealed</Term> launch.
+        </b>{' '}
+        A token can be launched so that nobody buys it before its opening round does.{' '}
         {network.launchRound !== undefined && (
           <>
             <a href={`#/round/${network.launchRound}`} data-testid="launch-link">

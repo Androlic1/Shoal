@@ -85,7 +85,11 @@ export function reason(e: unknown): string {
     CoreErrBudgetNotExecutable:
       'OpenFour found nothing it may buy for this budget. If the token was launched sealed, only its opening round can buy until the seal ends.',
     OpeningRoundInvitesByAddress: 'This round cannot be the opening round: the token is bound to a roster, and its opening round may invite no wallet by address.',
-    OpeningRoundIsNotTheRoster: 'This round cannot be the opening round: the token is bound to a roster, and the round must carry exactly the roster\u2019s codes in the roster\u2019s order.',
+    OpeningRoundIsNotTheRoster:
+      'This round cannot be the opening round: the token is bound to a roster, and the round must carry every code the roster has now, in the roster\u2019s order, and no other.',
+    OpeningRoundHasNoRoomForTheRoster:
+      'This round cannot be the opening round: it has too few tickets for every member of the roster to take what one wallet may. Open a round with more tickets, or a lower limit for one wallet.',
+    OpeningRoundSellsTooBriefly: 'This round cannot be the opening round: a round for a roster must sell tickets for at least 10 minutes after it is named, and this one closes sooner.',
     NotTheKeeper: 'Only the keeper of this roster can add members to it.',
     NoSuchRoster: 'There is no roster with this number.',
     BadName: 'A roster\u2019s name is 1 to 64 characters.',

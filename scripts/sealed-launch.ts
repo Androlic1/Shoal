@@ -104,6 +104,8 @@ if (!process.env.CROWD_FILE && !REGISTER_ONLY) throw new Error('Set CROWD_FILE.'
 const took = Array.from({ length: CROWD }, (_, i) => 1 + (i % CAP))
 const total = took.reduce((x, y) => x + y, 0)
 const MIN_TICKETS = CAP * sdk.OPENING_RULES.shareDivisor
+// A round for a roster has room for every member at the limit for one wallet, whatever the crowd here takes.
+const MOST_TICKETS = process.env.ROSTER === '1' ? Math.max(total, CROWD * CAP) : total
 // As many wallets as the contract allows for this cap: fewer must not be able to take every ticket.
 const MIN_WALLETS = Math.max(sdk.OPENING_RULES.minWallets, Math.min(Math.floor(CROWD * 0.8), Math.ceil(total / CAP)))
 {
@@ -111,7 +113,7 @@ const MIN_WALLETS = Math.max(sdk.OPENING_RULES.minWallets, Math.min(Math.floor(C
   if (broken) throw new Error(broken)
   if (total < MIN_TICKETS || CROWD < MIN_WALLETS)
     throw new Error(`CROWD=${CROWD} wallets take ${total} tickets; the round needs ${MIN_TICKETS} tickets from ${MIN_WALLETS} wallets. Raise CROWD.`)
-  const short = ROSTER ? sdk.rosterListProblem(CROWD, MIN_WALLETS) : null
+  const short = ROSTER ? sdk.rosterListProblem(CROWD - 1, MIN_WALLETS) : null
   if (short) throw new Error(short)
 }
 
@@ -260,15 +262,16 @@ if (keeperKey) {
   const made = await sdk.createRoster(kept, process.env.ROSTER_NAME ?? 'Tide members')
   rosterId = made.id
   // As the keeper receives them: codes, read back into the commitments the roster lists.
+  // All but the last, who joins after the opener has copied the list: see the round below.
   await sdk.addMembers(
     kept,
     rosterId,
-    memberCodes.map((c) => sdk.parseInvitationCode(c)),
+    memberCodes.slice(0, -1).map((c) => sdk.parseInvitationCode(c)),
   )
   const roster = await sdk.readRoster(publicClient, rosters, rosterId)
   check(
-    `A keeper who is not the opener opens roster ${rosterId} and adds ${CROWD} members by their codes`,
-    roster !== null && roster.size === CROWD && roster.keeper.toLowerCase() === keeper.account.address.toLowerCase() && roster.keeper.toLowerCase() !== me.toLowerCase(),
+    `A keeper who is not the opener opens roster ${rosterId} and adds ${CROWD - 1} members by their codes`,
+    roster !== null && roster.size === CROWD - 1 && roster.keeper.toLowerCase() === keeper.account.address.toLowerCase() && roster.keeper.toLowerCase() !== me.toLowerCase(),
     roster ? `"${roster.name}", kept by ${roster.keeper}` : '',
   )
   const notKeeper = await sdk.addMembers({ publicClient, wallet: opener, rosters }, rosterId, [sdk.invitationIdentity(sdk.randomVault(chainId, shoal)).commitment]).then(
@@ -400,13 +403,14 @@ let second: { id: bigint }
   )
   const limit = full ? ((full / BigInt(total)) * 90n) / 100n : 1n
   const t0 = (await publicClient.getBlock()).timestamp
-  const SALE_CROWD = SALE + BigInt(CROWD) * 12n + BigInt(PRIVATE) * 8n
+  // A round for a roster sells for ten minutes or more after it is named; the rounds opened before the naming take a few more.
+  const SALE_CROWD = SALE + BigInt(CROWD) * 12n + BigInt(PRIVATE) * 8n + (ROSTER ? BigInt(sdk.MIN_ROSTER_SALE) + 300n : 0n)
   // Shoal gives a round ten minutes or more to make its buy, and the module wants that time to end inside the seal.
   if (t0 + SALE_CROWD + 600n > sealedUntil) throw new Error(`The sale closes too late for a token sealed for ${SEALED_FOR} seconds. Raise SEALED_FOR.`)
   // The first PRIVATE wallets are invited by a code made from their own ticket key; the opener never sees their address.
   const codes = vaults.slice(0, PRIVATE).map((v) => sdk.invitationCode(sdk.invitationIdentity(v).commitment))
   // With a roster the round's list is not the opener's to write: it is read from the roster, in the roster's order.
-  const fromRoster = ROSTER ? await sdk.rosterInvitations(publicClient, rosters, rosterId, MIN_WALLETS) : null
+  const fromRoster = ROSTER ? await sdk.rosterInvitations(publicClient, rosters, rosterId, 0) : null
   if (fromRoster) {
     // The same round with one code more, the opener's own: the list is no longer the roster's, and the token refuses it.
     const own = sdk.invitationIdentity(sdk.randomVault(chainId, shoal)).commitment
@@ -415,7 +419,7 @@ let second: { id: bigint }
       ticketSize: TICKET,
       minTokensPerTicket: limit,
       minTickets: MIN_TICKETS,
-      maxTickets: total,
+      maxTickets: MOST_TICKETS,
       maxPerWallet: CAP,
       minWallets: MIN_WALLETS,
       commitEnd: t0 + SALE_CROWD,
@@ -437,7 +441,7 @@ let second: { id: bigint }
     ticketSize: TICKET,
     minTokensPerTicket: limit,
     minTickets: MIN_TICKETS,
-    maxTickets: total,
+    maxTickets: MOST_TICKETS,
     maxPerWallet: CAP,
     minWallets: MIN_WALLETS,
     commitEnd: t0 + SALE_CROWD,
@@ -450,6 +454,50 @@ let second: { id: bigint }
     invitations: fromRoster ? fromRoster.invitations : codes.map((c) => sdk.parseInvitationCode(c)),
   })
   terms.commitEnd = t0 + SALE_CROWD
+  if (ROSTER && keeperKey) {
+    // The keeper adds a member after the opener copied the list. The round now carries the roster as it was, with
+    // that member left out, and the token refuses it until the opener adds the member's code too.
+    const last = sdk.parseInvitationCode(sdk.invitationCode(sdk.invitationIdentity(vaults[CROWD - 1]!).commitment))
+    await sdk.addMembers({ publicClient, wallet: walletOf(keeperKey), rosters }, rosterId, [last])
+    const meets = () => publicClient.readContract({ address: tradeModule, abi: sdk.sealedOpeningAbi, functionName: 'meetsOpeningRules', args: [round.id] })
+    check(
+      'A round that carries the roster as it was, with a member added since left out, cannot be named the opening round',
+      (await naming(opener, round.id)) === 'OpeningRoundIsNotTheRoster' && !(await meets()),
+      await naming(opener, round.id),
+    )
+    await sdk.invitePrivately(ours, round.id, [last])
+    check("With that member's code added the round is the roster again", await meets(), `${CROWD} codes`)
+    const full = await sdk.rosterInvitations(publicClient, rosters, rosterId, MIN_WALLETS)
+    const like = {
+      token,
+      ticketSize: TICKET,
+      minTokensPerTicket: limit,
+      minTickets: MIN_TICKETS,
+      maxTickets: MOST_TICKETS,
+      maxPerWallet: CAP,
+      minWallets: MIN_WALLETS,
+      commitEnd: t0 + SALE_CROWD,
+      executeEnd: sealedUntil,
+      claimDelay: CLAIM_DELAY,
+      parts: PARTS,
+      partInterval: PART_INTERVAL,
+      invitations: full.invitations,
+    }
+    // One ticket too few for every member to take the limit: the quick could leave a member without.
+    const cramped = await sdk.createRound(ours, { ...like, maxTickets: CROWD * CAP - 1 })
+    check(
+      'A round with the roster but without room for every member cannot be named the opening round',
+      (await naming(opener, cramped.id)) === 'OpeningRoundHasNoRoomForTheRoster',
+      `${CROWD} members at ${CAP} tickets each, ${CROWD * CAP - 1} tickets`,
+    )
+    // A sale that closes five minutes from now: too soon for members to act.
+    const brief = await sdk.createRound(ours, { ...like, commitEnd: (await publicClient.getBlock()).timestamp + 300n })
+    check(
+      'A round with the roster whose sale closes in five minutes cannot be named the opening round',
+      (await naming(opener, brief.id)) === 'OpeningRoundSellsTooBriefly',
+      await naming(opener, brief.id),
+    )
+  }
   // A second round of the opener's own, small and open to all: the way an
   // opener would try to buy ahead of the announced round, or to make the
   // first buy with a few wallets. The module refuses to name it, because a
@@ -473,7 +521,7 @@ let second: { id: bigint }
     ticketSize: TICKET,
     minTokensPerTicket: limit,
     minTickets: MIN_TICKETS,
-    maxTickets: total,
+    maxTickets: MOST_TICKETS,
     maxPerWallet: CAP,
     minWallets: MIN_WALLETS,
     commitEnd: t0 + SALE_CROWD,

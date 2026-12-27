@@ -93,6 +93,8 @@ export function RoundPage({ id }: { id: bigint }) {
             </>
           )}
         </div>
+        {/* Who may take tickets is the first thing to know of a roster round: shown whether or not the terms are folded. */}
+        <RosterLine round={round} state={state} />
         {(state === 'Open' || state === 'Ready') && (
           <div>
             <div className="bar" title={`${round.minTickets} tickets are needed for the buy`}>
@@ -148,7 +150,6 @@ export function RoundPage({ id }: { id: bigint }) {
               that an invited person paid, not which invitation it was.
             </p>
           )}
-          <RosterLine round={round} state={state} />
           {round.parts > 1 && (
             <p className="small muted" data-testid="parts-line">
               Shares are paid in {round.parts} equal parts, one every {span(round.partInterval)}
@@ -2097,6 +2098,15 @@ function ObserverView({ round, seen, setSeen }: { round: RoundView; seen: Observ
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<{ text: string; done: number; of: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The seconds since the observer was started, counted while it works.
+  const [elapsed, setElapsed] = useState(0)
+  useEffect(() => {
+    if (!busy) return
+    const from = Date.now()
+    setElapsed(0)
+    const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - from) / 1000)), 1_000)
+    return () => window.clearInterval(timer)
+  }, [busy])
   const run = async () => {
     setBusy(true)
     setError(null)
@@ -2136,19 +2146,31 @@ function ObserverView({ round, seen, setSeen }: { round: RoundView; seen: Observ
         <Busy busy={busy}>Try to join the two lists</Busy>
       </button>
       {busy && step && (
-        <p className="hint" data-testid="observe-progress" aria-live="polite">
-          Step {Math.min(step.done + 1, step.of)} of {step.of}: {step.text}…
-        </p>
+        <div className="stack" style={{ gap: 6 }}>
+          <p className="small" style={{ margin: 0 }} data-testid="observe-progress" aria-live="polite">
+            Step {Math.min(step.done + 1, step.of)} of {step.of}: {step.text}…{' '}
+            <span className="muted num" data-testid="observe-elapsed" aria-hidden="true">
+              {elapsed} s
+            </span>
+          </p>
+          <div className="bar thin" aria-hidden="true">
+            <i style={{ width: `${(Math.min(step.done + 1, step.of) / step.of) * 100}%` }} />
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            This reads every payout from the chain; a large round takes about a minute.
+          </p>
+        </div>
       )}
       <p className="hint">Plays the observer against this round with public data only: funding, senders, timing, and what each receiving address did next.</p>
       {error && <p className="bad small">{error}</p>}
       {seen && (
         <div className="note" data-testid="observe-result">
-          <b>{seen.linked}</b> of <b>{seen.receivers.length}</b> receiving address{seen.receivers.length === 1 ? '' : 'es'} {seen.linked === 1 ? 'is' : 'are'} tied to a paying
-          wallet by the chain itself.
+          <p className="verdict" style={{ margin: 0 }} data-testid="observe-verdict">
+            <span className="num">{seen.linked}</span> of <span className="num">{seen.receivers.length}</span> receiving address{seen.receivers.length === 1 ? '' : 'es'} can be
+            tied to a paying wallet
+          </p>
           {seen.bestGuess !== null && (
-            <span data-testid="observe-guess">
-              {' '}
+            <p style={{ margin: '8px 0 0' }} data-testid="observe-guess">
               For the rest, the best guess at the paying wallet is right <b>{pct(seen.bestGuess)}</b> of the time, where a blind guess among the {seen.payers.length} wallets is
               right {pct(1 / Math.max(1, seen.payers.length))}
               {seen.bestGuessByGroup !== null && (
@@ -2158,96 +2180,99 @@ function ObserverView({ round, seen, setSeen }: { round: RoundView; seen: Observ
                 </>
               )}
               .
-            </span>
-          )}
-          <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-receivers">
-            {seen.summary.receivers}
-          </p>
-          <p className="small" style={{ margin: '4px 0 0' }} data-testid="observe-headline">
-            <b>{seen.summary.headline}</b>
-          </p>
-          {tied.length > 0 && (
-            <ul className="small" style={{ margin: '8px 0 0', paddingLeft: 18 }}>
-              {tied.map((r) => (
-                <li key={r.address}>
-                  <Addr address={r.address} /> is <Addr address={r.linkedTo!} />:{' '}
-                  {[...new Set(r.clues.filter((c) => TIES[c.kind] && !(c.kind === 'shares-a-funder' && c.busy)).map((c) => TIES[c.kind]!))].join('; ')}.
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-groups">
-            <b>Addresses are not people.</b> {seen.summary.groups} {seen.summary.relations.join(' ')}
-          </p>
-          {groups.length > 0 && (
-            <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18 }} data-testid="observe-group-list">
-              {groups.map(({ g, i }) => (
-                <li key={i}>
-                  {plural(g.wallets.length, 'wallet')} with {plural(g.tickets, 'ticket')}
-                  {g.funder ? (
-                    <>
-                      , first funded by <Addr address={g.funder} />
-                    </>
-                  ) : (
-                    ', funded by one another'
-                  )}
-                  {g.role ? ` (${roles[g.role]})` : ''}
-                </li>
-              ))}
-            </ul>
-          )}
-          {seen.splits.claims > 0 && (
-            <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-splits">
-              <b>Choices that split the crowd.</b> Of {plural(seen.splits.claims, 'claim')}:{' '}
-              {seen.splits.byRelayer.map((x, i) => (
-                <span key={x.relayer ?? 'direct'}>
-                  {i > 0 && ', '}
-                  {x.claims}{' '}
-                  {x.relayer ? (
-                    <>
-                      through relayer <Addr address={x.relayer} />
-                    </>
-                  ) : (
-                    'sent directly'
-                  )}
-                </span>
-              ))}
-              ; {seen.splits.byGift.map((x) => `${x.claims} ${x.gift ? 'with' : 'without'} a gift of coin`).join(', ')}.
-              {seen.splits.byAmounts.length > 0 &&
-                ` The relayed claims carry ${plural(seen.splits.byAmounts.length, 'different pair')} of fee and gift; claims that share a pair few others carry are listed as a lead.`}
             </p>
           )}
-          {apart.length > 0 && (
-            <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18 }} data-testid="observe-split-leads">
-              {apart.map((x) => (
-                <li key={`${x.address}${x.text}`}>
-                  <Addr address={x.address} />: {x.text}
-                </li>
-              ))}
-            </ul>
-          )}
-          {leads.length > 0 && (
-            <>
-              <p className="small" style={{ margin: '8px 0 0' }}>
-                Leads that tie nothing by themselves, but that an observer would follow:
-              </p>
-              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18 }} data-testid="observe-leads">
-                {leads.map(([text, n]) => (
-                  <li key={text}>
-                    {n} address{n === 1 ? '' : 'es'}: {text}
+          <details className="more" style={{ marginTop: 10 }} data-testid="observe-all">
+            <summary>Everything the observer found</summary>
+            <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-receivers">
+              {seen.summary.receivers}
+            </p>
+            <p className="small" style={{ margin: '4px 0 0' }} data-testid="observe-headline">
+              <b>{seen.summary.headline}</b>
+            </p>
+            {tied.length > 0 && (
+              <ul className="small" style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+                {tied.map((r) => (
+                  <li key={r.address}>
+                    <Addr address={r.address} /> is <Addr address={r.linkedTo!} />:{' '}
+                    {[...new Set(r.clues.filter((c) => TIES[c.kind] && !(c.kind === 'shares-a-funder' && c.busy)).map((c) => TIES[c.kind]!))].join('; ')}.
                   </li>
                 ))}
               </ul>
-            </>
-          )}
-          {seen.parts && (
-            <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-parts">
-              {seen.parts}
+            )}
+            <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-groups">
+              <b>Addresses are not people.</b> {seen.summary.groups} {seen.summary.relations.join(' ')}
             </p>
-          )}
-          <p className="small muted" style={{ margin: '8px 0 0' }}>
-            Not looked at: {seen.notChecked.join(' ')} And anything off the chain.
-          </p>
+            {groups.length > 0 && (
+              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18 }} data-testid="observe-group-list">
+                {groups.map(({ g, i }) => (
+                  <li key={i}>
+                    {plural(g.wallets.length, 'wallet')} with {plural(g.tickets, 'ticket')}
+                    {g.funder ? (
+                      <>
+                        , first funded by <Addr address={g.funder} />
+                      </>
+                    ) : (
+                      ', funded by one another'
+                    )}
+                    {g.role ? ` (${roles[g.role]})` : ''}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {seen.splits.claims > 0 && (
+              <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-splits">
+                <b>Choices that split the crowd.</b> Of {plural(seen.splits.claims, 'claim')}:{' '}
+                {seen.splits.byRelayer.map((x, i) => (
+                  <span key={x.relayer ?? 'direct'}>
+                    {i > 0 && ', '}
+                    {x.claims}{' '}
+                    {x.relayer ? (
+                      <>
+                        through relayer <Addr address={x.relayer} />
+                      </>
+                    ) : (
+                      'sent directly'
+                    )}
+                  </span>
+                ))}
+                ; {seen.splits.byGift.map((x) => `${x.claims} ${x.gift ? 'with' : 'without'} a gift of coin`).join(', ')}.
+                {seen.splits.byAmounts.length > 0 &&
+                  ` The relayed claims carry ${plural(seen.splits.byAmounts.length, 'different pair')} of fee and gift; claims that share a pair few others carry are listed as a lead.`}
+              </p>
+            )}
+            {apart.length > 0 && (
+              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18 }} data-testid="observe-split-leads">
+                {apart.map((x) => (
+                  <li key={`${x.address}${x.text}`}>
+                    <Addr address={x.address} />: {x.text}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {leads.length > 0 && (
+              <>
+                <p className="small" style={{ margin: '8px 0 0' }}>
+                  Leads that tie nothing by themselves, but that an observer would follow:
+                </p>
+                <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 18 }} data-testid="observe-leads">
+                  {leads.map(([text, n]) => (
+                    <li key={text}>
+                      {n} address{n === 1 ? '' : 'es'}: {text}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {seen.parts && (
+              <p className="small" style={{ margin: '8px 0 0' }} data-testid="observe-parts">
+                {seen.parts}
+              </p>
+            )}
+            <p className="small muted" style={{ margin: '8px 0 0' }}>
+              Not looked at: {seen.notChecked.join(' ')} And anything off the chain.
+            </p>
+          </details>
         </div>
       )}
     </div>

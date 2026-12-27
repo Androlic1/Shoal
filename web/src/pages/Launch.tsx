@@ -129,7 +129,7 @@ export function LaunchPage({ token }: { token: Address | null }) {
           {rostersAt && (
             <li>
               The launch can be bound to a <a href="#/rosters">roster</a>: a list of members kept by another address than yours. Its opening round then carries exactly that list,
-              and you cannot add a wallet or a code of your own.
+              with room for every member, and you can neither add a wallet or a code of your own nor leave a member out.
             </li>
           )}
         </ul>

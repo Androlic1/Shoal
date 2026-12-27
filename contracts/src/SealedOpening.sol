@@ -21,7 +21,8 @@ interface IShoalRounds {
 
 interface IRosters {
     function keeperOf(uint256 id) external view returns (address);
-    function wasRootOf(uint256 id, uint256 root) external view returns (bool);
+    /// The root of the roster's list as it is now; zero while it has no member.
+    function rootOf(uint256 id) external view returns (uint256);
 }
 
 /// A round as Shoal's `roundOf` returns it. The module reads the terms the
@@ -93,11 +94,18 @@ struct ShoalRound {
 /// the token is created and never changes. The opening round of such a
 /// launch must carry the roster's list and nothing else: no wallet invited
 /// by address, and private invitations that are exactly the roster's codes
-/// in the roster's order. The list is checked when the round is named and
-/// again inside the round's buy, so a code the opener adds afterwards keeps
-/// the round from buying. Each member can then take tickets from one wallet,
-/// up to the round's limit, and the chain does not learn which member it was.
-/// The opener chooses the roster and nothing on it.
+/// in the roster's order, every member the roster has at the moment the
+/// round is named. The list is checked when the round is named and again
+/// inside the round's buy, so a code the opener adds afterwards keeps the
+/// round from buying. The round must also have room for every member: a
+/// limit for one wallet, and as many tickets as all members taking that
+/// limit, so that no member is left without a ticket because others were
+/// quicker. And its tickets must stay on sale for `MIN_ROSTER_SALE` from the
+/// naming, so that it cannot be opened and closed before members can act.
+/// Each member can then take tickets from one wallet, up to the round's
+/// limit, and the chain does not learn which member it was. The opener
+/// chooses the roster and nothing on it. A member the keeper adds after the
+/// naming is not in this launch.
 contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     /// The longest a launch may stay sealed.
     uint64 public constant MAX_SEALED_TIME = 14 days;
@@ -111,6 +119,8 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     uint8 public constant MIN_PARTS = 2;
     /// The last part of a share opens no sooner than this after the buy.
     uint32 public constant MIN_RELEASE_TIME = 1 hours;
+    /// A round that carries a roster sells its tickets for at least this long after it is named.
+    uint64 public constant MIN_ROSTER_SALE = 10 minutes;
 
     /// Returned to the Core as the reason for a refusal.
     error SealedUntilTheOpeningRound(uint64 sealedUntil);
@@ -124,6 +134,8 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     error OpeningRoundCanBuyAfterTheSeal(uint64 buysUntil, uint64 sealedUntil);
     error OpeningRoundInvitesByAddress(uint32 invited);
     error OpeningRoundIsNotTheRoster(uint256 roster, uint256 listRoot);
+    error OpeningRoundHasNoRoomForTheRoster(uint32 members, uint32 maxPerWallet, uint32 maxTickets);
+    error OpeningRoundSellsTooBriefly(uint64 sellsUntil, uint64 earliest);
 
     /// The opener named the one round whose buy opens the launch.
     event OpeningRoundNamed(uint256 indexed id);
@@ -199,7 +211,7 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
     }
 
     function descriptor() external view override returns (bytes8 tagId, string memory tag, string memory version) {
-        tag = "module.trade.shoal_sealed_opening_v5";
+        tag = "module.trade.shoal_sealed_opening_v6";
         return (bytes8(keccak256(bytes(tag))), tag, _moduleVersion);
     }
 
@@ -234,17 +246,32 @@ contract SealedOpening is IOpenFourTradeModule, IOpenFourModuleSchema {
             && (roster == 0 || _carriesRoster(id, r));
     }
 
-    /// The root of the round's list, if the list is the roster's and nothing else; refused otherwise.
+    /// The root of the round's list, if the round meets the rules of a roster
+    /// launch; refused otherwise. The list must be the roster's as it is now,
+    /// not as it once was: an opener who copied it before the keeper added
+    /// members must copy the rest before naming the round.
     function _checkRoster(uint256 id, ShoalRound memory r) private view returns (uint256 root) {
         if (r.invited != 0) revert OpeningRoundInvitesByAddress(r.invited);
         (root,,) = IShoalRounds(shoal).invitationTreeOf(id);
-        if (root == 0 || !IRosters(rosters).wasRootOf(roster, root)) revert OpeningRoundIsNotTheRoster(roster, root);
+        if (root == 0 || root != IRosters(rosters).rootOf(roster)) revert OpeningRoundIsNotTheRoster(roster, root);
+        if (!_hasRoomForAll(r)) revert OpeningRoundHasNoRoomForTheRoster(r.invitations, r.maxPerWallet, r.maxTickets);
+        uint64 earliest = uint64(block.timestamp) + MIN_ROSTER_SALE;
+        if (r.commitEnd < earliest) revert OpeningRoundSellsTooBriefly(r.commitEnd, earliest);
     }
 
+    /// Whether every member can take the limit for one wallet whatever the others take.
+    function _hasRoomForAll(ShoalRound memory r) private pure returns (bool) {
+        return r.maxPerWallet != 0 && uint256(r.invitations) * r.maxPerWallet <= r.maxTickets;
+    }
+
+    /// For the round already named: whether its list is still the one it was
+    /// named with. For any other: whether it could be named now.
     function _carriesRoster(uint256 id, ShoalRound memory r) private view returns (bool) {
         if (r.invited != 0) return false;
         (uint256 root,,) = IShoalRounds(shoal).invitationTreeOf(id);
-        return root != 0 && IRosters(rosters).wasRootOf(roster, root);
+        if (openingRound != 0 && id == openingRound) return root == rosterRoot;
+        return root != 0 && root == IRosters(rosters).rootOf(roster) && _hasRoomForAll(r)
+            && r.commitEnd >= uint64(block.timestamp) + MIN_ROSTER_SALE;
     }
 
     function _checkOpeningRules(ShoalRound memory r) private view {

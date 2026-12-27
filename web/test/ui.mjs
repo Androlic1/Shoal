@@ -116,13 +116,13 @@ try {
   await go('/')
   await page.getByTestId('rounds').waitFor()
   {
-    // Rounds that take tickets or wait for their buy come first, then rounds that bought; the one that closed
-    // without a buy is folded away with the older ones.
+    // Rounds that hold tickets and still sell them or wait for their buy come first, then rounds that bought, then
+    // round 6, which is open and has no ticket yet; the one that closed without a buy is folded away with the older ones.
     const cards = () => page.locator('[data-testid^="round-card-"]').evaluateAll((els) => els.map((e) => Number(e.getAttribute('data-testid').split('-').pop())))
     const first = await cards()
     check(
-      'The home page shows the rounds that are open or bought, the open ones first',
-      first.length === 8 && !first.includes(2) && [9, 6, 5, 4, 3].every((id) => first.indexOf(id) < first.indexOf(8)),
+      'The home page shows open rounds with tickets first, then rounds that bought, then an open round nobody has joined',
+      first.length === 8 && !first.includes(2) && [9, 5, 4, 3].every((id) => first.indexOf(id) < first.indexOf(8)) && [8, 7, 1].every((id) => first.indexOf(id) < first.indexOf(6)),
       first.join(' '),
     )
     check(
@@ -142,12 +142,94 @@ try {
   check(
     'The first screen says what Shoal is in one line and offers the live demo and a new round',
     (await page.getByTestId('lead').innerText()).split('. ').length === 1 &&
-      (await page.getByTestId('hero-demo').innerText()) === 'Watch the live demo' &&
+      (await page.getByTestId('hero-demo').innerText()) === 'Watch a whole round run, live' &&
       (await page.getByTestId('hero-demo').getAttribute('href')) === '#/demo' &&
       (await page.getByTestId('hero-new').innerText()) === 'Open a round' &&
       (await page.getByTestId('hero-new').getAttribute('href')) === '#/new',
     await page.getByTestId('lead').innerText(),
   )
+  check(
+    "The hero's primary button is the live demo, and it comes first",
+    (await page.locator('.hero .btn.primary').count()) === 1 &&
+      (await page.locator('.hero .btn.primary').getAttribute('data-testid')) === 'hero-demo' &&
+      (await page.locator('.hero .row .btn').first().getAttribute('data-testid')) === 'hero-demo',
+  )
+  check(
+    'On a network with a Rosters contract the home page says in one sentence what a roster is for, and links the page',
+    (await page.getByTestId('home-rosters').innerText()).includes('so the launcher cannot hand the first buy to wallets of their own.') &&
+      (await page.getByTestId('home-rosters').locator('a[href="#/rosters"]').innerText()) === 'How rosters work' &&
+      (await page.getByTestId('home-rosters-round').count()) === 0,
+    await page.getByTestId('home-rosters').innerText(),
+  )
+  {
+    // A word of the site's own is explained where it stands: on focus, and gone again when the focus leaves.
+    const term = page.getByTestId('lead').locator('button.term[data-term="round"]')
+    const tip = page.locator(`[id="${await term.getAttribute('aria-describedby')}"]`)
+    const before = await tip.isVisible()
+    await term.focus()
+    const shown = (await tip.isVisible()) && (await tip.innerText()).includes('a pool that makes one buy for everyone in it')
+    await term.blur()
+    check('The word "round" is explained on focus and not before', !before && shown && !(await tip.isVisible()))
+  }
+  {
+    // The same site without a Rosters contract: the address is taken out of the page's code as it is served. No node is asked.
+    const other = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    let taken = 0
+    await other.route(/^https:/, (r) => r.abort())
+    const there = await other.newPage()
+    await there.goto(`${URL_}/?net=bscTestnet#/`)
+    await there.getByTestId('hero-demo').waitFor()
+    const text = async (id) => (await there.getByTestId(id).innerText()).replace(/\s+/g, ' ').trim()
+    check(
+      'On the test network the hero leads with the demo, then the sealed launch by its round',
+      (await there.locator('.hero .btn.primary').getAttribute('data-testid')) === 'hero-demo' && /^See the sealed launch, round \d+$/.test(await text('hero-launch')),
+      await text('hero-launch'),
+    )
+    check(
+      'Where a launch was bound to a roster, the home page links its round',
+      /^See one: round \d+$/.test(await text('home-rosters-round')) && /^#\/round\/\d+$/.test(await there.getByTestId('home-rosters-round').getAttribute('href')),
+    )
+    {
+      // Each button of the hero is whole and inside the hero, with its words inside it, on a line of its own.
+      const boxes = await there.locator('.hero .row .btn').evaluateAll((els) =>
+        els.map((e) => {
+          const b = e.getBoundingClientRect()
+          const hero = e.closest('.hero').getBoundingClientRect()
+          return {
+            left: b.left,
+            right: b.right,
+            top: b.top,
+            inside: b.left >= hero.left && b.right <= hero.right && b.bottom <= hero.bottom,
+            cut: e.scrollWidth > e.clientWidth + 1,
+          }
+        }),
+      )
+      const wide = await there.evaluate(() => ({ page: document.documentElement.scrollWidth, screen: document.documentElement.clientWidth }))
+      check(
+        'On a 390 px phone nothing in the hero is cut off or overflows, and each button has a line of its own',
+        boxes.length === 3 &&
+          boxes.every((b) => b.inside && !b.cut && b.left >= 0 && b.right <= 390) &&
+          boxes.every((b, i) => i === 0 || b.top > boxes[i - 1].top) &&
+          wide.page <= wide.screen,
+        `${boxes.map((b) => `${Math.round(b.left)}-${Math.round(b.right)}`).join(', ')}; ${wide.page} px of content on ${wide.screen} px`,
+      )
+    }
+    const bare = await other.newPage()
+    await bare.route(/\/assets\/.*\.js$/, async (r) => {
+      const answer = await r.fetch()
+      const code = await answer.text()
+      taken += code.match(/rosters:[`"']0x/g)?.length ?? 0
+      await r.fulfill({ response: answer, body: code.replace(/rosters:([`"'])0x/g, 'rostersTakenOut:$10x') })
+    })
+    await bare.goto(`${URL_}/?net=bscTestnet#/`)
+    await bare.getByTestId('hero-demo').waitFor()
+    check(
+      'On a network without a Rosters contract the home page says nothing of rosters',
+      taken > 0 && (await bare.getByTestId('home-rosters').count()) === 0,
+      `${taken} taken out`,
+    )
+    await other.close()
+  }
   {
     const button = await page.getByTestId('hero-new').boundingBox()
     check('Both buttons are on the first screen', button !== null && button.y + button.height < 900, `${Math.round(button?.y ?? 0)} px down`)
@@ -287,10 +369,31 @@ try {
     )
   await page.getByTestId('observe-result').waitFor({ timeout: 120_000 })
   check('The observer shows what it is doing while it works', sawProgress)
+  {
+    const verdict = (await page.getByTestId('observe-verdict').innerText()).replace(/\s+/g, ' ').trim()
+    const size = await page.getByTestId('observe-verdict').evaluate((e) => parseFloat(getComputedStyle(e).fontSize))
+    check(
+      'The observer leads with one large headline: how many receiving addresses can be tied to a paying wallet',
+      /^1 of \d+ receiving addresses can be tied to a paying wallet$/.test(verdict) &&
+        size >= 19 &&
+        (await page.getByTestId('observe-result').locator(':scope > *').first().getAttribute('data-testid')) === 'observe-verdict',
+      `${verdict}, ${size} px`,
+    )
+    const fold = page.getByTestId('observe-all')
+    check(
+      'Everything else it found is folded away until asked for, and still in the page',
+      (await fold.locator('summary').innerText()) === 'Everything the observer found' &&
+        !(await fold.evaluate((d) => d.open)) &&
+        (await page.getByTestId('observe-guess').isVisible()) &&
+        !(await page.getByTestId('observe-receivers').isVisible()) &&
+        (await fold.getByTestId('observe-receivers').count()) === 1,
+    )
+    await fold.locator('summary').click()
+  }
   const observed = await page.getByTestId('observe-result').innerText()
   check(
     'The observer ties the directly sent claim to its wallet, and not the relayed ones',
-    /^1 of \d+ receiving address(es)? is tied/.test(observed) && observed.includes('the paying wallet sent the claim itself'),
+    /^1 of \d+ receiving addresses can be tied/.test(observed) && observed.includes('the paying wallet sent the claim itself'),
     observed.slice(0, 90),
   )
   // Six claims by now: three made when the chain was set up, and this wallet's three. Five receiving addresses; only this
@@ -1266,12 +1369,37 @@ try {
 
   // ---- the whole story on one button
   await go('/demo')
+  {
+    const fold = page.getByTestId('demo-fee-fold')
+    await fold.waitFor()
+    check(
+      "The arithmetic of the relayer's fee is folded away under the button, closed until asked for",
+      (await fold.locator('summary').innerText()) === 'What the relayer charges in this demo' &&
+        !(await fold.evaluate((d) => d.open)) &&
+        !(await page.getByTestId('demo-fee').isVisible()),
+    )
+    await fold.locator('summary').click()
+  }
   check(
     'Before it is run the demo says what the relayer keeps of a claim',
     /Its own fee is 1% of the claim.*about \d+(\.\d)?% of each claim in all/s.test(await page.getByTestId('demo-fee').innerText()),
     await page.getByTestId('demo-fee').innerText(),
   )
   await page.getByTestId('demo-run').click()
+  {
+    // While the run only waits for the sale to close, the seconds left are counted down and a bar shows how far the run is.
+    await page.getByTestId('demo-countdown').waitFor({ timeout: 120_000 })
+    const seconds = async () => Number((await page.getByTestId('demo-countdown').innerText()).match(/^(\d+)\s+seconds? until the sale closes$/)?.[1] ?? NaN)
+    const bar = async () => Number(await page.getByTestId('demo-progress').getAttribute('aria-valuenow'))
+    const [first, barFirst] = [await seconds(), await bar()]
+    await page.waitForTimeout(3_200)
+    const [later, barLater] = (await page.getByTestId('demo-countdown').count()) ? [await seconds(), await bar()] : [0, 100]
+    check(
+      'While the demo waits for the close it counts the seconds down, and its bar moves on',
+      first > later && barLater > barFirst && barFirst > 0,
+      `${first} s then ${later} s; ${barFirst}% then ${barLater}%`,
+    )
+  }
   await page.getByTestId('demo-result').waitFor({ timeout: 300_000 })
   const states = await page.locator('[data-testid^="demo-step-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-state')))
   check(
@@ -1584,6 +1712,21 @@ try {
         (await page.getByTestId('roster-my-code').innerText()).trim() === code0,
       await page.getByTestId('roster-answer').innerText(),
     )
+    check(
+      "It gives the keeper's address in full and says that the code must reach the keeper outside the site",
+      (await page.getByTestId('roster-keeper-address').locator('code').innerText()).trim().toLowerCase() === demo[0].toLowerCase() &&
+        (await page.getByTestId('roster-no-messaging').innerText()).startsWith('Shoal has no messaging.'),
+      await page.getByTestId('roster-no-messaging').innerText(),
+    )
+    await page.getByTestId('roster-launches-none').waitFor()
+    check(
+      'A roster no launch is bound to says so, above the question and the box of its keeper',
+      (await page.getByTestId('roster-launches-none').innerText()).trim() === 'None yet.' &&
+        (await page.evaluate(() => {
+          const top = (id) => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect().top
+          return top('roster-launches') < top('roster-mine') && top('roster-mine') < top('roster-add')
+        })),
+    )
     await shot('roster')
     // The keeper cannot bind a launch of its own to the roster it keeps.
     await go('/launch')
@@ -1701,7 +1844,7 @@ try {
     check('Its opener is offered no way to add a wallet or a code to it', (await page.getByTestId('invite-panel').count()) === 0)
     await shot('round-roster')
     await go('/roster/1')
-    await page.getByTestId('roster-launches').waitFor()
+    await page.getByTestId('roster-launches').locator('li').first().waitFor()
     check(
       'The roster lists the launch bound to it, with its opening round',
       (await page.getByTestId('roster-launches').innerText()).includes('KELP') &&
