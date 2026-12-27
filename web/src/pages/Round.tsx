@@ -90,12 +90,6 @@ export function RoundPage({ id }: { id: bigint }) {
                   {amount(round.tokensPerTicket, round.tokenInfo.decimals)} {sym}
                 </b>
               </div>
-              <div>
-                <span>Claims made</span>
-                <b className="num" data-testid="claimed-count">
-                  {round.spent} <small className="muted">of {claimsInAll(round)}</small>
-                </b>
-              </div>
             </>
           )}
         </div>

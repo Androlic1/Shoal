@@ -12,6 +12,7 @@
 //
 //   RPC=...  RELAYER_URL=https://...  ROUND=<round id>  CROWD_FILE=/path/outside/the/repo
 //   [NETWORK=bscTestnet] [SPREAD=3600] [FEE_COIN_KEY_FILE=/path/outside/the/repo]
+//   [ALL=1]  every ticket of every wallet is claimed, not one ticket a wallet
 // CROWD_FILE is the file scripts/sealed-launch.ts or crowd-round.ts keeps the
 // round's wallets in. The keys of the new addresses are test-network keys and
 // are added to it. Where the gift is too small for a transfer, the wallet in
@@ -31,6 +32,7 @@ const RPC = need('RPC')
 const URL_ = need('RELAYER_URL').replace(/\/$/, '')
 const id = BigInt(need('ROUND'))
 const SPREAD = Number(process.env.SPREAD ?? 3600)
+const ALL = process.env.ALL === '1'
 const FILE = need('CROWD_FILE')
 const net = JSON.parse(fs.readFileSync(new URL(`../web/src/deployments/${process.env.NETWORK ?? 'bscTestnet'}.json`, import.meta.url), 'utf8')) as {
   chainId: number
@@ -38,7 +40,7 @@ const net = JSON.parse(fs.readFileSync(new URL(`../web/src/deployments/${process
   shoal: Address
 }
 if (!net.test) throw new Error('This is for test networks only.')
-type Handed = { wallet: number; part?: number; to: Address; key: Hex; held: string; moved?: Hex }
+type Handed = { wallet: number; part?: number; ticket?: number; to: Address; key: Hex; held: string; moved?: Hex }
 const crowd = JSON.parse(fs.readFileSync(FILE, 'utf8')) as { round: string; keys: Hex[]; handed?: Handed[] }
 if (crowd.round !== id.toString()) throw new Error(`CROWD_FILE holds the keys of round ${crowd.round}.`)
 const save = () => fs.writeFileSync(FILE, `${JSON.stringify(crowd, null, 2)}\n`, { mode: 0o600 })
@@ -71,37 +73,47 @@ const patient = async <T>(ask: () => Promise<T>): Promise<T> => {
     }
   }
 }
-const done = new Set(crowd.handed.map((h) => `${h.wallet}:${h.part ?? 0}`))
+const done = new Set(crowd.handed.map((h) => `${h.wallet}:${h.part ?? 0}:${h.ticket ?? 0}`))
 const now = (await publicClient.getBlock()).timestamp
 // The parts a relayer will hold a claim for now: those that open within its limit.
 const parts = Array.from({ length: round.parts }, (_, part) => part).filter((part) => sdk.partOpensAt(round, part) <= now + BigInt(sdk.MAX_HOLD_AHEAD))
 if (parts.length < round.parts) console.log(`parts ${parts.length + 1} to ${round.parts} open too far ahead to hand over now; run again nearer their time`)
+let expected = 0
 for (const [i, k] of crowd.keys.entries()) {
-  if (parts.every((part) => done.has(`${i}:${part}`))) continue
+  // Without ALL a wallet claims its first ticket, whose claims are known without asking for its key again.
+  if (!ALL && parts.every((part) => done.has(`${i}:${part}:0`))) {
+    expected += parts.length
+    continue
+  }
   const w = walletOf(k)
   const vault = sdk.vaultFromSignature(await w.signMessage({ message: sdk.vaultMessage(net.chainId, net.shoal) }), net.chainId, net.shoal)
-  const mine = sdk.findTickets(vault, id, tickets)
-  for (const part of parts) {
-    if (done.has(`${i}:${part}`)) continue
-    const quote = await patient(() => client.quote(id, 'claim', true, part))
-    const key = generatePrivateKey()
-    const to = privateKeyToAccount(key).address
-    const proof = await sdk.proveSpend(
-      mine[0]!.identity,
-      tickets,
-      { chainId: net.chainId, shoal: net.shoal, round: id, action: sdk.ACTION_CLAIM, part, to, relayer: info.relayer, ...quote },
-      ARTIFACTS,
-    )
-    const req = sdk.relayRequest(net.chainId, net.shoal, id, 'claim', to, info.relayer, quote, proof, part)
-    const held = await patient(() => client.sendLater(req, SPREAD))
-    crowd.handed.push({ wallet: i, ...(round.parts > 1 ? { part } : {}), to, key, held: held.id })
-    save()
-    console.log(`wallet ${i + 1}${round.parts > 1 ? `, part ${part + 1}` : ''}: one claim handed over, to be sent by ${new Date(held.by * 1000).toISOString()}`)
+  const mine = sdk.findTickets(vault, id, tickets).slice(0, ALL ? undefined : 1)
+  expected += mine.length * parts.length
+  for (const [t, ticket] of mine.entries()) {
+    for (const part of parts) {
+      if (done.has(`${i}:${part}:${t}`)) continue
+      const quote = await patient(() => client.quote(id, 'claim', true, part))
+      const key = generatePrivateKey()
+      const to = privateKeyToAccount(key).address
+      const proof = await sdk.proveSpend(
+        ticket.identity,
+        tickets,
+        { chainId: net.chainId, shoal: net.shoal, round: id, action: sdk.ACTION_CLAIM, part, to, relayer: info.relayer, ...quote },
+        ARTIFACTS,
+      )
+      const req = sdk.relayRequest(net.chainId, net.shoal, id, 'claim', to, info.relayer, quote, proof, part)
+      const held = await patient(() => client.sendLater(req, SPREAD))
+      crowd.handed.push({ wallet: i, ...(round.parts > 1 ? { part } : {}), ...(t > 0 ? { ticket: t } : {}), to, key, held: held.id })
+      save()
+      console.log(
+        `wallet ${i + 1}${t > 0 ? `, ticket ${t + 1}` : ''}${round.parts > 1 ? `, part ${part + 1}` : ''}: one claim handed over, to be sent by ${new Date(held.by * 1000).toISOString()}`,
+      )
+    }
   }
 }
 check(
   `${crowd.handed.length} claims handed to the relayer, each to a new address of its own with a gift of coin`,
-  crowd.handed.length === crowd.keys.length * parts.length && new Set(crowd.handed.map((h) => h.to)).size === crowd.handed.length,
+  crowd.handed.length === expected && new Set(crowd.handed.map((h) => h.to)).size === crowd.handed.length,
 )
 
 let states: sdk.Held[] = []
