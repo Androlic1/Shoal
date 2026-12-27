@@ -1350,13 +1350,14 @@ try {
       await shot('launch-round')
       await page.getByTestId('create').click()
       await page.getByTestId('launch-named-line').waitFor({ timeout: 120_000 })
+      // The page goes from the form's own list of steps to the launch as the chain has it; the links are read once it has settled.
+      const linked = async () =>
+        [await page.getByTestId('launch-tx-2').count(), await page.getByTestId('launch-tx-3').count(), await page.getByTestId('launch-resume').count()].join(' ')
+      for (let i = 0; i < 40 && (await linked()) !== '1 1 0'; i++) await page.waitForTimeout(500)
       check(
         'One press of the form opens the round and names it: two transactions, both linked',
-        (await states()) === 'done done done' &&
-          (await page.getByTestId('launch-tx-2').count()) === 1 &&
-          (await page.getByTestId('launch-tx-3').count()) === 1 &&
-          (await page.getByTestId('launch-resume').count()) === 0,
-        await states(),
+        (await states()) === 'done done done' && (await linked()) === '1 1 0',
+        `${await states()}; links to the round's and the naming's transactions, and offers to resume: ${await linked()}`,
       )
       await second.close()
       page = main
