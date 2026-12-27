@@ -4,10 +4,7 @@
   "chainId": 97,
   "test": true,
   "currency": "tBNB",
-  "rpc": [
-    "https://bsc-testnet-rpc.publicnode.com",
-    "https://bsc-testnet.drpc.org"
-  ],
+  "rpc": ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
   "explorer": "https://testnet.bscscan.com",
   "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
   "verifier": "0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e",
@@ -29,10 +26,11 @@
     {
       "address": "0x27C2e0d06E039B96A0F199858041C919bA51402a",
       "note": "KELP, launched sealed to roster 1: its first buy was round 26"
-    }
+    },
+    { "address": "0x8320FaF58562D7d46b1A8f9B5C2dc33Ab03C9dEd", "note": "DULSE, launched sealed to roster 2: its first buy was round 35" }
   ],
   "launchRound": 21,
-  "rosterRound": 26,
+  "rosterRound": 35,
   "sealed": {
     "presetId": "477325072772",
     "maxSupply": "10000000000000000000000000000",
