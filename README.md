@@ -133,10 +133,10 @@ BSC_RPC_URL=https://bsc-rpc.publicnode.com TOKEN=0xbaa810e59a711160cdfe55656efd0
 4. the 120 library tests;
 5. the site build;
 6. the 20 contract tests against the live OpenFour, on a copy of BNB Chain;
-7. a whole round end to end against the live OpenFour (183 checks);
+7. a whole round end to end against the live OpenFour (186 checks);
 8. the relayer service over HTTP (87 checks);
 9. the observer against a local round of 30 wallets (41 checks);
-10. every flow of the site in a real browser (292 checks).
+10. every flow of the site in a real browser (305 checks).
 
 Steps 6 to 10 need `BSC_RPC_URL` and `TOKEN` and are skipped without them. Each of them talks to a public node and is tried a second time before it counts as failed. A step that fails prints the end of its output, the steps after it still run, and the command ends with a list of what failed and a non-zero status.
 
