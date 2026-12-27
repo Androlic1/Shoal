@@ -4,7 +4,10 @@
   "chainId": 97,
   "test": true,
   "currency": "tBNB",
-  "rpc": ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
+  "rpc": [
+    "https://bsc-testnet-rpc.publicnode.com",
+    "https://bsc-testnet.drpc.org"
+  ],
   "explorer": "https://testnet.bscscan.com",
   "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
   "verifier": "0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e",
@@ -31,7 +34,7 @@
   "launchRound": 21,
   "rosterRound": 26,
   "sealed": {
-    "presetId": "814480956775",
+    "presetId": "477325072772",
     "maxSupply": "10000000000000000000000000000",
     "saleAmount": "8000000000000000000000000000",
     "raiseAmount": "30000000000000000000"
