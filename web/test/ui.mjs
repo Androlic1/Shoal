@@ -1692,7 +1692,7 @@ try {
     await page.getByTestId('invitation-result').waitFor()
     check(
       'The opener, who is not on the roster, cannot take a ticket in its own launch',
-      (await page.getByTestId('invitation-result').innerText()).includes("not on this round's list"),
+      (await page.getByTestId('invitation-result').innerText()).includes('whose members alone take tickets in this round'),
     )
     check('Its opener is offered no way to add a wallet or a code to it', (await page.getByTestId('invite-panel').count()) === 0)
     await shot('round-roster')

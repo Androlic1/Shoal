@@ -9,6 +9,7 @@
   "registry": "0x6Fb1D17a9495B3A2D509012B0B0C2AF162f47335",
   "verifier": "0x2008cbfedaa936c6d9fe3a8f77b73447aee91b7e",
   "shoal": "0x031ea4f5fd069a66dc1439d3485a751e25b117f7",
+  "rosters": "0x2def8622e8638f6633f556ea3ada988709720b61",
   "tokens": [
     {
       "address": "0x1e6B1692e57516e7CA97333D38677Db52283fA36",
@@ -25,7 +26,7 @@
   ],
   "launchRound": 21,
   "sealed": {
-    "presetId": "265344414115",
+    "presetId": "814480956775",
     "maxSupply": "10000000000000000000000000000",
     "saleAmount": "8000000000000000000000000000",
     "raiseAmount": "30000000000000000000"

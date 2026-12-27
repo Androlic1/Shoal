@@ -653,6 +653,11 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
   const n = Math.max(1, Math.min(count, Math.max(room, 1)))
   const cost = round.ticketSize * BigInt(n)
   const quote = useQuote(round, round.tickets + n)
+  // In a round that carries a roster the list is the roster's, and nobody can add to it.
+  const binding = useRosterBinding(round)
+  const notListed = binding
+    ? `Your code is not on roster ${binding.roster.id}, whose members alone take tickets in this round. Nobody can be added to this round; its keeper can add you for a later launch.`
+    : null
 
   const buy = async () => {
     if (!session) return
@@ -667,7 +672,7 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
         const mine = await lookUp()
         if (!mine) return
         if (!mine.onList) {
-          toast({ kind: 'bad', text: "Your invitation code is not on this round's list. Send the code to the round's opener and ask to be added." })
+          toast({ kind: 'bad', text: notListed ?? "Your invitation code is not on this round's list. Send the code to the round's opener and ask to be added." })
           return
         }
         if (mine.usedBy && mine.usedBy.toLowerCase() !== session.address.toLowerCase()) {
@@ -740,7 +745,7 @@ function BuyPanel({ round, tickets, reload }: { round: RoundView; tickets: bigin
             )
           ) : (
             <div data-testid="invitation-result">
-              Your invitation code is not on this round's list. Send it to the round's opener and ask to be added:
+              {notListed ? `${notListed} Your code:` : "Your invitation code is not on this round's list. Send it to the round's opener and ask to be added:"}
               <div className="row" style={{ marginTop: 6 }}>
                 <code className="code" data-testid="invitation-code" style={{ wordBreak: 'break-all' }}>
                   {invitation.code}
@@ -1978,6 +1983,7 @@ function RefundPanel({ round, reload }: { round: RoundView; reload: () => void }
 // ----------------------------------------------------------------- privacy
 
 function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['state'] }) {
+  const binding = useRosterBinding(round)
   const left = claimsInAll(round) - round.spent
   // What the observer below measured for this round, once it has been run.
   const [seen, setSeen] = useState<Observation | null>(null)
@@ -2049,7 +2055,7 @@ function PrivacyPanel({ round, state }: { round: RoundView; state: RoundView['st
             {round.invitations > 0 && (
               <tr data-testid="see-invitations">
                 <td>Which invitation a paying wallet used, and so who was invited</td>
-                <td className="kept">No; the opener knows whom each code came from</td>
+                <td className="kept">No; the {binding ? "roster's keeper" : 'opener'} knows whom each code came from</td>
               </tr>
             )}
           </tbody>
