@@ -28,8 +28,8 @@ const net = JSON.parse(fs.readFileSync(new URL('../web/src/deployments/bscTestne
   shoal: Address
   tokens: { address: Address; note: string }[]
 }
-// The token launched with the preset: the one the deployment lists as launched sealed.
-const TOKEN = net.tokens.find((t) => /launched sealed/.test(t.note))?.address
+// The token launched with the preset: the newest one the deployment lists as launched sealed, which carries the module as it is now.
+const TOKEN = [...net.tokens].reverse().find((t) => /launched sealed/.test(t.note))?.address
 if (!TOKEN) throw new Error('The deployment lists no token launched sealed.')
 
 const client = createPublicClient({ transport: http(RPC) })
