@@ -1218,3 +1218,96 @@ details.more[open] > summary {
   color: var(--accent);
   font-weight: 600;
 }
+
+/* The tokens a round can be opened for: one choice, the picked one marked. */
+.tokens {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+.tok {
+  appearance: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: var(--bg-2);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.tok:hover {
+  border-color: #33607f;
+}
+.tok b {
+  font-size: 14.5px;
+}
+.tok code {
+  font: 12px var(--mono);
+  color: var(--muted);
+}
+.tok span {
+  flex-basis: 100%;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.tok.on {
+  border-color: var(--accent);
+  background: rgba(94, 234, 212, 0.07);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* The transactions of a launch, one line each. */
+.checklist {
+  list-style: none;
+  margin: 4px 0 6px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.checklist li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-weight: 600;
+}
+.checklist li.wait {
+  color: var(--muted);
+}
+.checklist li.wait .gstep-mark {
+  color: var(--faint);
+  background: transparent;
+  border-color: var(--line-2);
+}
+.checklist li.done .gstep-mark {
+  color: var(--accent-ink);
+  background: var(--good);
+  border-color: var(--good);
+}
+.checklist li.failed .gstep-mark {
+  color: var(--bad);
+  background: transparent;
+  border-color: var(--bad);
+}
+.checklist .gstep-mark {
+  width: 26px;
+  height: 26px;
+  font-size: 13px;
+}
+.bad-text {
+  color: var(--bad);
+}
+fieldset.plain {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}

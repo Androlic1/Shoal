@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { formatUnits, parseUnits, type Address } from 'viem'
+import { formatUnits, parseUnits, type Address, type WalletClient } from 'viem'
 import * as actions from '../../../sdk/src/actions'
 import { MAX_INVITATIONS_PER_CALL, MAX_INVITES_PER_CALL, MAX_RELEASE_TIME, MAX_TICKETS } from '../../../sdk/src/constants'
 import { parseInvitationCodes } from '../../../sdk/src/keys'
@@ -12,6 +12,7 @@ import { network } from '../config'
 import { publicClient } from '../lib/chain'
 import { amount, readAddress, reason, short, span, when } from '../lib/format'
 import { useNow } from '../lib/hooks'
+import { BUY_TIME, saleFits, type RoundTerms } from '../lib/launchFlow'
 import { getRelayer } from '../lib/relayer'
 import { useWallet } from '../lib/wallet'
 
@@ -44,8 +45,6 @@ const slips: [string, number][] = [
   ['10%', 10],
   ['20%', 20],
 ]
-/// After the sale closes anyone has this long to make the buy.
-const BUY_TIME = 3600
 
 /// A decimal number cut to a length a person can read; never rounded up.
 function tidy(n: string): string {
@@ -100,15 +99,16 @@ export function NewRound() {
       </div>
       {kind === 'sealed' ? (
         <div className="card stack" data-testid="sealed-intro">
-          <h3>A sealed launch takes three steps</h3>
+          <h3>A sealed launch is one form and one button</h3>
+          <p className="muted">You name the token and read the round's terms, then press Launch once. Your wallet asks you to confirm three transactions, one after the other:</p>
           <ol className="plain-steps">
-            <li>Create the token on OpenFour with the sealed-opening module.</li>
-            <li>Open the round for it. It must need at least {OPENING_RULES.minWallets} wallets, with no wallet holding more than a tenth.</li>
-            <li>Name that round as the opening round. Until it buys, OpenFour refuses every other buy.</li>
+            <li>The token is created on OpenFour with the sealed-opening module.</li>
+            <li>Its round is opened. It must need at least {OPENING_RULES.minWallets} wallets, with no wallet holding more than a tenth.</li>
+            <li>That round is named as the opening round. Until it buys, OpenFour refuses every other buy.</li>
           </ol>
           <div>
             <a className="btn primary" href="#/launch" data-testid="sealed-guide">
-              Start the guide
+              Start a sealed launch
             </a>
           </div>
         </div>
@@ -125,14 +125,38 @@ export function NewRound() {
   )
 }
 
-/// The terms of a new round. `launch` is given by the sealed-launch guide: the
-/// token is then fixed, and the round is the one the launch will open with.
-export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { token: Address; sealed: SealedLaunch }; onOpened: (id: bigint, hash: string) => void }) {
+/// The tokens the form offers, each once. Where two carry the same symbol, their addresses tell them apart.
+const knownTokens = (() => {
+  const seen = new Set<string>()
+  const once = network.tokens.filter((t) => {
+    const key = t.address.toLowerCase()
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  // A note starts with the token's symbol where it has one: "REEF, a test token on OpenFour".
+  const named = once.map((t) => {
+    const m = /^([A-Za-z0-9]{1,10}),\s*(.+)$/.exec(t.note)
+    return { address: t.address, symbol: m ? m[1]! : null, text: m ? m[2]! : t.note }
+  })
+  const label = (t: (typeof named)[number]) => (t.symbol ?? t.text).toLowerCase()
+  return named.map((t) => ({ ...t, shared: named.filter((o) => label(o) === label(t)).length > 1 }))
+})()
+
+/// The terms of a new round: what is chosen, whether it can be opened, and
+/// the fields that choose it. `launch` is given by the sealed-launch guide:
+/// the token is then fixed, and the round is the one the launch will open
+/// with. `draft` is given where the token does not exist yet: the terms of
+/// its opening round are chosen and checked ahead of it, against a seal of
+/// `sealedFor` seconds, and what needs the token (OpenFour's price, and the
+/// price limit taken from it) is left for when it is there.
+export function useRoundTerms({ kind, launch, draft }: { kind: Kind; launch?: { token: Address; sealed: SealedLaunch }; draft?: { sealedFor: number } }) {
   const { session } = useWallet()
-  const toast = useToast()
   const now = useNow()
-  const [connect, setConnect] = useState(false)
-  const [tokenText, setTokenText] = useState<string>(launch?.token ?? network.tokens[0]?.address ?? '')
+  const ahead = draft !== undefined
+  const [tokenText, setTokenText] = useState<string>(launch?.token ?? knownTokens[0]?.address ?? '')
+  /// Whether the address is typed rather than picked from the tokens offered.
+  const [otherToken, setOtherToken] = useState(knownTokens.length === 0)
   const [of, setOf] = useState<OpenFourToken | null>(null)
   const [info, setInfo] = useState<TokenInfo | null>(null)
   /// What tickets are paid in: the native coin, or the token's quote asset.
@@ -168,7 +192,6 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   const [slip, setSlip] = useState(10)
   const [quote, setQuote] = useState<bigint | null | undefined>(undefined)
   const [limitText, setLimitText] = useState('')
-  const [busy, setBusy] = useState(false)
   const [claimDelay, setClaimDelay] = useState(kind === 'sealed' ? 3600 : 0)
   const [invitedText, setInvitedText] = useState('')
   const invited = useMemo(() => parseWallets(invitedText), [invitedText])
@@ -192,7 +215,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   }, [listed])
 
   const typedToken = readAddress(tokenText)
-  const token: Address | null = typedToken.address
+  const token: Address | null = ahead ? null : typedToken.address
   const size = useMemo(() => {
     try {
       const v = parseUnits(sizeText.trim() || '0', pay.decimals)
@@ -275,8 +298,8 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   }, [token])
   const stillSealed = sealedToken !== null && !sealedToken.opened && now < Number(sealedToken.sealedUntil)
   // A sealed token opens by itself when its time runs out, so its round has to close and buy before that.
-  const sealedLeft = stillSealed ? Number(sealedToken.sealedUntil) - now : Infinity
-  const fits = (seconds: number) => seconds + BUY_TIME < sealedLeft
+  const sealedLeft = draft ? draft.sealedFor : stillSealed ? Number(sealedToken.sealedUntil) - now : Infinity
+  const fits = (seconds: number) => saleFits(seconds, sealedLeft)
   const commitOk = fits(commit)
 
   // OpenFour's price for one ticket when every ticket is taken. A larger pot
@@ -306,6 +329,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   // The limit follows the quote until the owner types one.
   const suggested = quote ? (quote * BigInt(100 - slip)) / 100n : null
   const decimals = info?.decimals ?? 18
+  const limitTyped = limitText.trim() !== ''
   const limit = useMemo(() => {
     if (limitText.trim() === '') return suggested
     try {
@@ -317,76 +341,102 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
   }, [limitText, suggested, decimals])
 
   const notOpener = launch !== undefined && session !== null && session.address.toLowerCase() !== launch.sealed.opener.toLowerCase()
-  // The first thing that keeps the round from being opened, in words; null when it can be.
-  const problem: string | null = !token
-    ? 'Enter the token address.'
-    : !of
-      ? 'Asking OpenFour about the token…'
-      : !of.tradable
-        ? (of.reason ?? 'This token is not trading on OpenFour.')
-        : !size
-          ? 'Enter a ticket size above zero.'
-          : !commitOk
-            ? 'The sale must close, and the buy be made, before the token stops being sealed. Pick a shorter sale.'
-            : !countsOk
-              ? 'Check the fewest and the most tickets, under Advanced.'
-              : !capOk
-                ? 'The limit per wallet must be a number.'
-                : !floorOk
-                  ? 'The fewest wallets need a limit per wallet small enough that fewer wallets cannot take every ticket.'
-                  : ruleBroken
-                    ? ruleBroken
-                    : listMissing
-                      ? floor > 1
-                        ? `List the invited wallets or private codes: at least ${floor}, the fewest wallets the round needs.`
-                        : 'List at least one invited wallet or private code.'
-                      : !invitedOk
-                        ? 'Check the invited wallets and codes.'
-                        : !scheduleOk
-                          ? 'The last part must come within a year of the first.'
-                          : quote === undefined && limitText.trim() === ''
-                            ? "Asking OpenFour's price…"
-                            : !limit
-                              ? 'Set the price limit, under Advanced.'
-                              : notOpener
-                                ? 'Only the wallet that created the token can open its opening round.'
-                                : null
+  // What keeps the terms themselves from making a round, whatever the token; null when nothing does.
+  const termsProblem: string | null = !size
+    ? 'Enter a ticket size above zero.'
+    : !commitOk
+      ? 'The sale must close, and the buy be made, before the token stops being sealed. Pick a shorter sale.'
+      : !countsOk
+        ? 'Check the fewest and the most tickets, under Advanced.'
+        : !capOk
+          ? 'The limit per wallet must be a number.'
+          : !floorOk
+            ? 'The fewest wallets need a limit per wallet small enough that fewer wallets cannot take every ticket.'
+            : ruleBroken
+              ? ruleBroken
+              : listMissing
+                ? floor > 1
+                  ? `List the invited wallets or private codes: at least ${floor}, the fewest wallets the round needs.`
+                  : 'List at least one invited wallet or private code.'
+                : !invitedOk
+                  ? 'Check the invited wallets and codes.'
+                  : !scheduleOk
+                    ? 'The last part must come within a year of the first.'
+                    : null
+  // The first thing that keeps the round from being opened, in words; null when it can be. Ahead of the token,
+  // only the terms are checked: the token and OpenFour's price for it come once it is created.
+  const problem: string | null = ahead
+    ? (termsProblem ?? (limitTyped && !limit ? 'The price limit must be a number above zero, under Advanced.' : null))
+    : !token
+      ? otherToken || knownTokens.length === 0
+        ? 'Enter the token address.'
+        : 'Pick a token.'
+      : !of
+        ? 'Asking OpenFour about the token…'
+        : !of.tradable
+          ? (of.reason ?? 'This token is not trading on OpenFour.')
+          : (termsProblem ??
+            (quote === undefined && !limitTyped
+              ? "Asking OpenFour's price…"
+              : !limit
+                ? 'Set the price limit, under Advanced.'
+                : notOpener
+                  ? 'Only the wallet that created the token can open its opening round.'
+                  : null))
   const ready = problem === null
 
-  const create = async () => {
-    if (!session || !ready || !token || !size || !limit) return
-    setBusy(true)
-    try {
-      const commitEnd = (await publicClient.getBlock()).timestamp + BigInt(commit)
-      const { id, hash } = await actions.createRound(
-        { publicClient, wallet: session.wallet, shoal: network.shoal },
-        {
-          token,
-          ticketSize: size,
-          minTokensPerTicket: limit,
-          minTickets: min,
-          maxTickets: max,
-          commitEnd,
-          executeEnd: commitEnd + BigInt(BUY_TIME),
-          maxPerWallet: cap,
-          minWallets: floor,
-          ...(useRunner && runner ? { runner: runner.address } : {}),
-          claimDelay,
-          parts,
-          partInterval: parts > 1 ? gap : 0,
-          invited: invited.wallets,
-          invitations: codes.commitments,
-        },
-      )
-      onOpened(id, hash)
-    } catch (e) {
-      toast({ kind: 'bad', text: reason(e) })
-    } finally {
-      setBusy(false)
-    }
+  /// The terms as they stand, for a round that is opened once its token exists; null while they cannot make a round.
+  const chosen: RoundTerms | null = useMemo(
+    () =>
+      size && Number.isFinite(min) && Number.isFinite(max) && Number.isFinite(cap) && Number.isFinite(floor)
+        ? {
+            size: size.toString(),
+            minTickets: min,
+            maxTickets: max,
+            sale: commit,
+            maxPerWallet: cap,
+            minWallets: floor,
+            claimDelay,
+            parts,
+            partInterval: parts > 1 ? gap : 0,
+            slip,
+            limitText: limitText.trim(),
+            invited: invited.wallets,
+            invitations: codes.commitments.map((c) => c.toString()),
+            ...(useRunner && runner ? { runner: runner.address } : {}),
+          }
+        : null,
+    [size, min, max, cap, floor, commit, claimDelay, parts, gap, slip, limitText, invited.wallets, codes.commitments, useRunner, runner],
+  )
+
+  /// Opens the round with the terms as they stand.
+  const open = async (wallet: WalletClient): Promise<{ id: bigint; hash: string }> => {
+    if (!ready || !token || !size || !limit) throw new Error(problem ?? 'The round cannot be opened yet.')
+    const commitEnd = (await publicClient.getBlock()).timestamp + BigInt(commit)
+    return actions.createRound(
+      { publicClient, wallet, shoal: network.shoal },
+      {
+        token,
+        ticketSize: size,
+        minTokensPerTicket: limit,
+        minTickets: min,
+        maxTickets: max,
+        commitEnd,
+        executeEnd: commitEnd + BigInt(BUY_TIME),
+        maxPerWallet: cap,
+        minWallets: floor,
+        ...(useRunner && runner ? { runner: runner.address } : {}),
+        claimDelay,
+        parts,
+        partInterval: parts > 1 ? gap : 0,
+        invited: invited.wallets,
+        invitations: codes.commitments,
+      },
+    )
   }
 
-  const tokenField = (
+  const picked = token && !otherToken ? knownTokens.find((t) => t.address.toLowerCase() === token.toLowerCase()) : undefined
+  const addressField = (
     <label className="field">
       <span>Token address</span>
       <input
@@ -399,36 +449,64 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
         data-testid="token"
       />
       {typedToken.error && <div className="hint bad">{typedToken.error}</div>}
-      {token && checking && <div className="hint">Asking OpenFour…</div>}
-      {token && of && !checking && (
-        <div className={`hint ${of.tradable ? 'good' : 'bad'}`} data-testid="token-status">
-          {of.tradable ? `${of.symbol} (${of.name}) is trading on OpenFour, priced in ${pay.symbol}.` : of.reason}
-          {of.tradable && of.antiSniper && ' It has an anti-sniper fee in its first blocks.'}
-        </div>
-      )}
-      {token && stillSealed && (
-        <div className="note" style={{ marginTop: 8 }} data-testid="token-sealed">
-          This token is sealed until its opening round buys. <a href={`#/launch/${token}`}>The sealed-launch guide</a> opens that round and names it.
-        </div>
-      )}
-      {network.tokens.length > 0 && (
-        <div className="row" style={{ marginTop: 8 }}>
-          {network.tokens.map((t) => (
-            <button
-              key={t.address}
-              type="button"
-              className="btn small ghost"
-              style={{ whiteSpace: 'normal', textAlign: 'left', height: 'auto', maxWidth: '100%' }}
-              onClick={() => setTokenText(t.address)}
-              title={t.address}
-              data-testid="token-suggestion"
-            >
-              {t.note}
-            </button>
-          ))}
-        </div>
-      )}
     </label>
+  )
+  const tokenField = (
+    <div className="stack" data-testid="token-choice">
+      {knownTokens.length > 0 && (
+        <div>
+          <span className="label">Token</span>
+          <div className="tokens" role="group" aria-label="Token">
+            {knownTokens.map((t) => (
+              <button
+                key={t.address}
+                type="button"
+                className={picked?.address === t.address ? 'tok on' : 'tok'}
+                aria-pressed={picked?.address === t.address}
+                onClick={() => {
+                  setOtherToken(false)
+                  setTokenText(t.address)
+                }}
+                title={t.address}
+                data-testid="token-suggestion"
+              >
+                {t.symbol && <b>{t.symbol}</b>}
+                {t.shared && <code>{short(t.address)}</code>}
+                <span>{t.text}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              className={otherToken ? 'tok on' : 'tok'}
+              aria-pressed={otherToken}
+              onClick={() => {
+                if (!otherToken) setTokenText('')
+                setOtherToken(true)
+              }}
+              data-testid="token-other"
+            >
+              <b>Another token</b>
+              <span>Enter its address</span>
+            </button>
+          </div>
+        </div>
+      )}
+      {otherToken && addressField}
+      <div>
+        {token && checking && <div className="hint">Asking OpenFour…</div>}
+        {token && of && !checking && (
+          <div className={`hint ${of.tradable ? 'good' : 'bad'}`} data-testid="token-status">
+            {of.tradable ? `${of.symbol} (${of.name}) is trading on OpenFour, priced in ${pay.symbol}.` : of.reason}
+            {of.tradable && of.antiSniper && ' It has an anti-sniper fee in its first blocks.'}
+          </div>
+        )}
+        {token && stillSealed && (
+          <div className="note" style={{ marginTop: 8 }} data-testid="token-sealed">
+            This token is sealed until its opening round buys. <a href={`#/launch/${token}`}>The sealed-launch page</a> opens that round and names it.
+          </div>
+        )}
+      </div>
+    </div>
   )
 
   const sizeField = (
@@ -450,7 +528,10 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
         ))}
       </div>
       <div className="hint">
-        Then anyone has one hour to make the buy.{stillSealed && ` The token stays sealed until ${when(sealedToken.sealedUntil)}, so the buy must come before then.`}
+        Then anyone has one hour to make the buy.
+        {draft
+          ? ` The token stays sealed for ${span(draft.sealedFor)} at most, so the buy must come before then.`
+          : stillSealed && ` The token stays sealed until ${when(sealedToken.sealedUntil)}, so the buy must come before then.`}
       </div>
     </div>
   )
@@ -673,10 +754,17 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
           inputMode="decimal"
           value={limitText !== '' ? limitText : suggested ? tidy(formatUnits(suggested, decimals)) : ''}
           onChange={(e) => setLimitText(e.target.value)}
-          placeholder={quote === undefined ? 'Pick a token first' : ''}
-          className={limit ? '' : 'bad'}
+          placeholder={ahead ? "Taken from OpenFour's price" : quote === undefined ? 'Pick a token first' : ''}
+          className={limit || (ahead && !limitTyped) ? '' : 'bad'}
           data-testid="limit"
         />
+        {ahead && (
+          <div className="hint" data-testid="limit-later">
+            {limitTyped
+              ? 'The round is opened with this limit, counted in the new token.'
+              : `Left empty, the limit is set when the token is created: ${slip}% under OpenFour's price for one ticket of a full round.`}
+          </div>
+        )}
       </label>
       {quote === null && <div className="hint bad">OpenFour gives no price for a pot of this size. Type a limit yourself or change the ticket size.</div>}
       {quote && info && (
@@ -708,9 +796,9 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
     ['Claims', `${claimDelay === 0 ? 'right after the buy' : `${span(claimDelay)} after the buy`}${parts > 1 ? `, in ${parts} parts` : ''}`],
   ]
 
-  return (
-    <div className="card stack-l" data-testid="round-form">
-      {!launch && tokenField}
+  const fields = (
+    <>
+      {!launch && !ahead && tokenField}
       {sizeField}
       {saleField}
       {opening && (
@@ -757,6 +845,48 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
           {limitField}
         </div>
       </details>
+    </>
+  )
+
+  return { fields, summary, problem, ready, chosen, open }
+}
+
+/// The form that opens a round. In the sealed-launch guide the same press goes
+/// on to name the round: `onOpened` is waited for, and the button stays busy
+/// until it is done.
+export function RoundForm({
+  kind,
+  launch,
+  submit = 'Open the round',
+  onOpened,
+}: {
+  kind: Kind
+  launch?: { token: Address; sealed: SealedLaunch }
+  submit?: string
+  onOpened: (id: bigint, hash: string) => void | Promise<void>
+}) {
+  const { session } = useWallet()
+  const toast = useToast()
+  const [connect, setConnect] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const { fields, summary, problem, ready, open } = useRoundTerms({ kind, launch })
+
+  const create = async () => {
+    if (!session || !ready) return
+    setBusy(true)
+    try {
+      const { id, hash } = await open(session.wallet)
+      await onOpened(id, hash)
+    } catch (e) {
+      toast({ kind: 'bad', text: reason(e) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="card stack-l" data-testid="round-form">
+      {fields}
 
       <div className="stack">
         <div className="kv terms" data-testid="summary">
@@ -772,7 +902,7 @@ export function RoundForm({ kind, launch, onOpened }: { kind: Kind; launch?: { t
         </div>
         {session ? (
           <button type="button" className="btn primary big wide" onClick={() => void create()} disabled={!ready || busy} data-testid="create">
-            <Busy busy={busy}>{busy ? 'Opening…' : 'Open the round'}</Busy>
+            <Busy busy={busy}>{busy ? 'Opening…' : submit}</Busy>
           </button>
         ) : (
           <button type="button" className="btn primary big wide" onClick={() => setConnect(true)}>

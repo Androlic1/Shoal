@@ -75,11 +75,15 @@ const check = (name, ok, detail = '') => {
 const browser = await chromium.launch()
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true })
 await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => undefined)
-const page = await context.newPage()
 const errors = []
-page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
-page.on('console', (m) => m.type() === 'error' && errors.push(`console: ${m.text().slice(0, 300)}`))
-page.setDefaultTimeout(60_000)
+const watch = (p) => {
+  p.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+  p.on('console', (m) => m.type() === 'error' && errors.push(`console: ${m.text().slice(0, 300)}`))
+  p.setDefaultTimeout(60_000)
+  return p
+}
+// The page the helpers below drive. A part of the test that needs a browser of its own puts its page here for as long as it runs.
+let page = watch(await context.newPage())
 const go = async (route) => {
   await page.goto(`${URL_}/#${route}`)
   await page.waitForLoadState('domcontentloaded')
@@ -567,7 +571,7 @@ try {
     const seen = async (id) => page.getByTestId(id).isVisible()
     check(
       'An open round asks for the token, the ticket size and how long tickets are sold, and nothing else',
-      (await seen('token')) &&
+      (await seen('token-choice')) &&
         (await seen('size')) &&
         (await seen('sale')) &&
         !(await seen('min')) &&
@@ -575,6 +579,56 @@ try {
         !(await seen('invited')) &&
         !(await seen('parts')),
     )
+    {
+      // The token is one choice: each known token once, the picked one marked, and another token by its address.
+      const offered = await page.getByTestId('token-suggestion').evaluateAll((els) => els.map((e) => e.getAttribute('title').toLowerCase()))
+      check(
+        'Each token is offered once, the picked one is marked, and the address field stays away until another token is asked for',
+        offered.length === local.tokens.length &&
+          new Set(offered).size === offered.length &&
+          (await page.locator('[data-testid="token-suggestion"][aria-pressed="true"]').count()) === 1 &&
+          (await page.locator('[data-testid="token-suggestion"][aria-pressed="true"]').getAttribute('title')).toLowerCase() === local.tokens[0].address.toLowerCase() &&
+          (await page.getByTestId('token-other').getAttribute('aria-pressed')) === 'false' &&
+          (await page.getByTestId('token').count()) === 0,
+        offered.join(' '),
+      )
+      await page.getByTestId('token-other').click()
+      check(
+        'Another token shows the address field and unmarks the others',
+        (await seen('token')) &&
+          (await page.getByTestId('token').inputValue()) === '' &&
+          (await page.locator('[data-testid="token-suggestion"][aria-pressed="true"]').count()) === 0 &&
+          (await page.getByTestId('create-why').innerText()) === 'Enter the token address.',
+      )
+      await page.getByTestId('token-suggestion').first().click()
+      await page.getByTestId('token-status').waitFor()
+      check('Picking a token again puts the address field away', (await page.getByTestId('token').count()) === 0)
+      // The test network's own list has tokens that share a symbol. Its page is drawn from the list alone, with no node to ask.
+      const other = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      await other.route(/^https:/, (r) => r.abort())
+      const there = await other.newPage()
+      await there.goto(`${URL_}/?net=bscTestnet#/new`)
+      await there.getByTestId('token-choice').waitFor()
+      const shown = await there
+        .getByTestId('token-suggestion')
+        .evaluateAll((els) => els.map((e) => ({ address: e.getAttribute('title'), text: e.innerText.replace(/\s+/g, ' ').trim() })))
+      const listed = JSON.parse(readFileSync(new URL('../src/deployments/bscTestnet.json', import.meta.url), 'utf8')).tokens
+      const symbolOf = (text) => text.split(' ')[0]
+      const sharing = shown.filter((a) => shown.filter((b) => symbolOf(b.text) === symbolOf(a.text)).length > 1)
+      check(
+        'On the test network each token is offered once',
+        shown.length === new Set(listed.map((t) => t.address.toLowerCase())).size && new Set(shown.map((t) => t.address.toLowerCase())).size === shown.length,
+        shown.map((t) => t.text).join(' | '),
+      )
+      check(
+        'Tokens that share a symbol are told apart by their addresses',
+        sharing.length >= 2 &&
+          sharing.every((t) => t.text.startsWith(`${symbolOf(t.text)} ${t.address.slice(0, 6)}…${t.address.slice(-4)}`)) &&
+          new Set(shown.map((t) => t.text)).size === shown.length,
+        sharing.map((t) => t.text).join(' | '),
+      )
+      await other.close()
+    }
     await shot('new-open')
     // Invited only: the list, the cap and the floor are on the form, already filled where a figure is needed.
     await page.getByTestId('preset-invited').click()
@@ -643,6 +697,7 @@ try {
         (await seen('limit')),
     )
   }
+  await page.getByTestId('token-other').click()
   await page.getByTestId('token').fill('0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c')
   await page.waitForFunction(() => document.querySelector('[data-testid="token-status"]')?.textContent?.includes('does not know'))
   check('A token OpenFour does not know is refused in the form', await page.getByTestId('create').isDisabled())
@@ -748,70 +803,62 @@ try {
   await toast('You hold 1 more ticket')
   check('And takes a ticket from a wallet that is on no list', true)
 
-  // ---- a sealed launch, in three steps: the token, its round, and the round named as the opening round
+  // ---- a sealed launch: one form and one press that sends its three transactions, the token, its round, and the round named
   await useDemo(1)
   await go('/launch')
-  await page.getByTestId('launch-create').waitFor()
+  await page.getByTestId('launch-go').waitFor()
   {
     const stateOf = (n) => page.getByTestId(`launch-step-${n}`).getAttribute('data-state')
-    check('The guide starts at the token; the other two steps wait', (await stateOf(1)) === 'now' && (await stateOf(2)) === 'wait' && (await stateOf(3)) === 'wait')
+    const states = async () => `${await stateOf(1)} ${await stateOf(2)} ${await stateOf(3)}`
+    check(
+      'The launch is one form with one button, and its three transactions wait',
+      (await page.getByTestId('launch-form').count()) === 1 &&
+        (await page.getByTestId('launch-go').innerText()) === 'Launch' &&
+        (await page.getByTestId('round-form').count()) === 0 &&
+        (await page.getByTestId('create').count()) === 0 &&
+        (await states()) === 'wait wait wait',
+      await states(),
+    )
     check(
       "The connected wallet is not the signer OpenFour's Core takes creations from, and the page says who signs here",
       privateKeyToAccount(local.sealed.signerKey).address !== demo[1] &&
         (await page.getByTestId('launch-signer-only').count()) === 0 &&
         (await page.getByTestId('launch-signed-by').innerText()).includes("the relayer signs the creation in OpenFour's place"),
     )
-    check('The token cannot be created without a name', await page.getByTestId('launch-create').isDisabled())
-    await page.getByTestId('launch-name').fill('Reef')
-    await page.getByTestId('launch-symbol').fill('REEF')
-    await shot('launch-start')
-    await page.getByTestId('launch-create').click()
-    await page.waitForURL(/#\/launch\/0x[0-9a-fA-F]{40}$/, { timeout: 120_000 })
-    const token = page.url().match(/launch\/(0x[0-9a-fA-F]{40})$/)[1]
-    await page.getByTestId('launch-token-line').waitFor()
     check(
-      'Step 1 creates the token on OpenFour with a signature the relayer gave, shows its transaction and a tick, and step 2 is next',
-      (await stateOf(1)) === 'done' &&
-        (await stateOf(2)) === 'now' &&
-        (await stateOf(3)) === 'wait' &&
-        (await page.getByTestId('launch-tx-1').count()) === 1 &&
-        (await page.getByTestId('launch-token-line').innerText()).includes('REEF'),
+      'Before the press the page says that three transactions are sent, and that a stopped launch can be continued',
+      /Launch sends three transactions, one after the other.*the launch continues from where it stopped/s.test(await page.getByTestId('launch-asks').innerText()),
+      await page.getByTestId('launch-asks').innerText(),
     )
-    check('Step 3 has no button until the round is open', (await page.getByTestId('launch-name-round').count()) === 0)
-    check(
-      'The token address is shown in full, with a button that copies it',
-      (await page.getByTestId('launch-token-address').locator('code').innerText()) === token &&
-        (await page.getByTestId('launch-token-address').getByRole('button', { name: 'Copy address' }).count()) === 1,
-    )
-    check('The new token cannot be bought directly', !(await directBuy(token)))
-    // Step 2: the round, with the wallets invited, the cap, the floor and the wait before claims on the form.
-    await page.getByTestId('round-form').waitFor()
-    // A round of the opener's for this token that a few wallets could fill: the guide says it cannot be the
-    // opening round, its own page offers no button to name it, and the token's module refuses it.
     {
-      await go('/new')
-      await page.getByTestId('token').fill(token)
-      await page.getByTestId('token-sealed').waitFor()
-      await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
-      await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
-      await page.getByTestId('create').click()
-      await page.waitForURL(/#\/round\/\d+$/)
-      const small = page.url().match(/round\/(\d+)$/)[1]
-      await page.getByTestId('opening-unfit').waitFor()
+      const words = await page.getByTestId('launch-terms').innerText()
       check(
-        'A round that a few wallets could fill is told it cannot be the opening round, and is offered no button',
-        (await page.getByTestId('opening-unfit').innerText()).includes('must need at least 10 different wallets') && (await page.getByTestId('name-opening-round').count()) === 0,
-      )
-      await go(`/launch/${token}`)
-      await page.getByTestId('launch-unfit').waitFor()
-      check(
-        'The guide says so too, and still offers the form for a round that can',
-        (await page.getByTestId('launch-unfit').innerText()).includes(`Your round ${small} cannot be the opening round`) && (await page.getByTestId('round-form').count()) === 1,
+        "The opening round's terms are said in sentences, and they meet the rules for an opening round as they stand",
+        [
+          'A ticket costs 0.002',
+          'sold for 15 minutes',
+          'Any wallet can take tickets, at most 3 tickets per wallet, 100 tickets in all',
+          'at least 10 different wallets take 30 tickets or more',
+          'released in 2 parts, 1 hour apart',
+          'claims open 1 hour after the buy',
+        ].every((t) => words.includes(t)),
+        words,
       )
     }
     check(
-      "The round's form is for this token and starts from terms that meet the rules for an opening round",
-      (await page.getByTestId('token').count()) === 0 &&
+      'It cannot be launched without a name, and says why',
+      (await page.getByTestId('launch-go').isDisabled()) && (await page.getByTestId('launch-why').innerText()) === 'Enter the token name.',
+    )
+    await page.getByTestId('launch-name').fill('Reef')
+    await page.getByTestId('launch-symbol').fill('REEF')
+    await page.waitForFunction(() => !document.querySelector('[data-testid="launch-go"]')?.disabled)
+    check('With a name and a symbol it can be launched as it stands, the round’s terms still folded away', !(await page.getByTestId('size').isVisible()))
+    // The round's terms, behind one fold: the same fields the round's own form has, without the token.
+    await page.getByTestId('launch-change-terms').click()
+    check(
+      "The fold holds the round's terms, starting from ones that meet the rules for an opening round",
+      (await page.getByTestId('token-choice').count()) === 0 &&
+        (await page.getByTestId('size').inputValue()) === '0.002' &&
         (await page.getByTestId('opening-rules').innerText()).includes('at least 10 different wallets') &&
         (await page.getByTestId('who-any').getAttribute('class')) === 'on' &&
         !(await page
@@ -823,75 +870,108 @@ try {
         (await page.getByTestId('claim-delay').isVisible()) &&
         (await page.getByTestId('parts-2').getAttribute('class')) === 'on',
     )
-    await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
-    await page.getByTestId('claim-delay-0').click()
-    await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
-    check(
-      'The terms read back say who can take tickets, and they match the button',
-      /Any wallet, up to 3 each; at least 10 wallets/.test(await page.getByTestId('summary').innerText()),
-      await page.getByTestId('summary').innerText(),
-    )
-    // Each rule is said before the round is opened.
+    // Each rule is said before the first transaction, while there is no token yet.
     const why = async (text) => {
-      await page.waitForFunction((t) => document.querySelector('[data-testid="create-why"]')?.textContent?.includes(t), text)
-      return page.getByTestId('create').isDisabled()
+      await page.waitForFunction((t) => document.querySelector('[data-testid="launch-why"]')?.textContent?.includes(t), text)
+      return page.getByTestId('launch-go').isDisabled()
     }
     await page.getByTestId('min-wallets').fill('9')
-    check('Fewer than ten wallets is refused in the form', await why('at least 10 different wallets'))
+    check('Fewer than ten wallets is refused before anything is sent', await why('at least 10 different wallets'))
     await page.getByTestId('min-wallets').fill('10')
     await page.getByTestId('parts-1').click()
-    check('Shares paid at once are refused in the form', await why('at least 2 parts'))
+    check('Shares paid at once are refused before anything is sent', await why('at least 2 parts'))
     await page.getByTestId('parts-2').click()
     await page.getByTestId('advanced').click()
     await page.getByTestId('min').fill('29')
-    check('A wallet with more than a tenth is refused in the form', await why('must be 30 or more'))
+    check('A wallet with more than a tenth is refused before anything is sent', await why('must be 30 or more'))
     await page.getByTestId('per-wallet').fill('4')
     await page.waitForFunction(() => document.querySelector('[data-testid="min"]')?.value === '40')
     await page.getByTestId('per-wallet').fill('3')
     await page.getByTestId('min').fill('30')
+    check(
+      'The price limit is left for when the token exists, and the page says how it is set',
+      (await page.getByTestId('limit').inputValue()) === '' && (await page.getByTestId('limit-later').innerText()).includes("10% under OpenFour's price"),
+      await page.getByTestId('limit-later').innerText(),
+    )
+    await page.getByTestId('limit').fill('nothing')
+    check('A price limit typed by hand must be a number', await why('The price limit must be a number above zero'))
+    await page.getByTestId('limit').fill('')
     await page.getByTestId('advanced').click()
-    check('The fewest tickets follow the limit per wallet', true)
     await page.getByTestId('who-listed').click()
     check('With invited wallets only, the list is required and must hold ten', await why('at least 10, the fewest wallets the round needs'))
     await page.getByTestId('who-any').click()
-    await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
-    check('A sealed token still gets a price for its opening round', true)
-    await shot('launch-round')
-    await page.getByTestId('create').click()
-    await page.getByTestId('launch-name-round').waitFor({ timeout: 120_000 })
+    // The sale and the hour for the buy must fit inside the sealed time that was picked.
+    const day = page.getByTestId('sale').getByRole('button', { name: '1 day' })
+    const sealedFor = (text) => page.getByTestId('launch-sealed-for').getByRole('button', { name: text, exact: true }).click()
+    const dayShut = await day.isDisabled()
+    await sealedFor('3 days')
+    const dayOpen = !(await day.isDisabled())
+    await day.click()
+    await sealedFor('1 day')
     check(
-      'Step 2 opens the round, shows its transaction and a tick, and step 3 is next',
-      (await stateOf(2)) === 'done' && (await stateOf(3)) === 'now' && (await page.getByTestId('launch-tx-2').count()) === 1,
+      'A sale that would not close and buy within the sealed time cannot be picked, and one picked for a longer seal is refused for a shorter',
+      dayShut && dayOpen && (await why('before the token stops being sealed')),
     )
-    const roundId = (await page.getByTestId('launch-round-line').innerText()).match(/Round (\d+)/)[1]
-    // Loaded again, the guide is where it was: the steps are read from the chain.
-    await page.reload()
-    await page.waitForLoadState('domcontentloaded')
-    await useDemo(1)
-    await page.getByTestId('launch-name-round').waitFor()
-    check(
-      'Loaded again, the guide resumes at step 3 with the transactions of the first two',
-      (await stateOf(1)) === 'done' &&
-        (await stateOf(2)) === 'done' &&
-        (await stateOf(3)) === 'now' &&
-        (await page.getByTestId('launch-tx-1').count()) === 1 &&
-        (await page.getByTestId('launch-tx-2').count()) === 1,
-    )
-    await shot('launch-name')
-    await page.getByTestId('launch-name-round').click()
+    await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
+    await page.getByTestId('claim-delay-0').click()
+    await page.waitForFunction(() => !document.querySelector('[data-testid="launch-go"]')?.disabled)
+    {
+      const words = await page.getByTestId('launch-terms').innerText()
+      check('The sentences follow the terms as they are changed', words.includes('sold for 2 minutes') && words.includes('claims open right after the buy'), words)
+    }
+    await shot('launch-start')
+    await page.getByTestId('launch-go').click()
+    // While it runs, the same card says which transaction is being sent.
+    await page.waitForFunction(() => ['now', 'done'].includes(document.querySelector('[data-testid="launch-step-1"]')?.getAttribute('data-state')))
+    check('Once pressed, the list on the card shows the transaction being sent', true)
+    await page.waitForURL(/#\/launch\/0x[0-9a-fA-F]{40}$/, { timeout: 180_000 })
+    const token = page.url().match(/launch\/(0x[0-9a-fA-F]{40})$/)[1]
     await page.getByTestId('launch-named-line').waitFor({ timeout: 120_000 })
+    const roundId = (await page.getByTestId('launch-named-line').innerText()).match(/Round (\d+)/)[1]
     check(
-      'Step 3 names the round as the opening round, with its transaction and a tick',
-      (await stateOf(3)) === 'done' &&
+      'One press of Launch creates the token, opens its round and names it as the opening round, with three transactions linked',
+      (await states()) === 'done done done' &&
+        (await page.getByTestId('launch-tx-1').count()) === 1 &&
+        (await page.getByTestId('launch-tx-2').count()) === 1 &&
         (await page.getByTestId('launch-tx-3').count()) === 1 &&
-        (await page.getByTestId('launch-named-line').innerText()).includes(`Round ${roundId}`),
+        (await page.getByTestId('launch-token-line').innerText()).includes('REEF') &&
+        (await page.getByTestId('launch-round-line').innerText()).includes(`Round ${roundId}`),
+      await states(),
+    )
+    check(
+      'Nothing is left to press but the link to the round',
+      (await page.getByTestId('launch-resume').count()) === 0 &&
+        (await page.getByTestId('round-form').count()) === 0 &&
+        (await page.getByTestId('launch-open-round').getAttribute('href')) === `#/round/${roundId}`,
+    )
+    check(
+      'The token address is shown in full, with a button that copies it',
+      (await page.getByTestId('launch-token-address').locator('code').innerText()) === token &&
+        (await page.getByTestId('launch-token-address').getByRole('button', { name: 'Copy address' }).count()) === 1,
     )
     check(
       'The guide says what the round needs to buy',
       (await page.getByTestId('launch-needs').innerText()).includes('at least 10 different wallets take 30 tickets or more'),
       await page.getByTestId('launch-needs').innerText(),
     )
+    check(
+      'The terms kept for the launch are dropped once it is named; its transactions stay',
+      await page.evaluate(() => {
+        const keys = Object.keys(localStorage)
+        return !keys.some((k) => k.startsWith('shoal.launch-terms.')) && keys.some((k) => k.startsWith('shoal.launch.'))
+      }),
+    )
     await shot('launch-done')
+    // Loaded again, the page is where it was: the launch is read from the chain.
+    await page.reload()
+    await page.waitForLoadState('domcontentloaded')
+    await page.getByTestId('launch-named-line').waitFor()
+    check(
+      'Loaded again, the launch is shown as finished with its three transactions',
+      (await states()) === 'done done done' && (await page.locator('[data-testid^="launch-tx-"]').count()) === 3,
+    )
+    await useDemo(1)
+
     check('With the round named, the token still cannot be bought directly', !(await directBuy(token)))
     // Another wallet sees the launch and is offered nothing to press.
     await useDemo(0)
@@ -936,6 +1016,240 @@ try {
     check('The opening round makes the first buy of the token', (await page.getByTestId('share').innerText()).includes('REEF'))
     check('After it, the token can be bought by anyone', await directBuy(token))
     check('A finished round links the backer pass and the disclosure', (await page.getByTestId('also-pass').getAttribute('href')) === `#/pass/${roundId}`)
+    // ---- a launch that stops part-way. A browser of its own, with a wallet that asks before it sends and can say no.
+    {
+      const main = page
+      const own = privateKeyToAccount(generatePrivateKey()).address
+      await rpc('anvil_setBalance', [own, '0xde0b6b3a7640000'])
+      await rpc('anvil_impersonateAccount', [own])
+      const second = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      // The wallet: every request goes to the node, which sends for this account without a key. A count kept in
+      // storage, so that it outlives a reload, makes it decline the transaction that many requests from now.
+      await second.addInitScript(
+        ({ own, node }) => {
+          let n = 0
+          const ask = async (method, params) => {
+            const r = await fetch(node, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method, params }) })
+            const answer = await r.json()
+            if (answer.error) throw Object.assign(new Error(answer.error.message), { code: answer.error.code, data: answer.error.data })
+            return answer.result
+          }
+          window.ethereum = {
+            request: async ({ method, params }) => {
+              if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [own]
+              if (method === 'wallet_switchEthereumChain' || method === 'wallet_addEthereumChain') return null
+              if (method === 'eth_sendTransaction') {
+                const left = Number(localStorage.getItem('test.declineAt') ?? '0')
+                if (left > 0) localStorage.setItem('test.declineAt', String(left - 1))
+                if (left === 1) throw Object.assign(new Error('User rejected the request.'), { code: 4001 })
+              }
+              return ask(method, params ?? [])
+            },
+            on: () => undefined,
+            removeListener: () => undefined,
+          }
+        },
+        { own, node: RPC },
+      )
+      page = watch(await second.newPage())
+      const useOwn = async () => {
+        await page.getByTestId('connect').click()
+        await page.getByRole('button', { name: /Browser wallet/ }).click()
+        await page.getByTestId('account').waitFor()
+      }
+      const declineAt = (n) => page.evaluate((n) => localStorage.setItem('test.declineAt', String(n)), n)
+      const again = async () => {
+        await page.reload()
+        await page.waitForLoadState('domcontentloaded')
+        await useOwn()
+      }
+      const start = async (name, symbol) => {
+        await go('/launch')
+        await page.getByTestId('launch-go').waitFor()
+        await page.getByTestId('launch-name').fill(name)
+        await page.getByTestId('launch-symbol').fill(symbol)
+        await page.getByTestId('launch-change-terms').click()
+        await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
+        await page.waitForFunction(() => !document.querySelector('[data-testid="launch-go"]')?.disabled)
+      }
+      await go('/launch')
+      await useOwn()
+      await start('Wrack', 'WRACK')
+      check(
+        "With a wallet of the visitor's own the page says how often it will ask",
+        (await page.getByTestId('launch-asks').innerText()).includes('your wallet asks you to confirm three times'),
+        await page.getByTestId('launch-asks').innerText(),
+      )
+      // The wallet confirms the token and declines the round.
+      await declineAt(2)
+      await page.getByTestId('launch-go').click()
+      await page.waitForURL(/#\/launch\/0x[0-9a-fA-F]{40}$/, { timeout: 180_000 })
+      const stopped = page.url().match(/launch\/(0x[0-9a-fA-F]{40})$/)[1]
+      await page.getByTestId('launch-resume').waitFor({ timeout: 120_000 })
+      await toast('You declined the request in your wallet. WRACK is created: press Continue')
+      check(
+        'A declined second signature loses nothing: the token is created, and one button, Continue, takes up what is left',
+        (await states()) === 'done now wait' &&
+          (await page.getByTestId('launch-tx-1').count()) === 1 &&
+          (await page.getByTestId('launch-tx-2').count()) === 0 &&
+          (await page.getByTestId('launch-resume').count()) === 1 &&
+          (await page.getByTestId('launch-resume').innerText()) === 'Continue' &&
+          !(await page.getByTestId('create').isVisible()) &&
+          (await page.getByTestId('launch-token-line').innerText()).includes('WRACK'),
+        await states(),
+      )
+      check(
+        'The terms chosen before the token existed came along, and the page says what Continue will do',
+        (await page.getByTestId('launch-terms').innerText()).includes('sold for 2 minutes') &&
+          /Continue opens it with the terms you chose and names it.*your wallet asks twice/s.test(await page.getByTestId('launch-left').innerText()),
+        await page.getByTestId('launch-left').innerText(),
+      )
+      check('The token of the stopped launch cannot be bought directly', !(await directBuy(stopped)))
+      await shot('launch-stopped')
+      // Loaded again, the terms are still there. Continue opens the round; this time the wallet declines the naming.
+      await again()
+      await page.getByTestId('launch-resume').waitFor()
+      check('Loaded again, the chosen terms and Continue are still there', (await page.getByTestId('launch-terms').innerText()).includes('sold for 2 minutes'))
+      await declineAt(2)
+      await page.getByTestId('launch-resume').click()
+      await page.getByTestId('launch-round-line').waitFor({ timeout: 120_000 })
+      await page.waitForFunction(() => document.querySelector('[data-testid="launch-resume"]') && !document.querySelector('[data-testid="launch-resume"]').disabled)
+      const stoppedRound = (await page.getByTestId('launch-round-line').innerText()).match(/Round (\d+)/)[1]
+      check(
+        'Continue opens the round with those terms; with the naming declined the round stays open and Continue is still the one button',
+        (await states()) === 'done done now' &&
+          (await page.getByTestId('launch-tx-2').count()) === 1 &&
+          (await page.getByTestId('launch-tx-3').count()) === 0 &&
+          (await page.getByTestId('launch-resume').count()) === 1 &&
+          (await page.getByTestId('round-form').count()) === 0,
+        await states(),
+      )
+      await again()
+      await page.getByTestId('launch-resume').waitFor()
+      check(
+        'Loaded again, the launch resumes at the naming with the transactions of the first two',
+        (await states()) === 'done done now' && (await page.getByTestId('launch-tx-1').count()) === 1 && (await page.getByTestId('launch-tx-2').count()) === 1,
+      )
+      await shot('launch-name')
+      await page.getByTestId('launch-resume').click()
+      await page.getByTestId('launch-named-line').waitFor({ timeout: 120_000 })
+      check(
+        'Continue names the round: the launch that was declined twice is finished, with its three transactions',
+        (await states()) === 'done done done' &&
+          (await page.locator('[data-testid^="launch-tx-"]').count()) === 3 &&
+          (await page.getByTestId('launch-named-line').innerText()).includes(`Round ${stoppedRound}`) &&
+          (await page.getByTestId('launch-resume').count()) === 0 &&
+          (await page.getByTestId('launch-needs').innerText()).includes('at least 10 different wallets take 30 tickets or more'),
+        await states(),
+      )
+
+      // A launch that stopped and is taken up in a browser that does not hold its terms: the round's form is
+      // shown, and its one button opens the round and names it.
+      await start('Kombu', 'KOMBU')
+      await declineAt(2)
+      await page.getByTestId('launch-go').click()
+      await page.waitForURL(/#\/launch\/0x[0-9a-fA-F]{40}$/, { timeout: 180_000 })
+      const elsewhere = page.url().match(/launch\/(0x[0-9a-fA-F]{40})$/)[1]
+      await page.getByTestId('launch-resume').waitFor({ timeout: 120_000 })
+      await page.evaluate(() => {
+        for (const k of Object.keys(localStorage)) if (k.startsWith('shoal.launch-terms.')) localStorage.removeItem(k)
+      })
+      await again()
+      await page.getByTestId('round-form').waitFor()
+      check(
+        'Without the chosen terms the form for the round is shown, and its one button opens the round and names it',
+        (await states()) === 'done now wait' &&
+          (await page.getByTestId('launch-resume').count()) === 0 &&
+          (await page.getByTestId('launch-terms').count()) === 0 &&
+          (await page.getByTestId('create').innerText()) === 'Open the round and name it' &&
+          (await page.getByTestId('launch-left').innerText()).includes('your wallet asks twice'),
+        await page.getByTestId('launch-left').innerText(),
+      )
+      // A round of the opener's for this token that a few wallets could fill: the guide says it cannot be the
+      // opening round, its own page offers no button to name it, and the token's module refuses it.
+      {
+        await go('/new')
+        await page.getByTestId('token-other').click()
+        await page.getByTestId('token').fill(elsewhere)
+        await page.getByTestId('token-sealed').waitFor()
+        await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
+        await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+        await page.getByTestId('create').click()
+        await page.waitForURL(/#\/round\/\d+$/)
+        const small = page.url().match(/round\/(\d+)$/)[1]
+        await page.getByTestId('opening-unfit').waitFor()
+        check(
+          'A round that a few wallets could fill is told it cannot be the opening round, and is offered no button',
+          (await page.getByTestId('opening-unfit').innerText()).includes('must need at least 10 different wallets') && (await page.getByTestId('name-opening-round').count()) === 0,
+        )
+        await go(`/launch/${elsewhere}`)
+        await page.getByTestId('launch-unfit').waitFor()
+        check(
+          'The guide says so too, and still offers the form for a round that can',
+          (await page.getByTestId('launch-unfit').innerText()).includes(`Your round ${small} cannot be the opening round`) && (await page.getByTestId('round-form').count()) === 1,
+        )
+      }
+      check(
+        "The round's form is for this token and starts from terms that meet the rules for an opening round",
+        (await page.getByTestId('token-choice').count()) === 0 &&
+          (await page.getByTestId('opening-rules').innerText()).includes('at least 10 different wallets') &&
+          (await page.getByTestId('who-any').getAttribute('class')) === 'on' &&
+          !(await page
+            .getByTestId('invited')
+            .isVisible()
+            .catch(() => false)) &&
+          (await page.getByTestId('per-wallet').inputValue()) === '3' &&
+          (await page.getByTestId('min-wallets').inputValue()) === '10' &&
+          (await page.getByTestId('claim-delay').isVisible()) &&
+          (await page.getByTestId('parts-2').getAttribute('class')) === 'on',
+      )
+      await page.getByTestId('sale').getByRole('button', { name: '2 min' }).click()
+      await page.getByTestId('claim-delay-0').click()
+      await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+      check(
+        'The terms read back say who can take tickets, and they match the button',
+        /Any wallet, up to 3 each; at least 10 wallets/.test(await page.getByTestId('summary').innerText()),
+        await page.getByTestId('summary').innerText(),
+      )
+      // Each rule is said before the round is opened.
+      const whyNot = async (text) => {
+        await page.waitForFunction((t) => document.querySelector('[data-testid="create-why"]')?.textContent?.includes(t), text)
+        return page.getByTestId('create').isDisabled()
+      }
+      await page.getByTestId('min-wallets').fill('9')
+      check('Fewer than ten wallets is refused in the form', await whyNot('at least 10 different wallets'))
+      await page.getByTestId('min-wallets').fill('10')
+      await page.getByTestId('parts-1').click()
+      check('Shares paid at once are refused in the form', await whyNot('at least 2 parts'))
+      await page.getByTestId('parts-2').click()
+      await page.getByTestId('advanced').click()
+      await page.getByTestId('min').fill('29')
+      check('A wallet with more than a tenth is refused in the form', await whyNot('must be 30 or more'))
+      await page.getByTestId('per-wallet').fill('4')
+      await page.waitForFunction(() => document.querySelector('[data-testid="min"]')?.value === '40')
+      await page.getByTestId('per-wallet').fill('3')
+      await page.getByTestId('min').fill('30')
+      await page.getByTestId('advanced').click()
+      check('The fewest tickets follow the limit per wallet', true)
+      await page.getByTestId('who-listed').click()
+      check('With invited wallets only, the list is required and must hold ten', await whyNot('at least 10, the fewest wallets the round needs'))
+      await page.getByTestId('who-any').click()
+      await page.waitForFunction(() => !document.querySelector('[data-testid="create"]')?.disabled)
+      check('A sealed token still gets a price for its opening round', true)
+      await shot('launch-round')
+      await page.getByTestId('create').click()
+      await page.getByTestId('launch-named-line').waitFor({ timeout: 120_000 })
+      check(
+        'One press of the form opens the round and names it: two transactions, both linked',
+        (await states()) === 'done done done' &&
+          (await page.getByTestId('launch-tx-2').count()) === 1 &&
+          (await page.getByTestId('launch-tx-3').count()) === 1 &&
+          (await page.getByTestId('launch-resume').count()) === 0,
+        await states(),
+      )
+      await second.close()
+      page = main
+    }
     // A token that is not a sealed launch, and a network's own words where nothing was started.
     await go(`/launch/${local.tokens[0].address}`)
     await page.getByTestId('launch-not-sealed').waitFor()
