@@ -245,3 +245,33 @@ file: sdk/src/relay.ts
 what: a relayed transaction is sent at whatever the node answers, even nothing
 old: return asked > floor ? asked : floor
 new: return asked
+
+fault: roster-of-the-openers-own
+file: SealedOpening.sol
+what: a token can be bound to a roster that its own opener keeps
+old: require(keeper != p.opener, "SealedOpening: the opener keeps the roster");
+new:
+
+fault: roster-round-invites-by-address
+file: SealedOpening.sol
+what: a round that also invites wallets by address can be named the opening round of a roster launch
+old: if (r.invited != 0) revert OpeningRoundInvitesByAddress(r.invited);
+new:
+
+fault: roster-round-with-another-list
+file: SealedOpening.sol
+what: a round whose list was never the roster's can be named the opening round
+old: if (root == 0 || !IRosters(rosters).wasRootOf(roster, root)) revert OpeningRoundIsNotTheRoster(roster, root);
+new:
+
+fault: roster-list-added-to-after-naming
+file: SealedOpening.sol
+what: a round whose list was added to after it was named still makes the first buy
+old: if (root != rosterRoot || IShoalRounds(shoal).roundOf(id).invited != 0) return false;
+new:
+
+fault: roster-added-to-by-anyone
+file: Rosters.sol
+what: anyone, not only the keeper, adds members to a roster
+old: if (msg.sender != keeper) revert NotTheKeeper();
+new:
