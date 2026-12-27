@@ -15,7 +15,7 @@
     "minTickets": 30,
     "maxTickets": 48,
     "tickets": 48,
-    "spent": 48,
+    "spent": 96,
     "bought": true,
     "invited": 0,
     "invitations": 24,
@@ -1817,24 +1817,1224 @@
       "sent": 1,
       "movedToken": true,
       "status": "acted"
+    },
+    {
+      "address": "0x78f12eABa15727CCED60c06015CAf58494aC1045",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 4
+        }
+      ],
+      "secondsAfterClose": 7705,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x84A680a08dDDAfB3878e3a92fe4Bf3411bCA23b4",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 8
+        }
+      ],
+      "secondsAfterClose": 7744,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x6810cBe0aEFAf5e9f2B5dc5c517309D2693606c5",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 14
+        }
+      ],
+      "secondsAfterClose": 7802,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x306eCE9d7D33a43048179ec1e497926BF96081D3",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 14
+        }
+      ],
+      "secondsAfterClose": 7811,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x2cCc31a79D6423920a4bd9f2121564B529083D87",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 14
+        }
+      ],
+      "secondsAfterClose": 7821,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x9529eE34055DcF2321D242a8dfe195BCfB03d11D",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 13
+        }
+      ],
+      "secondsAfterClose": 7829,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0xF0CF44ca6F3d929f0d2025EC8169bEBCaE65ae9A",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 13
+        }
+      ],
+      "secondsAfterClose": 7834,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x83bB86EB1f86D44fE443ad2F135658436254f7bF",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 13
+        }
+      ],
+      "secondsAfterClose": 7851,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x183588eCAB63533046f12a8eD46539f4FB184C80",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 14
+        }
+      ],
+      "secondsAfterClose": 7861,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x105CCcCC241403C46E4eE8863d6FCE8301D3B09c",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 7881,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x85a23C43550986bcC49cBC008F72a1bBa6702EFf",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 7886,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0xF72b7b97B5D71dFb63a964614E3c206d7887428D",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 7891,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0xC93679952AcbFD488aeA0221B0bdd6A2A0915824",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 7896,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0xa424142341cD5f2d53F515AaD891F6cC8391f283",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 7901,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x8388A9E0082F131F19B8AEfBf3fE08F1eE51ef3e",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 7905,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0xaEd86Cc3A6efFB816a7e643c976ee6804cF1B352",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 7979,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x6d9888771b9B5A4742962034ECeeA2D87684F4B7",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 7983,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x6017D11bF89059428De949268A344870eb0CD234",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 7988,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x8eF308cE66ce3e1907e3c4A7fAbBCe3916604776",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 7992,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x6797fd5AEF0cA5522A6164B7e41283d9e41F2Edb",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 8020,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x14c7d3ad67DaeF485DA5Bda5B94719120b50f2A5",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 8030,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x43604414703d63aCA43Cc10E03425f59296C0fdF",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 8035,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x72B9014aA7CB125AAf66250eB457B0dB6d8C2D74",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 8048,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x8E8D6CC60aF84E8eC73F5cece959c99f39cbac08",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 8053,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x6542d39CD3B1Cd3a58af5Af78c396d2aA27db647",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 8080,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x4289BbC0C98a8D759F6fD63d81d8Ed8D85e39Ed7",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 8085,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0xf71Ea98ab9bdD0ACdF4c4CA95D2d9Dd796e9cE73",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 8092,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0xffBCD0561D0b88b2b7D6d0fa7e387aD1c5bC3bac",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 8110,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x8a57b91E1080bE3f328635784573A0F1aECeEA19",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 8117,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0xE47946049D684a42885a4F729591e179573E476A",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 20
+        }
+      ],
+      "secondsAfterClose": 8127,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0xf2fB5d69B74B8d5a28Ef0E09405507211635fc3D",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 19
+        }
+      ],
+      "secondsAfterClose": 8143,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x240231384E44E017b5180a7f35ef72a66D5C3434",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 19
+        }
+      ],
+      "secondsAfterClose": 8149,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x98F7B58915d377191a067735d2f5f6E854dA6fa0",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 8155,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x08cbC5627e75B847b4cbC6044aB1132bb61f1E89",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 8200,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x67f8Cd326c170F5f65D7088FE817A99925fb66Df",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 18
+        }
+      ],
+      "secondsAfterClose": 8226,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x67e4e0D70D37567318c0017495F2e265EFD65e74",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 8231,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x45b6F0a8F64738b6C3FF038581e51ee0f3252a1c",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 8235,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0xF70e215bad87C89BA9eeEbafE558352d6D0761Cf",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 8240,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x14969c206f996e968c8ca7345039283859fD6CfE",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 16
+        }
+      ],
+      "secondsAfterClose": 8242,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x906f76635D4eFc6dF514521123a45dDeA4e54789",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 17
+        }
+      ],
+      "secondsAfterClose": 8247,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x7444Ba189DAAA4fb12e8DA93E7FaC2BB4279Bdc6",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 13
+        }
+      ],
+      "secondsAfterClose": 8281,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x16Af9b981699Ca2e94077cC49528E746f8E6f3b8",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 14
+        }
+      ],
+      "secondsAfterClose": 8312,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x605f9e36B3821f52Bb44e60c07D626F932DbbB95",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 14
+        }
+      ],
+      "secondsAfterClose": 8317,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0x5E0891dD39E64C866D8a145AAc16De6F38B52595",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 13
+        }
+      ],
+      "secondsAfterClose": 8324,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x32cDc1E3a06AA6D52E92b8C8F2551980b1ec6f06",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 13
+        }
+      ],
+      "secondsAfterClose": 8333,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
+    },
+    {
+      "address": "0xEee242e6Fd731960749Fc0d2884e9bE7b286f68e",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 13
+        }
+      ],
+      "secondsAfterClose": 8343,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0xf2d24c6392597BBdC4Af7BDDA4ffdfD0d5F3f8cF",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 8
+        }
+      ],
+      "secondsAfterClose": 8363,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": true,
+      "sent": 1,
+      "movedToken": true,
+      "status": "acted"
+    },
+    {
+      "address": "0x9a3baed2BdAB7078720b40959044123F234B8dEC",
+      "tickets": 1,
+      "claims": 1,
+      "linkedTo": null,
+      "clues": [
+        {
+          "kind": "in-a-burst",
+          "others": 6
+        }
+      ],
+      "secondsAfterClose": 8411,
+      "guess": {
+        "wallet": "0x3A1e74b74fBB1cB8542585487ccBaf17efC28EE5",
+        "chance": 0.0625
+      },
+      "guessByGroup": {
+        "group": 0,
+        "chance": 0.25
+      },
+      "acted": false,
+      "sent": 0,
+      "movedToken": false,
+      "status": "inert"
     }
   ],
-  "paidOut": 48,
+  "paidOut": 96,
   "linked": 0,
   "bestGuess": 0.0625,
   "bestGuessByGroup": 0.25,
   "splits": {
-    "claims": 48,
+    "claims": 96,
     "byRelayer": [
       {
         "relayer": "0xa4B0040bE07128aB55CE813815ADB1aDf694Fea8",
-        "claims": 48
+        "claims": 96
       }
     ],
     "byGift": [
       {
         "gift": true,
-        "claims": 48
+        "claims": 96
       }
     ],
     "byAmounts": [
@@ -1842,24 +3042,24 @@
         "relayer": "0xa4B0040bE07128aB55CE813815ADB1aDf694Fea8",
         "fee": "25814877444082889153001",
         "gift": "17999997541528",
-        "claims": 24
+        "claims": 48
       },
       {
         "relayer": "0xa4B0040bE07128aB55CE813815ADB1aDf694Fea8",
         "fee": "25814877444082889153002",
         "gift": "17999997541528",
-        "claims": 24
+        "claims": 48
       }
     ]
   },
   "summary": {
     "tied": 0,
-    "acted": 16,
-    "inert": 32,
+    "acted": 32,
+    "inert": 64,
     "groups": "24 paying wallets in 4 owner groups by first funding; the largest holds 12 of 48 tickets.",
     "relations": [],
-    "receivers": "48 receiving addresses: 0 tied to a paying wallet; 16 have acted since and are not tied; 32 have done nothing yet: nothing to test.",
-    "headline": "16 receiving addresses have acted since being paid and nothing ties them to a wallet; 32 more have done nothing yet."
+    "receivers": "96 receiving addresses: 0 tied to a paying wallet; 32 have acted since and are not tied; 64 have done nothing yet: nothing to test.",
+    "headline": "32 receiving addresses have acted since being paid and nothing ties them to a wallet; 64 more have done nothing yet."
   },
   "notChecked": [
     "Coin that reached a receiving address from inside another contract call: that needs a tracing node.",
