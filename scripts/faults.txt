@@ -88,8 +88,8 @@ new:
 fault: any-round-of-the-opener-opens
 file: SealedOpening.sol
 what: the module lets any round that is buying make the first buy, not only the named one
-old: return IShoalRounds(shoal).buying() == id;
-new: return IShoalRounds(shoal).buying() != 0;
+old: if (IShoalRounds(shoal).buying() != id) return false;
+new: if (IShoalRounds(shoal).buying() == 0) return false;
 
 fault: opening-round-renamed
 file: SealedOpening.sol
